@@ -1,0 +1,33 @@
+name: WaCRM Diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    name: Collect backend diagnostics
+    runs-on: ubuntu-latest
+    steps:
+      - name: Collect backend diagnostics
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 5m
+          script: |
+            set +e
+            echo '--- systemctl ---'
+            systemctl status wacrm-backend --no-pager -l | tail -n 40
+            echo '--- journal ---'
+            sudo journalctl -u wacrm-backend -n 250 --no-pager
+            echo '--- schema ---'
+            cd /opt/wacrm/backend
+            venv/bin/python -c "from database import engine; from sqlalchemy import inspect; i=inspect(engine); print('users', [c['name'] for c in i.get_columns('users')]); print('employees', [c['name'] for c in i.get_columns('employees')]); print('tables', [t for t in i.get_table_names() if t.startswith('bd_') or t.startswith('platform_')])"
+            echo '--- login probe ---'
+            curl -s -o /tmp/login.out -w 'HTTP %{http_code}\n' -X POST http://127.0.0.1:8000/api/auth/login -H 'Content-Type: application/json' -d '{"username":"__nonexistent__","password":"__wrong__"}'
+            cat /tmp/login.out
