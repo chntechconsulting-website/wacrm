@@ -939,6 +939,75 @@ async def startup_db_client():
             except Exception as ex:
                 print(f"Excel import batches column sync check: {ex}")
 
+            # Payment / Finance handoff schema sync for the proforma payment
+            # workflow. RevenueService reads these models on every Sales
+            # dashboard request, so a missing additive column would break the
+            # dashboard even when the underlying data is intact.
+            try:
+                result = conn.execute(text("SHOW COLUMNS FROM payments"))
+                payment_cols = [row[0] for row in result.fetchall()]
+                if "proforma_id" not in payment_cols:
+                    conn.execute(
+                        text("ALTER TABLE payments ADD COLUMN proforma_id INT NULL")
+                    )
+                    conn.commit()
+                    print(
+                        "Auto-added missing column 'proforma_id' to 'payments'."
+                    )
+                payment_indexes = {
+                    row[2]
+                    for row in conn.execute(
+                        text("SHOW INDEX FROM payments")
+                    ).fetchall()
+                }
+                if "ix_payments_proforma_id" not in payment_indexes:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE payments ADD INDEX "
+                            "ix_payments_proforma_id (proforma_id)"
+                        )
+                    )
+                    conn.commit()
+                    print(
+                        "Auto-added missing index 'ix_payments_proforma_id'."
+                    )
+            except Exception as ex:
+                print(f"Payments column sync check: {ex}")
+
+            try:
+                result = conn.execute(text("SHOW COLUMNS FROM finance_handoffs"))
+                fh_cols = [row[0] for row in result.fetchall()]
+                missing_fh_cols = {
+                    "finance_verification_status": "VARCHAR(50) NULL",
+                    "finance_verified_by_id": "INT NULL",
+                    "finance_verified_at": "DATETIME NULL",
+                    "payment_reference": "VARCHAR(150) NULL",
+                    "payment_link": "VARCHAR(500) NULL",
+                    "payment_link_status": "VARCHAR(30) NULL",
+                    "payment_link_sent_at": "DATETIME NULL",
+                    "payment_link_error": "TEXT NULL",
+                    "support_conversion_status": "VARCHAR(50) NULL",
+                    "clarification_reason": "TEXT NULL",
+                    "rejection_reason": "TEXT NULL",
+                    "submitted_at": "DATETIME NULL",
+                    "payment_proof_url": "VARCHAR(500) NULL",
+                }
+                for col_name, col_type in missing_fh_cols.items():
+                    if col_name not in fh_cols:
+                        conn.execute(
+                            text(
+                                f"ALTER TABLE finance_handoffs "
+                                f"ADD COLUMN {col_name} {col_type}"
+                            )
+                        )
+                        conn.commit()
+                        print(
+                            "Auto-added missing column "
+                            f"'{col_name}' to 'finance_handoffs'."
+                        )
+            except Exception as ex:
+                print(f"Finance handoff column sync check: {ex}")
+
             # lead_activities table schema sync
             try:
                 result = conn.execute(text("SHOW COLUMNS FROM lead_activities"))
