@@ -24,10 +24,11 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from database import Base
+from models.tenant import TenantMixin
 from utils.timezone import get_ist_now
 
 
-class SupportInteraction(Base):
+class SupportInteraction(TenantMixin, Base):
     """One permanent customer-support interaction record.
 
     Rows are append-only. The application exposes no update or delete endpoint
@@ -139,7 +140,7 @@ class SupportInteraction(Base):
         }
 
 
-class CustomerPOC(Base):
+class CustomerPOC(TenantMixin, Base):
     """One point of contact for a Support customer / company.
 
     The table is additive: the main customer contact stored on
@@ -224,7 +225,7 @@ class CustomerPOC(Base):
         }
 
 
-class EmployeeLeave(Base):
+class EmployeeLeave(TenantMixin, Base):
     """Approved leave used to drive temporary Support coverage.
 
     The CRM had no dedicated leave/attendance table. This additive table is the
@@ -270,7 +271,7 @@ class EmployeeLeave(Base):
     )
 
 
-class SupportCoverageAssignment(Base):
+class SupportCoverageAssignment(TenantMixin, Base):
     """Auditable temporary coverage for one Support customer during leave.
 
     ``original_employee_id`` is the permanent customer owner at the moment
@@ -374,7 +375,7 @@ class SupportCoverageAssignment(Base):
         }
 
 
-class SupportClientAssignment(Base):
+class SupportClientAssignment(TenantMixin, Base):
     """Current and historical Support ownership for one customer.
 
     Exactly one row per lead may be ``ACTIVE``; every reassignment closes the

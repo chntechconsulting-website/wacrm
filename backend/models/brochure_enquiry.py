@@ -2,10 +2,11 @@ from sqlalchemy import Column, Integer, String, Text, Date, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
 
 from database import Base
+from models.tenant import TenantMixin
 from utils.timezone import get_ist_now
 
 
-class BrochureEnquiry(Base):
+class BrochureEnquiry(TenantMixin, Base):
     """
     Dedicated record for a brochure download submitted through the company
     website. These rows intentionally live outside the normal Lead pipeline so

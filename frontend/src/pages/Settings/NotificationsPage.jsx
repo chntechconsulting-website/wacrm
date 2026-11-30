@@ -50,6 +50,14 @@ const getTypeConfig = (type) => {
         bgColor: '#ecfdf5',
         borderColor: '#a7f3d0'
       };
+    case 'PAYMENT_CONFIRMED_WON':
+      return {
+        label: 'Payment Confirmed – WON',
+        icon: CheckCircle2,
+        color: '#047857',
+        bgColor: '#ecfdf5',
+        borderColor: '#6ee7b7'
+      };
     case 'TRIAL_EXPIRY':
       return {
         label: 'Trial Expiry',
@@ -326,6 +334,7 @@ const NotificationsPage = () => {
             <option value="FOLLOWUP">Follow-ups Only</option>
             <option value="CALL">Call Logs Only</option>
             <option value="CONVERSION">Conversions Only</option>
+            <option value="PAYMENT_CONFIRMED_WON">Payment Confirmed – WON</option>
             <option value="SYSTEM">System Alerts</option>
           </select>
         </div>

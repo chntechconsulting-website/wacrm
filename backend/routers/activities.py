@@ -13,6 +13,13 @@ from services.activity_visibility_service import (
     user_activity_department,
 )
 from services.hierarchy_service import ROLE_ADMIN, normalize_role
+from services.business_development_service import (
+    employee_is_bd,
+    ensure_customer_department_access,
+    ensure_lead_department_access,
+    is_bd_special_admin,
+    user_is_bd,
+)
 
 router = APIRouter(prefix="/activities", tags=["Activities"])
 
@@ -175,6 +182,36 @@ def create_activity(
     employee_id = payload.get("employee_id") or emp_id
     related_type = payload.get("related_entity_type")
     related_id = payload.get("related_entity_id")
+
+    # Cross-tenant references must fail closed. The ORM tenant scope makes
+    # these lookups return None for another tenant's row, so an activity can
+    # never be stamped inside one tenant while pointing at another tenant's
+    # lead, customer or employee.
+    if lead_id is not None:
+        activity_lead = db.query(Lead).filter(Lead.id == lead_id).first()
+        if not activity_lead:
+            raise HTTPException(status_code=404, detail="Lead not found")
+        ensure_lead_department_access(activity_lead, current_user, db)
+    if customer_id is not None:
+        activity_customer = (
+            db.query(Customer).filter(Customer.id == customer_id).first()
+        )
+        if not activity_customer:
+            raise HTTPException(status_code=404, detail="Customer not found")
+        ensure_customer_department_access(activity_customer, current_user, db)
+    if employee_id is not None:
+        activity_employee = (
+            db.query(Employee).filter(Employee.id == employee_id).first()
+        )
+        if not activity_employee:
+            raise HTTPException(status_code=404, detail="Employee not found")
+        if not is_bd_special_admin(current_user, db) and (
+            employee_is_bd(activity_employee) != user_is_bd(current_user, db)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: this employee belongs to another department.",
+            )
 
     new_act = LeadActivity(
         lead_id=lead_id,

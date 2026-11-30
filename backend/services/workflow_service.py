@@ -16,13 +16,33 @@ from models.workflow import FinanceHandoff, SupportHandoff, WorkflowTimelineEven
 from models.audit_log import AuditLog
 from services.billing_catalog import get_default_bundle
 from services.billing_terms import default_terms_for_category
+from services.media_signing import canonical_upload_path
 from services.purchase_details_service import build_purchase_snapshot
+from services.sales_conversion_notifications import (
+    add_payment_confirmed_notifications,
+    mark_sales_conversion_notifications_completed,
+)
 from utils.payment_status import (
     FINANCE_STATUS_PAID,
     FINANCE_STATUS_PENDING,
     PAYMENT_STATUS_PAID,
+    PAYMENT_STATUS_PARTIALLY_PAID,
     normalize_finance_status,
     normalize_payment_status,
+)
+from utils.payment_proof import is_valid_finance_payment_proof_url
+from utils.payment_mode import (
+    FINANCE_VERIFICATION_AWAITING_PAYMENT,
+    FINANCE_VERIFICATION_REJECTED,
+    FINANCE_VERIFICATION_VERIFIED,
+    PAYMENT_MODE_BANK_TRANSFER,
+    PAYMENT_MODE_ONLINE_LINK,
+    SUPPORT_CONVERSION_CONVERTED,
+    SUPPORT_CONVERSION_PENDING,
+    SUPPORT_CONVERSION_READY,
+    normalize_finance_verification_status,
+    normalize_payment_mode,
+    payment_mode_label,
 )
 from utils.support_status import (
     SUPPORT_STATUS_NEW,
@@ -60,6 +80,24 @@ def _positive_int(value) -> Optional[int]:
     if number <= 0 or not number.is_integer():
         return None
     return int(number)
+
+
+def _coerce_payment_datetime(value) -> Optional[datetime]:
+    """Accept a datetime or ISO string and return a naive UTC-compatible value."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
 
 
 def _parse_bundle_line_details(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -115,7 +153,9 @@ class WorkflowService:
     """
     Automates the cross-team Sales -> Finance -> Support lifecycle in WaCRM.
     1. Deal WON -> Automatically creates Finance Handoff (status: PAYMENT_PENDING) & notifies Finance.
-    2. Finance PAID -> Confirms payment, syncs to Deal & Customer, creates Support Handoff & notifies Sales + Support.
+    2. Finance PAID -> Confirms payment, syncs to Deal & Customer, marks WON
+       and notifies the responsible Sales owner/manager. The customer stays
+       with Sales until an explicit Convert to Support action.
     3. Support status is independent: NEW -> ONBOARDING -> INSTALLATION_PENDING
        -> INSTALLATION_COMPLETED -> TRAINING -> ACTIVE -> ISSUE_RAISED -> RESOLVED.
     """
@@ -328,46 +368,193 @@ class WorkflowService:
     ) -> FinanceHandoff:
         """
         Finance confirms customer payment (status -> PAID).
-        Automatically synchronizes to Lead, Customer, Quotation,
-        notifies the sales owner, records timeline event, and triggers Support Onboarding handoff.
+
+        The Lead/Customer/Invoice records are synchronised and the deal becomes
+        WON. The customer remains with its existing Sales owner/team: no
+        Support handoff, Support assignment or Support onboarding notification
+        is created here. The responsible Sales owner and their Sales Manager
+        receive the persistent "Payment Confirmed – Lead Won!" action instead.
         """
         handoff = db.query(FinanceHandoff).filter(FinanceHandoff.id == handoff_id).first()
         if not handoff:
             raise ValueError("Finance handoff record not found")
 
+        now = datetime.utcnow()
         old_status = handoff.status
-        paid_amount = float(payment_data.get("paid_amount") or handoff.final_amount or 0.0)
-        payment_mode = payment_data.get("payment_mode") or "Bank Transfer"
+        existing_verification = normalize_finance_verification_status(
+            handoff.finance_verification_status
+        )
+        existing_payment_status = normalize_payment_status(handoff.payment_status)
+        existing_finance_status = normalize_finance_status(handoff.status)
+        existing_mode = normalize_payment_mode(handoff.payment_mode)
+        requested_mode = normalize_payment_mode(payment_data.get("payment_mode"))
+
+        if (
+            existing_finance_status == FINANCE_STATUS_PAID
+            or existing_payment_status == PAYMENT_STATUS_PAID
+            or existing_verification == FINANCE_VERIFICATION_VERIFIED
+        ):
+            raise ValueError(
+                "This payment has already been confirmed. "
+                "Duplicate payment confirmation is not allowed."
+            )
+        if existing_verification == FINANCE_VERIFICATION_REJECTED:
+            raise ValueError(
+                "This payment was rejected by Finance. Sales must resubmit the "
+                "payment details before it can be confirmed."
+            )
+        if (
+            existing_mode == PAYMENT_MODE_ONLINE_LINK
+            and existing_verification != FINANCE_VERIFICATION_VERIFIED
+        ):
+            raise ValueError(
+                "An Online Payment Link can only be confirmed by a verified "
+                "payment gateway webhook."
+            )
+
+        # The linked Proforma is the financial source of truth for the amount
+        # Finance verifies. Fall back to the handoff snapshot only for legacy
+        # handoffs that have no Proforma link at all.
+        expected_amount = 0.0
+        if handoff.proforma_id:
+            proforma_for_amount = (
+                db.query(Quotation)
+                .filter(Quotation.id == handoff.proforma_id)
+                .first()
+            )
+            if proforma_for_amount:
+                expected_amount = float(proforma_for_amount.grand_total or 0.0)
+        if expected_amount <= 0:
+            expected_amount = float(handoff.final_amount or 0.0)
+
+        bank_reference = (payment_data.get("bank_reference") or "").strip() or None
+        supplied_payment_date = _coerce_payment_datetime(
+            payment_data.get("payment_date")
+        )
+
+        # The Bank Transfer flow collects the UTR and actual payment date from
+        # Finance, not Sales. Both are mandatory before the payment is verified.
+        if existing_mode == PAYMENT_MODE_BANK_TRANSFER:
+            if not bank_reference:
+                raise ValueError(
+                    "Bank Reference / UTR is required before confirming a Bank Transfer."
+                )
+            if len(bank_reference) > 150:
+                raise ValueError(
+                    "Bank Reference / UTR must be 150 characters or fewer."
+                )
+            if not supplied_payment_date:
+                raise ValueError(
+                    "Actual Payment Date is required before confirming a Bank Transfer."
+                )
+
+        raw_paid_amount = payment_data.get("paid_amount")
+        paid_amount = (
+            float(raw_paid_amount)
+            if raw_paid_amount not in (None, "")
+            else expected_amount
+        )
+        if paid_amount <= 0:
+            raise ValueError("Confirmed Payment Amount must be greater than zero.")
+        if expected_amount > 0 and paid_amount > expected_amount + 0.01:
+            raise ValueError(
+                "Confirmed Payment Amount cannot exceed the Proforma amount of "
+                f"Rs. {expected_amount:,.2f}."
+            )
+        is_partial_payment = (
+            expected_amount > 0 and paid_amount < expected_amount - 0.01
+        )
+
+        payment_mode = requested_mode or existing_mode or PAYMENT_MODE_BANK_TRANSFER
         invoice_number = payment_data.get("invoice_number") or handoff.invoice_number or f"CHN/INV/{datetime.utcnow().strftime('%y%m')}/{handoff.id:04d}"
         invoice_url = payment_data.get("invoice_url") or handoff.invoice_url
-        bank_reference = payment_data.get("bank_reference")
+        if not bank_reference:
+            bank_reference = handoff.bank_reference
+        payment_reference = (
+            payment_data.get("payment_reference")
+            or bank_reference
+            or handoff.payment_reference
+        )
         bank_name = payment_data.get("bank_name")
-        internal_finance_notes = payment_data.get("internal_finance_notes")
+        raw_proof_url = (
+            payment_data.get("payment_proof_url") or ""
+        ).strip() or None
+        # The upload response carries a signed, expiring URL. Persist only the
+        # canonical proof path so later confirmations and audit rows stay valid.
+        payment_proof_url = (
+            canonical_upload_path(raw_proof_url) if raw_proof_url else None
+        )
+        if raw_proof_url and (
+            not payment_proof_url
+            or not is_valid_finance_payment_proof_url(payment_proof_url)
+        ):
+            raise ValueError(
+                "Invalid payment proof attachment. Upload the proof through the "
+                "Finance payment confirmation form."
+            )
+        internal_finance_notes = (payment_data.get("internal_finance_notes") or "").strip()
+        if not internal_finance_notes:
+            # Finance may confirm without re-typing the Sales note. Preserve
+            # the original "Notes for Finance" instead of wiping it.
+            internal_finance_notes = handoff.internal_finance_notes
         payment_credentials = payment_data.get("payment_credentials")
-        payment_date = datetime.utcnow()
+        payment_date = supplied_payment_date or handoff.payment_date or now
+        cur_emp = db.query(Employee).filter(Employee.user_id == current_user.id).first()
+        performed_emp_id = cur_emp.id if cur_emp else None
 
         # Update Finance Handoff
         handoff.status = "PAID"
-        handoff.payment_status = "PAID"
+        handoff.payment_status = (
+            PAYMENT_STATUS_PARTIALLY_PAID
+            if is_partial_payment
+            else PAYMENT_STATUS_PAID
+        )
         handoff.paid_amount = paid_amount
         handoff.payment_mode = payment_mode
         handoff.invoice_number = invoice_number
         handoff.invoice_url = invoice_url
         handoff.bank_reference = bank_reference
         handoff.bank_name = bank_name
+        handoff.payment_proof_url = payment_proof_url or handoff.payment_proof_url
         handoff.internal_finance_notes = internal_finance_notes
         handoff.payment_credentials = payment_credentials
         handoff.payment_date = payment_date
         handoff.confirmed_by_user_id = current_user.id
-        handoff.confirmed_at = datetime.utcnow()
+        handoff.confirmed_at = now
+        handoff.finance_verification_status = FINANCE_VERIFICATION_VERIFIED
+        handoff.finance_verified_by_id = current_user.id
+        handoff.finance_verified_at = now
+        handoff.payment_reference = payment_reference
+        handoff.submitted_at = handoff.submitted_at or now
+        # Finance confirmation only makes the deal ready for Sales to convert.
+        # A partial payment is never treated as ready for Support onboarding.
+        handoff.support_conversion_status = (
+            SUPPORT_CONVERSION_PENDING
+            if is_partial_payment
+            else SUPPORT_CONVERSION_READY
+        )
+        handoff.clarification_reason = None
+        handoff.rejection_reason = None
 
-        # 1. Synchronize to Deal/Lead
+        # 1. Synchronize to Deal/Lead. A deal that has already advanced to
+        # Converted to Support keeps that later lifecycle state.
         lead = db.query(Lead).filter(Lead.id == handoff.lead_id).first()
         if lead:
+            previous_lead_status = lead.status
             lead.quotetask_quotation_status = "PAID"
             lead.quotetask_po_status = "PAID"
             lead.quotetask_po_number = invoice_number
-            lead.status = "WON"
+            if not is_converted_to_support_status(lead.status):
+                if not is_won_status(lead.status):
+                    lead.status = "WON"
+                    db.add(LeadStatusHistory(
+                        lead_id=lead.id,
+                        old_status=previous_lead_status,
+                        new_status="WON",
+                        changed_by=performed_emp_id,
+                        changed_at=now,
+                    ))
+                lead.updated_at = now
 
         # 2. Synchronize / Create Official Tax Invoice in Quotation repository
         invoice_doc = None
@@ -384,7 +571,9 @@ class WorkflowService:
         if handoff.quotation_id:
             source_quote = db.query(Quotation).filter(Quotation.id == handoff.quotation_id).first()
             if source_quote:
-                source_quote.payment_status = "paid"
+                source_quote.payment_status = (
+                    "partial" if is_partial_payment else "paid"
+                )
                 source_quote.amount_paid = paid_amount
 
         # Resolve the proforma/PO that this invoice bills so billing summaries
@@ -403,9 +592,17 @@ class WorkflowService:
         if not source_proforma and source_quote and source_quote.doc_type == "proforma":
             source_proforma = source_quote
 
+        if source_proforma:
+            source_proforma.payment_status = (
+                "partial" if is_partial_payment else "paid"
+            )
+            source_proforma.amount_paid = paid_amount
+
         if invoice_doc:
             invoice_doc.doc_number = invoice_number
-            invoice_doc.payment_status = "paid"
+            invoice_doc.payment_status = (
+                "partial" if is_partial_payment else "paid"
+            )
             invoice_doc.amount_paid = paid_amount
             invoice_doc.status = "issued"
             if source_proforma:
@@ -419,10 +616,13 @@ class WorkflowService:
                 or "Finance Department"
             )
         else:
-            # Create distinct official statutory Tax Invoice record
+            # Create distinct official statutory Tax Invoice record. A partial
+            # confirmation still invoices the full Proforma value and records
+            # only the amount actually received.
             line_items_data = source_quote.line_items if source_quote and source_quote.line_items else (handoff.products_services or [])
-            sub_val = source_quote.subtotal if source_quote else round(paid_amount / 1.18, 2)
-            tax_val = source_quote.tax_total if source_quote else round(paid_amount - sub_val, 2)
+            billing_total = expected_amount or paid_amount
+            sub_val = source_quote.subtotal if source_quote else round(billing_total / 1.18, 2)
+            tax_val = source_quote.tax_total if source_quote else round(billing_total - sub_val, 2)
             cgst_val = source_quote.cgst if source_quote else round(tax_val / 2.0, 2)
             sgst_val = source_quote.sgst if source_quote else round(tax_val / 2.0, 2)
 
@@ -430,7 +630,7 @@ class WorkflowService:
                 doc_type="invoice",
                 doc_number=invoice_number,
                 status="issued",
-                payment_status="paid",
+                payment_status="partial" if is_partial_payment else "paid",
                 source_quotation_id=source_proforma.id if source_proforma else None,
                 source_quotation_number=source_proforma.doc_number if source_proforma else None,
                 lead_id=handoff.lead_id,
@@ -457,7 +657,7 @@ class WorkflowService:
                 sgst=sgst_val,
                 igst=0.0,
                 tax_total=tax_val,
-                grand_total=paid_amount,
+                grand_total=billing_total,
                 amount_paid=paid_amount,
                 line_items=line_items_data,
                 terms_and_conditions="1. Payment received and verified by Finance.\n2. Goods/Services supplied as per Purchase Order.\n3. Subject to Chennai jurisdiction.",
@@ -465,8 +665,7 @@ class WorkflowService:
                 issue_date=datetime.utcnow()
             )
             db.add(invoice_doc)
-            db.commit()
-            db.refresh(invoice_doc)
+            db.flush()
 
         handoff.quotation_number = invoice_doc.doc_number
         handoff.invoice_url = f"/api/integrations/waquote/invoices/{invoice_doc.id}/download"
@@ -478,22 +677,36 @@ class WorkflowService:
             action="INVOICE_ISSUED",
             entity_type="INVOICE",
             entity_id=str(invoice_doc.id),
-            details=f"Finance issued Tax Invoice #{invoice_number} for Deal #{handoff.lead_id} ({handoff.customer_name}). Paid: Rs. {paid_amount:,.2f} via {payment_mode}."
+            details=f"Finance issued Tax Invoice #{invoice_number} for Deal #{handoff.lead_id} ({handoff.customer_name}). Paid: Rs. {paid_amount:,.2f} via {payment_mode_label(payment_mode)}."
         )
         db.add(audit_log)
 
+        # Audit the Finance verification itself. This records exactly who
+        # verified the payment and when, independently of the invoice audit.
+        db.add(AuditLog(
+            user_id=current_user.id,
+            username=current_user.username,
+            action="FINANCE_PAYMENT_VERIFIED",
+            entity_type="FINANCE_HANDOFF",
+            entity_id=str(handoff.id),
+            details=(
+                f"Lead #{handoff.lead_id}: payment of Rs. {paid_amount:,.2f} "
+                f"verified by {current_user.username} via "
+                f"{payment_mode_label(payment_mode)}. "
+                f"Reference: {payment_reference or 'not provided'}. "
+                f"Proforma #{handoff.proforma_number or handoff.quotation_number or 'n/a'}."
+            ),
+            created_at=now,
+        ))
 
         # 3. Add 'PAYMENT_RECEIVED' to the activity timeline
-        cur_emp = db.query(Employee).filter(Employee.user_id == current_user.id).first()
-        performed_emp_id = cur_emp.id if cur_emp else None
-        
         activity = LeadActivity(
             lead_id=handoff.lead_id,
             customer_id=handoff.customer_id,
             employee_id=performed_emp_id or handoff.sales_employee_id,
             performed_by=performed_emp_id,
             activity_type="PAYMENT_RECEIVED",
-            description=f"Payment Received: Rs. {paid_amount:,.2f} confirmed by Finance ({current_user.username}). Invoice: #{invoice_number}, Mode: {payment_mode}."
+            description=f"Payment Received: Rs. {paid_amount:,.2f} confirmed by Finance ({current_user.username}). Invoice: #{invoice_number}, Mode: {payment_mode_label(payment_mode)}."
         )
         db.add(activity)
 
@@ -507,94 +720,56 @@ class WorkflowService:
             performed_by_name=current_user.username,
             role=current_user.role,
             title="Payment Received & Verified",
-            description=f"Finance confirmed payment of Rs. {paid_amount:,.2f} via {payment_mode}. Invoice: #{invoice_number}."
+            description=f"Finance confirmed payment of Rs. {paid_amount:,.2f} via {payment_mode_label(payment_mode)}. Invoice: #{invoice_number}."
         )
         db.add(timeline_event)
 
-        # 4. Notify Sales employee who owns the deal
-        if handoff.sales_employee_id:
-            sales_emp = db.query(Employee).filter(Employee.id == handoff.sales_employee_id).first()
-            if sales_emp and sales_emp.user_id:
-                WorkflowService.notify_user(
-                    db=db,
-                    user_id=sales_emp.user_id,
-                    title=f"Payment Received: Deal #{handoff.lead_id} ({handoff.customer_name})",
-                    message=f"Finance verified payment of Rs. {paid_amount:,.2f} for {handoff.customer_name} (Invoice #{invoice_number}). Deal is marked PAID!",
-                    notification_type="PAYMENT_CONFIRMED",
-                    link_url=f"/leads/{handoff.lead_id}"
-                )
-
-        # 5. Automatically create Support handoff/onboarding record (Sanitized, NO sensitive finance data)
-        support_handoff = db.query(SupportHandoff).filter(SupportHandoff.finance_handoff_id == handoff.id).first()
-        if not support_handoff:
-            support_handoff = SupportHandoff(
-                finance_handoff_id=handoff.id,
-                lead_id=handoff.lead_id,
-                customer_id=handoff.customer_id, # Exact same Customer ID
-                customer_name=handoff.customer_name,
-                company_name=handoff.company_name,
-                phone=handoff.phone,
-                email=handoff.email,
-                purchased_products=handoff.products_services,
-                quotation_number=handoff.quotation_number,
-                quotation_url=handoff.quotation_url,
-                invoice_number=handoff.invoice_number,
-                paid_amount=handoff.paid_amount,
-                payment_status="PAID",
-                payment_date=payment_date,
-                sales_employee_id=handoff.sales_employee_id,
-                sales_employee_name=handoff.sales_employee_name,
-                customer_requirements=handoff.customer_requirements,
-                onboarding_status=SUPPORT_STATUS_NEW,
-                created_at=datetime.utcnow()
-            )
-            db.add(support_handoff)
-            db.commit()
-            db.refresh(support_handoff)
-
-            # Record Support Handoff creation in timeline
-            support_activity = LeadActivity(
-                lead_id=handoff.lead_id,
-                customer_id=handoff.customer_id,
-                employee_id=performed_emp_id,
-                performed_by=performed_emp_id,
-                activity_type="SUPPORT_HANDOFF_CREATED",
-                description=f"Created Support Onboarding record with status {support_status_label(SUPPORT_STATUS_NEW)} for {handoff.customer_name}."
-            )
-            db.add(support_activity)
-
-            support_timeline = WorkflowTimelineEvent(
-                lead_id=handoff.lead_id,
-                customer_id=handoff.customer_id,
-                stage="SUPPORT",
-                previous_status=None,
-                new_status=SUPPORT_STATUS_NEW,
-                performed_by_id=current_user.id,
-                performed_by_name=current_user.username,
-                role="FINANCE",
-                title="Support Onboarding Handoff Created",
-                description=f"Customer handed off to Support team. Initial stage: {support_status_label(SUPPORT_STATUS_NEW)}."
-            )
-            db.add(support_timeline)
-
-            # 6. Notify the Support team
-            WorkflowService.notify_roles(
-                db=db,
-                roles=["SUPPORT", "ADMIN"],
-                title=f"New Customer Ready for Onboarding: {handoff.customer_name}",
-                message=f"Payment verified for {handoff.customer_name} (Invoice #{invoice_number}). Ticket created with Support status {support_status_label(SUPPORT_STATUS_NEW)}.",
-                notification_type="SUPPORT_ONBOARDING",
-                link_url=f"/support?onboarding_id={support_handoff.id}"
-            )
-        else:
-            # Update existing support record
+        # 4. Finance confirmation does NOT hand the customer to Support. The
+        # deal stays with its existing Sales owner/team. If a Support handoff
+        # already exists from an earlier lifecycle, only its payment snapshot is
+        # refreshed; no new handoff, assignment or onboarding ticket is created.
+        support_handoff = (
+            db.query(SupportHandoff)
+            .filter(SupportHandoff.finance_handoff_id == handoff.id)
+            .first()
+        )
+        if support_handoff:
             support_handoff.invoice_number = handoff.invoice_number
             support_handoff.paid_amount = handoff.paid_amount
-            support_handoff.payment_status = "PAID"
+            support_handoff.payment_status = handoff.payment_status
             support_handoff.payment_date = payment_date
+            support_handoff.total_deal_amount = (
+                support_handoff.total_deal_amount
+                or handoff.final_amount
+                or paid_amount
+            )
+            if not support_handoff.proforma_id:
+                support_handoff.proforma_id = handoff.proforma_id
+            if not support_handoff.proforma_number:
+                support_handoff.proforma_number = handoff.proforma_number
+            if not support_handoff.selected_bundle:
+                support_handoff.selected_bundle = handoff.selected_bundle
+            if not support_handoff.product_category:
+                support_handoff.product_category = handoff.product_category
+            if not support_handoff.addons_summary:
+                support_handoff.addons_summary = handoff.addons_summary
+
+        # 5. Notify only the responsible Sales employee and their authorised
+        # Sales Manager. Support is deliberately not notified until Sales
+        # explicitly converts the WON deal.
+        add_payment_confirmed_notifications(
+            db,
+            lead=lead,
+            finance_handoff=handoff,
+            amount=paid_amount,
+            fully_paid=not is_partial_payment,
+            now=now,
+        )
 
         db.commit()
         db.refresh(handoff)
+        if support_handoff:
+            db.refresh(support_handoff)
         return handoff
 
     @staticmethod
@@ -1025,7 +1200,8 @@ class WorkflowService:
         3. Preserves exact Customer ID, Lead ID, Deal ID without creating duplicates.
         4. Sets default deal amount from proforma, recording any adjustments and reasons.
         5. Preserves payment status and payment records.
-        6. Creates or updates Finance and Support handoff snapshots.
+        6. Creates or updates the Finance handoff snapshot only. The Support
+           handoff is created later by the explicit Convert to Support action.
         7. Records timeline & audit events with IST timestamp.
 
         Won is a Sales-only milestone. It deliberately leaves the Support handoff
@@ -1216,6 +1392,17 @@ class WorkflowService:
                 paid_amount=paid_amount,
                 status=FINANCE_STATUS_PAID if payment_status == PAYMENT_STATUS_PAID else FINANCE_STATUS_PENDING,
                 payment_status=payment_status,
+                finance_verification_status=(
+                    FINANCE_VERIFICATION_VERIFIED
+                    if payment_status == PAYMENT_STATUS_PAID
+                    else FINANCE_VERIFICATION_AWAITING_PAYMENT
+                ),
+                support_conversion_status=(
+                    SUPPORT_CONVERSION_READY
+                    if payment_status == PAYMENT_STATUS_PAID
+                    else SUPPORT_CONVERSION_PENDING
+                ),
+                submitted_at=now_utc,
                 customer_requirements=won_data.get("customer_requirements") or lead.requirement_notes,
                 created_at=now_utc
             )
@@ -1244,88 +1431,43 @@ class WorkflowService:
             else:
                 finance_handoff.status = FINANCE_STATUS_PENDING
                 finance_handoff.payment_status = payment_status
+            if (
+                normalize_finance_status(finance_handoff.status)
+                == FINANCE_STATUS_PAID
+            ):
+                finance_handoff.finance_verification_status = (
+                    FINANCE_VERIFICATION_VERIFIED
+                )
+                finance_handoff.support_conversion_status = SUPPORT_CONVERSION_READY
+            elif not finance_handoff.finance_verification_status:
+                finance_handoff.finance_verification_status = (
+                    FINANCE_VERIFICATION_AWAITING_PAYMENT
+                )
+            if not finance_handoff.support_conversion_status:
+                finance_handoff.support_conversion_status = SUPPORT_CONVERSION_PENDING
+            if not finance_handoff.submitted_at:
+                finance_handoff.submitted_at = now_utc
         db.commit()
         db.refresh(finance_handoff)
 
-        # 6. Create or update Support Handoff with full snapshot (duplicate prevention)
-        support_handoff = db.query(SupportHandoff).filter(
-            or_(
-                SupportHandoff.lead_id == lead.id,
-                SupportHandoff.finance_handoff_id == finance_handoff.id
+        # 6. Won is a Sales milestone. No Support handoff is created here: the
+        # customer enters the Support queue only when Sales explicitly performs
+        # Convert to Support. An existing legacy handoff is left untouched so a
+        # repeated Won update cannot erase a later Support lifecycle.
+        support_handoff = (
+            db.query(SupportHandoff)
+            .filter(
+                or_(
+                    SupportHandoff.lead_id == lead.id,
+                    SupportHandoff.finance_handoff_id == finance_handoff.id,
+                )
             )
-        ).first()
-
-        if not support_handoff:
-            support_handoff = SupportHandoff(
-                finance_handoff_id=finance_handoff.id,
-                lead_id=lead.id,
-                customer_id=customer.id,
-                deal_id=lead.id,
-                customer_name=lead.name,
-                company_name=lead.company or customer.company_name,
-                phone=lead.phone,
-                email=lead.email,
-                product_service=product_service,
-                customer_users_count=customer_users_count,
-                total_deal_amount=total_deal_amount,
-                purchased_products=purchased_products,
-                quotation_number=proforma_number,
-                quotation_url=proforma_url,
-                proforma_id=proforma.id,
-                proforma_number=proforma_number,
-                selected_bundle=selected_bundle,
-                product_category=product_category,
-                addons_summary=addons_summary,
-                biometric_device_count=biometric_device_count,
-                deal_adjustment_reason=deal_adjustment_reason,
-                invoice_number=finance_handoff.invoice_number,
-                paid_amount=paid_amount,
-                payment_status=payment_status,
-                sales_employee_id=sales_emp_id,
-                sales_employee_name=sales_emp_name,
-                customer_requirements=won_data.get("customer_requirements") or lead.requirement_notes,
-                won_at=now_utc,
-                onboarding_status=SUPPORT_STATUS_NEW,
-                created_at=now_utc
-            )
-            db.add(support_handoff)
-        else:
-            support_handoff.finance_handoff_id = finance_handoff.id
-            support_handoff.customer_id = customer.id
-            support_handoff.deal_id = lead.id
-            support_handoff.company_name = lead.company or customer.company_name
-            support_handoff.product_service = product_service
-            support_handoff.customer_users_count = customer_users_count
-            support_handoff.total_deal_amount = total_deal_amount
-            support_handoff.purchased_products = purchased_products
-            support_handoff.quotation_number = proforma_number
-            support_handoff.quotation_url = proforma_url
-            support_handoff.proforma_id = proforma.id
-            support_handoff.proforma_number = proforma_number
-            support_handoff.selected_bundle = selected_bundle
-            support_handoff.product_category = product_category
-            support_handoff.addons_summary = addons_summary
-            support_handoff.biometric_device_count = biometric_device_count
-            support_handoff.deal_adjustment_reason = deal_adjustment_reason
-            support_handoff.payment_status = payment_status
-            support_handoff.paid_amount = paid_amount
-            support_handoff.sales_employee_id = sales_emp_id
-            support_handoff.sales_employee_name = sales_emp_name
-            support_handoff.customer_requirements = won_data.get("customer_requirements") or lead.requirement_notes
-            support_handoff.won_at = now_utc
-            # Never auto-assign Support on Won, and never clear an explicit
-            # assignment made later by a Support Manager.
-
-        # Capture the immutable purchase snapshot on first handover only. A
-        # later catalogue/document revision must not rewrite what the customer
-        # actually purchased.
-        if not support_handoff.purchase_snapshot:
-            support_handoff.purchase_snapshot = build_purchase_snapshot(
-                support_handoff, proforma, finance_handoff
-            )
+            .order_by(desc(SupportHandoff.id))
+            .first()
+        )
+        support_handoff_id = support_handoff.id if support_handoff else None
 
         db.commit()
-        db.refresh(support_handoff)
 
         # 7. Audit and Timeline events
         cur_emp = db.query(Employee).filter(Employee.user_id == current_user.id).first()
@@ -1375,7 +1517,7 @@ class WorkflowService:
             "lead_id": lead.id,
             "customer_id": customer.id,
             "deal_id": lead.id,
-            "support_handoff_id": support_handoff.id,
+            "support_handoff_id": support_handoff_id,
             "support_manager_name": None,
             "converted_to_support": False,
             "proforma_number": proforma_number,
@@ -1406,13 +1548,9 @@ class WorkflowService:
             normalize_role,
             ROLE_ADMIN,
             ROLE_SALES_MANAGER,
+            ROLE_SALES_EXECUTIVE,
+            get_team_employee_ids_from_user,
         )
-
-        role = normalize_role(current_user.role)
-        if role not in [ROLE_ADMIN, ROLE_SALES_MANAGER]:
-            raise PermissionError(
-                "Only Admin and Sales Managers can convert a won deal to Support."
-            )
 
         lead = db.query(Lead).filter(Lead.id == lead_id).first()
         if not lead:
@@ -1426,12 +1564,98 @@ class WorkflowService:
                 "Only a WON deal can be converted to Support. Mark the deal WON first."
             )
 
+        finance_handoff = (
+            db.query(FinanceHandoff)
+            .filter(FinanceHandoff.lead_id == lead.id)
+            .order_by(desc(FinanceHandoff.id))
+            .first()
+        )
+        if not finance_handoff:
+            raise ValueError(
+                "Payment has not been confirmed by Finance. "
+                "Convert to Support is blocked until Finance confirms the payment."
+            )
+
+        verification = normalize_finance_verification_status(
+            finance_handoff.finance_verification_status
+        )
+        payment_status = normalize_payment_status(finance_handoff.payment_status)
+        if (
+            verification != FINANCE_VERIFICATION_VERIFIED
+            or payment_status != PAYMENT_STATUS_PAID
+        ):
+            raise ValueError(
+                "Payment has not been fully confirmed by Finance. "
+                "Convert to Support is blocked until the full payment is verified."
+            )
+
+        proforma = None
+        if finance_handoff.proforma_id:
+            proforma = (
+                db.query(Quotation)
+                .filter(Quotation.id == finance_handoff.proforma_id)
+                .first()
+            )
+        if not proforma and finance_handoff.proforma_number:
+            proforma = (
+                db.query(Quotation)
+                .filter(
+                    Quotation.doc_number == finance_handoff.proforma_number,
+                    Quotation.doc_type == "proforma",
+                )
+                .first()
+            )
+
+        final_amount = float(finance_handoff.final_amount or 0.0)
+        if proforma and float(proforma.grand_total or 0.0) > 0:
+            final_amount = float(proforma.grand_total or 0.0)
+        paid_amount = float(finance_handoff.paid_amount or 0.0)
+        if final_amount > 0 and paid_amount < final_amount - 0.01:
+            raise ValueError(
+                "Only a fully paid deal can be converted to Support. "
+                f"Outstanding balance: Rs. {final_amount - paid_amount:,.2f}."
+            )
+
+        role = normalize_role(current_user.role)
+        emp = db.query(Employee).filter(Employee.user_id == current_user.id).first()
+        if role == ROLE_ADMIN:
+            pass
+        elif role == ROLE_SALES_MANAGER:
+            team_ids = get_team_employee_ids_from_user(current_user, db)
+            if lead.assigned_to and lead.assigned_to not in team_ids:
+                raise PermissionError(
+                    "Only the responsible Sales team or an Admin can convert "
+                    "this WON deal to Support."
+                )
+        elif role == ROLE_SALES_EXECUTIVE:
+            if not emp or lead.assigned_to != emp.id:
+                raise PermissionError(
+                    "Only the responsible Sales owner or an authorised Sales "
+                    "Manager can convert this WON deal to Support."
+                )
+        else:
+            raise PermissionError(
+                "Only authorised Sales users and Sales Managers can convert a "
+                "won deal to Support."
+            )
+
         old_status = lead.status
         now_utc = datetime.utcnow()
-        emp = db.query(Employee).filter(Employee.user_id == current_user.id).first()
         emp_id = emp.id if emp else None
 
-        customer = db.query(Customer).filter(Customer.converted_from_lead == lead.id).first()
+        customer = None
+        if finance_handoff.customer_id:
+            customer = (
+                db.query(Customer)
+                .filter(Customer.id == finance_handoff.customer_id)
+                .first()
+            )
+        if not customer:
+            customer = (
+                db.query(Customer)
+                .filter(Customer.converted_from_lead == lead.id)
+                .first()
+            )
         if not customer and lead.phone:
             customer = db.query(Customer).filter(Customer.phone == lead.phone).first()
         if not customer:
@@ -1447,40 +1671,170 @@ class WorkflowService:
             db.add(customer)
             db.flush()
 
-        finance_handoff = (
-            db.query(FinanceHandoff)
-            .filter(FinanceHandoff.lead_id == lead.id)
-            .order_by(desc(FinanceHandoff.id))
-            .first()
-        )
-
         support_handoff = (
             db.query(SupportHandoff)
             .filter(SupportHandoff.lead_id == lead.id)
             .order_by(desc(SupportHandoff.id))
             .first()
         )
+
+        total_deal_amount = float(
+            finance_handoff.final_amount
+            or (proforma.grand_total if proforma else 0.0)
+            or paid_amount
+        )
+        product_service = (
+            finance_handoff.selected_bundle
+            or finance_handoff.product_category
+            or lead.requirement_notes
+            or "Support & Services"
+        )
+        purchased_products = (
+            finance_handoff.products_services
+            or (proforma.line_items if proforma else None)
+        )
+        quotation_number = (
+            (proforma.source_quotation_number if proforma else None)
+            or finance_handoff.quotation_number
+            or (proforma.doc_number if proforma else None)
+        )
+        quotation_url = finance_handoff.quotation_url or (
+            proforma.pdf_url if proforma else None
+        )
+        sales_employee_id = finance_handoff.sales_employee_id or lead.assigned_to
+        sales_employee_name = finance_handoff.sales_employee_name or (
+            lead.assigned_employee.name if lead.assigned_employee else None
+        )
+        won_at = lead.updated_at or finance_handoff.confirmed_at or now_utc
+
         if not support_handoff:
             support_handoff = SupportHandoff(
-                finance_handoff_id=finance_handoff.id if finance_handoff else None,
+                finance_handoff_id=finance_handoff.id,
                 lead_id=lead.id,
                 customer_id=customer.id,
                 deal_id=lead.id,
-                customer_name=lead.name,
-                company_name=lead.company or customer.company_name,
-                phone=lead.phone,
-                email=lead.email,
-                product_service=lead.requirement_notes or "Support & Services",
-                purchase_snapshot=None,
-                sales_employee_id=lead.assigned_to,
-                sales_employee_name=lead.assigned_employee.name if lead.assigned_employee else None,
-                customer_requirements=lead.requirement_notes,
-                won_at=lead.updated_at or now_utc,
+                customer_name=finance_handoff.customer_name or lead.name,
+                company_name=(
+                    finance_handoff.company_name
+                    or lead.company
+                    or customer.company_name
+                ),
+                phone=finance_handoff.phone or lead.phone,
+                email=finance_handoff.email or lead.email,
+                product_service=product_service,
+                total_deal_amount=total_deal_amount,
+                purchased_products=purchased_products,
+                quotation_number=quotation_number,
+                quotation_url=quotation_url,
+                proforma_id=finance_handoff.proforma_id,
+                proforma_number=finance_handoff.proforma_number,
+                selected_bundle=finance_handoff.selected_bundle,
+                product_category=finance_handoff.product_category,
+                addons_summary=finance_handoff.addons_summary,
+                biometric_device_count=finance_handoff.biometric_device_count or 0,
+                deal_adjustment_reason=finance_handoff.deal_adjustment_reason,
+                invoice_number=finance_handoff.invoice_number,
+                paid_amount=paid_amount,
+                payment_status=PAYMENT_STATUS_PAID,
+                payment_date=finance_handoff.payment_date,
+                sales_employee_id=sales_employee_id,
+                sales_employee_name=sales_employee_name,
+                customer_requirements=(
+                    finance_handoff.customer_requirements
+                    or lead.requirement_notes
+                ),
+                won_at=won_at,
                 onboarding_status=SUPPORT_STATUS_NEW,
                 created_at=now_utc,
             )
             db.add(support_handoff)
             db.flush()
+        else:
+            # Legacy rows may already exist from the old automatic handover.
+            # Reuse them instead of creating a duplicate, and fill any missing
+            # Finance/Proforma snapshot fields from the confirmed payment.
+            if not support_handoff.finance_handoff_id:
+                support_handoff.finance_handoff_id = finance_handoff.id
+            support_handoff.customer_id = support_handoff.customer_id or customer.id
+            support_handoff.deal_id = support_handoff.deal_id or lead.id
+            support_handoff.customer_name = (
+                support_handoff.customer_name
+                or finance_handoff.customer_name
+                or lead.name
+            )
+            support_handoff.company_name = (
+                support_handoff.company_name
+                or finance_handoff.company_name
+                or lead.company
+            )
+            support_handoff.phone = support_handoff.phone or finance_handoff.phone or lead.phone
+            support_handoff.email = support_handoff.email or finance_handoff.email or lead.email
+            support_handoff.product_service = (
+                support_handoff.product_service or product_service
+            )
+            support_handoff.total_deal_amount = (
+                support_handoff.total_deal_amount or total_deal_amount
+            )
+            support_handoff.purchased_products = (
+                support_handoff.purchased_products or purchased_products
+            )
+            support_handoff.quotation_number = (
+                support_handoff.quotation_number or quotation_number
+            )
+            support_handoff.quotation_url = (
+                support_handoff.quotation_url or quotation_url
+            )
+            support_handoff.proforma_id = (
+                support_handoff.proforma_id or finance_handoff.proforma_id
+            )
+            support_handoff.proforma_number = (
+                support_handoff.proforma_number or finance_handoff.proforma_number
+            )
+            support_handoff.selected_bundle = (
+                support_handoff.selected_bundle or finance_handoff.selected_bundle
+            )
+            support_handoff.product_category = (
+                support_handoff.product_category or finance_handoff.product_category
+            )
+            support_handoff.addons_summary = (
+                support_handoff.addons_summary or finance_handoff.addons_summary
+            )
+            support_handoff.biometric_device_count = (
+                support_handoff.biometric_device_count
+                or finance_handoff.biometric_device_count
+                or 0
+            )
+            support_handoff.deal_adjustment_reason = (
+                support_handoff.deal_adjustment_reason
+                or finance_handoff.deal_adjustment_reason
+            )
+            support_handoff.invoice_number = (
+                support_handoff.invoice_number or finance_handoff.invoice_number
+            )
+            support_handoff.paid_amount = paid_amount
+            support_handoff.payment_status = PAYMENT_STATUS_PAID
+            support_handoff.payment_date = (
+                support_handoff.payment_date or finance_handoff.payment_date
+            )
+            support_handoff.sales_employee_id = (
+                support_handoff.sales_employee_id or sales_employee_id
+            )
+            support_handoff.sales_employee_name = (
+                support_handoff.sales_employee_name or sales_employee_name
+            )
+            support_handoff.customer_requirements = (
+                support_handoff.customer_requirements
+                or finance_handoff.customer_requirements
+                or lead.requirement_notes
+            )
+            support_handoff.won_at = support_handoff.won_at or won_at
+            if not support_handoff.onboarding_status:
+                support_handoff.onboarding_status = SUPPORT_STATUS_NEW
+
+        if not support_handoff.purchase_snapshot:
+            support_handoff.purchase_snapshot = build_purchase_snapshot(
+                support_handoff, proforma, finance_handoff
+            )
 
         # Keep the Support queue clean, but preserve a Support Executive that
         # was explicitly allocated during the trial. The active trial
@@ -1549,6 +1903,10 @@ class WorkflowService:
         lead.status = STATUS_CONVERTED_TO_SUPPORT
         lead.updated_at = now_utc
 
+        if finance_handoff:
+            finance_handoff.support_conversion_status = SUPPORT_CONVERSION_CONVERTED
+            finance_handoff.updated_at = now_utc
+
         db.add(LeadStatusHistory(
             lead_id=lead.id,
             old_status=old_status,
@@ -1600,9 +1958,79 @@ class WorkflowService:
             ),
         ))
 
+        # The Sales action is complete: clear the persistent popup/notification
+        # only after the handoff is committed with the rest of the transaction.
+        mark_sales_conversion_notifications_completed(db, lead_id=lead.id)
+
         db.commit()
         db.refresh(lead)
         db.refresh(support_handoff)
+
+        # Notify Sales and Support only after the conversion is committed.
+        # The explicit owner/manager is notified once; role-wide fan-out is
+        # used only when no Support owner exists yet, so nobody is notified
+        # twice for the same conversion.
+        if lead.assigned_to:
+            sales_emp = (
+                db.query(Employee).filter(Employee.id == lead.assigned_to).first()
+            )
+            if sales_emp and sales_emp.user_id:
+                WorkflowService.notify_user(
+                    db=db,
+                    user_id=sales_emp.user_id,
+                    title=f"Deal Converted to Support: {lead.name}",
+                    message=(
+                        f"Deal #{lead.id} ({lead.company or lead.name}) was "
+                        f"converted to Support by {current_user.username}. "
+                        "Support assignment is now enabled."
+                    ),
+                    notification_type="CONVERTED_TO_SUPPORT",
+                    link_url=f"/leads?openLeadId={lead.id}",
+                )
+
+        support_recipients = set()
+        for employee_id in (
+            support_handoff.assigned_agent_id,
+            support_handoff.support_manager_id,
+        ):
+            if not employee_id:
+                continue
+            support_emp = (
+                db.query(Employee).filter(Employee.id == employee_id).first()
+            )
+            if support_emp and support_emp.user_id:
+                support_recipients.add(support_emp.user_id)
+                WorkflowService.notify_user(
+                    db=db,
+                    user_id=support_emp.user_id,
+                    title=f"New Customer Converted to Support: {support_handoff.customer_name}",
+                    message=(
+                        f"{support_handoff.company_name or support_handoff.customer_name} "
+                        f"(Deal #{lead.id}) is ready for onboarding. "
+                        f"Proforma: {support_handoff.proforma_number or 'n/a'}."
+                    ),
+                    notification_type="SUPPORT_CONVERSION",
+                    link_url=f"/support?onboarding_id={support_handoff.id}",
+                )
+
+        if not support_recipients:
+            WorkflowService.notify_roles(
+                db=db,
+                roles=[
+                    "SUPPORT",
+                    "SUPPORT_MANAGER",
+                    "SUPPORT_EXECUTIVE",
+                    "ADMIN",
+                ],
+                title=f"New Customer Converted to Support: {support_handoff.customer_name}",
+                message=(
+                    f"{support_handoff.company_name or support_handoff.customer_name} "
+                    f"(Deal #{lead.id}) is ready for onboarding. "
+                    f"Proforma: {support_handoff.proforma_number or 'n/a'}."
+                ),
+                notification_type="SUPPORT_CONVERSION",
+                link_url=f"/support?onboarding_id={support_handoff.id}",
+            )
 
         return {
             "success": True,
@@ -1610,6 +2038,7 @@ class WorkflowService:
             "status": canonical_new_status(lead.status),
             "sales_status": canonical_new_status(lead.status),
             "support_handoff_id": support_handoff.id,
+            "support_conversion_status": SUPPORT_CONVERSION_CONVERTED,
             "converted_to_support_at": now_utc.isoformat(),
             "converted_by": emp_id,
             "converted_by_name": emp.name if emp else current_user.username,

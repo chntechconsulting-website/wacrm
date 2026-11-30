@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database import SessionLocal
+from config import settings
 from integrations.wahrms_channel_partner.client import (
     ChannelPartnerAPIError,
     ChannelPartnerClient,
@@ -74,6 +75,14 @@ from models.channel_partner import (
 )
 from models.lead import Lead, LeadStatusHistory
 from models.activity import LeadActivity
+from services.business_development_service import lead_belongs_to_bd
+from services.tenant_context import (
+    distinct_tenant_ids,
+    ensure_tenant_scope,
+    get_session_tenant,
+    tenant_of,
+    tenant_scope,
+)
 from utils.lead_status import STATUS_NEW
 from utils.timezone import get_ist_now
 
@@ -1318,6 +1327,13 @@ def upsert_crm_lead_from_channel_partner(
         .filter(Lead.channel_partner_lead_id == row.external_id)
         .first()
     )
+    if lead is not None and lead_belongs_to_bd(lead):
+        logger.warning(
+            "Skipping Channel Partner sync for BD lead id=%s external_id=%s",
+            lead.id,
+            row.external_id,
+        )
+        return None, False
     created = lead is None
     previous_external = None if created else status_value(lead.channel_partner_status)
     now = get_ist_now()
@@ -1434,7 +1450,13 @@ def backfill_channel_partner_leads() -> Dict[str, Any]:
     """Startup-safe historical backfill in its own database session."""
     db = SessionLocal()
     try:
-        return sync_channel_partner_leads_to_crm(db)
+        totals = {"crmLeadsCreated": 0, "crmLeadsUpdated": 0}
+        for tenant_id in distinct_tenant_ids(db, ChannelPartnerLead):
+            with tenant_scope(db, tenant_id):
+                result = sync_channel_partner_leads_to_crm(db)
+            totals["crmLeadsCreated"] += int(result.get("crmLeadsCreated", 0))
+            totals["crmLeadsUpdated"] += int(result.get("crmLeadsUpdated", 0))
+        return totals
     except Exception:
         db.rollback()
         logger.exception("WAHRMS Channel Partner CRM lead backfill failed")
@@ -2133,6 +2155,7 @@ def record_webhook_rejection(
     raw_body: bytes = b"",
 ) -> None:
     try:
+        ensure_tenant_scope(db)
         db.add(
             ChannelPartnerWebhookRejection(
                 reason=reason[:120],
@@ -2175,6 +2198,7 @@ def store_webhook_event(
     sequence: Optional[int] = None,
 ) -> Tuple[Optional[ChannelPartnerWebhookEvent], bool]:
     """Store once. Returns (row, duplicate)."""
+    ensure_tenant_scope(db)
     existing = (
         db.query(ChannelPartnerWebhookEvent)
         .filter(ChannelPartnerWebhookEvent.event_id == event_id)
@@ -2236,19 +2260,22 @@ def process_webhook_event(event_db_id: int) -> None:
         )
         if not event or event.status == "processed":
             return
-        try:
-            payload = json.loads(event.payload or "{}")
-            status = apply_event(
-                db,
-                event_type=event.event_type,
-                payload=payload,
-                source_time=event.event_created_at,
-            )
-            mark_event(db, event, status)
-        except Exception as exc:
-            db.rollback()
-            logger.exception("WAHRMS webhook event processing failed")
-            mark_event(db, event, "failed", str(exc))
+        # The background session starts unscoped. Scope it to the event's owner
+        # so upserts, checkpoints and CRM leads cannot touch another tenant.
+        with tenant_scope(db, tenant_of(event)):
+            try:
+                payload = json.loads(event.payload or "{}")
+                status = apply_event(
+                    db,
+                    event_type=event.event_type,
+                    payload=payload,
+                    source_time=event.event_created_at,
+                )
+                mark_event(db, event, status)
+            except Exception as exc:
+                db.rollback()
+                logger.exception("WAHRMS webhook event processing failed")
+                mark_event(db, event, "failed", str(exc))
     finally:
         db.close()
 
@@ -2622,41 +2649,56 @@ def execute_sync_run(run_id: int) -> None:
         )
         if not run:
             return
-        integration = get_integration_row(db)
-
-        try:
-            config = load_effective_config(db)
-            if not config.configured:
-                raise ChannelPartnerNotConfigured(
-                    "WA HRMS Channel Partner API credentials are not configured."
-                )
-            with ChannelPartnerClient(config) as client:
-                stats = _apply_sync_scope(db, client, run.scope)
-            run.status = "success"
-            run.stats_json = _sanitised(stats)
-            run.finished_at = get_ist_now()
-            integration.last_sync_at = get_ist_now()
-            integration.last_sync_status = "success"
-            integration.last_sync_error = None
-            db.commit()
-        except Exception as exc:
-            db.rollback()
-            message = getattr(exc, "message", None) or str(exc)
-            run = (
-                db.query(ChannelPartnerSyncRun)
-                .filter(ChannelPartnerSyncRun.id == run_id)
-                .first()
+        tenant_id = tenant_of(run)
+        if tenant_id != settings.LEGACY_TENANT_ID:
+            # The singleton integration row, webhook secret and checkpoint keys
+            # are still global. Per-tenant credentials land in Phase 6, so fail
+            # closed instead of letting a tenant run touch the legacy mirror.
+            run.status = "failed"
+            run.error = (
+                "WA HRMS Channel Partner integration is managed centrally for "
+                "the legacy tenant; per-tenant credentials are not enabled yet."
             )
-            if run:
-                run.status = "failed"
-                run.error = message[:4000]
-                run.finished_at = get_ist_now()
-            integration = get_integration_row(db)
-            integration.last_sync_at = get_ist_now()
-            integration.last_sync_status = "failed"
-            integration.last_sync_error = message[:4000]
+            run.finished_at = get_ist_now()
             db.commit()
-            logger.exception("WAHRMS Channel Partner sync failed")
+            return
+
+        with tenant_scope(db, tenant_id):
+            integration = get_integration_row(db)
+
+            try:
+                config = load_effective_config(db)
+                if not config.configured:
+                    raise ChannelPartnerNotConfigured(
+                        "WA HRMS Channel Partner API credentials are not configured."
+                    )
+                with ChannelPartnerClient(config) as client:
+                    stats = _apply_sync_scope(db, client, run.scope)
+                run.status = "success"
+                run.stats_json = _sanitised(stats)
+                run.finished_at = get_ist_now()
+                integration.last_sync_at = get_ist_now()
+                integration.last_sync_status = "success"
+                integration.last_sync_error = None
+                db.commit()
+            except Exception as exc:
+                db.rollback()
+                message = getattr(exc, "message", None) or str(exc)
+                run = (
+                    db.query(ChannelPartnerSyncRun)
+                    .filter(ChannelPartnerSyncRun.id == run_id)
+                    .first()
+                )
+                if run:
+                    run.status = "failed"
+                    run.error = message[:4000]
+                    run.finished_at = get_ist_now()
+                integration = get_integration_row(db)
+                integration.last_sync_at = get_ist_now()
+                integration.last_sync_status = "failed"
+                integration.last_sync_error = message[:4000]
+                db.commit()
+                logger.exception("WAHRMS Channel Partner sync failed")
     finally:
         db.close()
 
@@ -2664,6 +2706,9 @@ def execute_sync_run(run_id: int) -> None:
 def run_event_poll() -> Optional[Dict[str, Any]]:
     db = SessionLocal()
     try:
+        # The event stream and its checkpoint still belong to the legacy
+        # global integration until per-tenant credentials exist.
+        ensure_tenant_scope(db)
         config = load_effective_config(db)
         if not config.configured:
             return None
@@ -2705,6 +2750,7 @@ def _startup_sync_if_empty() -> None:
     db = SessionLocal()
     run_id = None
     try:
+        ensure_tenant_scope(db)
         config = load_effective_config(db)
         if not config.configured:
             return

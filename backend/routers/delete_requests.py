@@ -13,6 +13,18 @@ from models.followup import Followup
 from models.deletion_request import DeletionRequest
 from models.audit_log import AuditLog
 from services.auth import get_current_user, require_roles
+from services.business_development_service import (
+    entity_belongs_to_bd,
+    is_bd_special_admin,
+    user_is_bd,
+)
+from services.hierarchy_service import (
+    ROLE_ADMIN,
+    ROLE_BD_MANAGER,
+    ROLE_SALES_MANAGER,
+    ROLE_SUPPORT_MANAGER,
+    normalize_role,
+)
 
 router = APIRouter(prefix="/delete-requests", tags=["Delete Approval Workflow"])
 
@@ -31,7 +43,14 @@ def list_delete_requests(
     EMPLOYEE is 403 Forbidden.
     """
     user_role = (current_user.role or "").upper()
-    if user_role == "EMPLOYEE":
+    norm_role = normalize_role(current_user.role)
+    is_admin = norm_role == ROLE_ADMIN
+    is_manager = norm_role in {
+        ROLE_SALES_MANAGER,
+        ROLE_SUPPORT_MANAGER,
+        ROLE_BD_MANAGER,
+    } or user_role == "MANAGER"
+    if not is_admin and not is_manager:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied. Employees do not have access to deletion requests."
@@ -39,7 +58,7 @@ def list_delete_requests(
 
     query = db.query(DeletionRequest)
 
-    if user_role == "MANAGER":
+    if is_manager:
         query = query.filter(DeletionRequest.requested_by_user_id == current_user.id)
 
     if status_filter:
@@ -49,6 +68,17 @@ def list_delete_requests(
         query = query.filter(DeletionRequest.entity_type == entity_type.upper())
 
     requests = query.order_by(desc(DeletionRequest.created_at)).all()
+
+    # BD is an independent department. The special admin sees both queues;
+    # every other Admin sees only normal requests, and BD users only BD ones.
+    special_admin = is_bd_special_admin(current_user, db)
+    bd_user = user_is_bd(current_user, db)
+    if not special_admin:
+        requests = [
+            req
+            for req in requests
+            if entity_belongs_to_bd(db, req.entity_type, req.entity_id) == bd_user
+        ]
     
     return [{
         "id": r.id,
@@ -78,6 +108,21 @@ def approve_delete_request(
     req = db.query(DeletionRequest).filter(DeletionRequest.id == request_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Deletion request record not found.")
+
+    # BD records can only be approved by the explicitly granted BD admin. A
+    # normal Admin must not be able to delete a BD lead/customer/user by
+    # guessing a pending request id.
+    if entity_belongs_to_bd(db, req.entity_type, req.entity_id):
+        if not is_bd_special_admin(current_user, db):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: this deletion request belongs to Business Development.",
+            )
+    elif user_is_bd(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this deletion request belongs to another department.",
+        )
 
     if req.status != "PENDING":
         raise HTTPException(
@@ -159,6 +204,18 @@ def reject_delete_request(
     req = db.query(DeletionRequest).filter(DeletionRequest.id == request_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Deletion request record not found.")
+
+    if entity_belongs_to_bd(db, req.entity_type, req.entity_id):
+        if not is_bd_special_admin(current_user, db):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: this deletion request belongs to Business Development.",
+            )
+    elif user_is_bd(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this deletion request belongs to another department.",
+        )
 
     if req.status != "PENDING":
         raise HTTPException(

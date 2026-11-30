@@ -8,7 +8,7 @@ from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session
-from sqlalchemy import desc, asc, or_, and_
+from sqlalchemy import desc, asc, or_, and_, select
 
 from database import get_db
 from models import Lead, LeadActivity, Customer, Employee, CallLog, Followup
@@ -16,6 +16,7 @@ from models.lead import LeadAssignment
 from models.user import User
 from models.integration import IntegrationConfig
 from services.auth import get_current_user, require_roles
+from services.tenant_context import ensure_tenant_scope
 from utils.timezone import get_ist_now, IST_TIMEZONE
 from utils.lead_status import STATUS_NEW, canonical_new_status
 from utils.phone import normalize_phone, find_existing_lead_by_phone, find_existing_customer_by_phone
@@ -25,6 +26,11 @@ from services.doocti_recording_service import (
     extract_recording_url,
 )
 from services.call_sync_service import reconcile_unanswered_calls_with_cdr
+from services.business_development_service import (
+    employee_is_bd,
+    ensure_lead_department_access,
+    lead_belongs_to_bd,
+)
 from services.support_service import (
     find_poc_by_id,
     find_poc_by_phone,
@@ -413,6 +419,10 @@ def get_lead_by_number(
     station: Optional[str] = Query(None),
     db: Session = Depends(get_db)
 ):
+    # Public PBX lookup of the legacy DooCTI integration. Bind the session so
+    # this endpoint can only read or auto-create CHN records, never another
+    # tenant's leads.
+    ensure_tenant_scope(db)
     raw_input_phone = number or phone
     target_num = clean_phone(raw_input_phone)
     if not target_num:
@@ -421,9 +431,18 @@ def get_lead_by_number(
     # 0. A Support customer POC may use a direct number different from the
     # company main number. Resolve the POC to its parent Lead instead of
     # creating a duplicate Lead for that number.
+    #
+    # Business Development POCs are deliberately excluded from the shared PBX
+    # lookup: the public telephony connector must never expose or auto-create a
+    # normal Sales lead from a BD-only number.
+    bd_number_detected = False
     matched_poc = find_poc_by_phone(db, raw_input_phone)
     if matched_poc is not None:
         poc_lead = db.query(Lead).filter(Lead.id == matched_poc.lead_id).first()
+        if poc_lead is not None and (poc_lead.department_id or "").strip().upper() == "BUSINESS_DEVELOPMENT":
+            bd_number_detected = True
+            matched_poc = None
+            poc_lead = None
         if poc_lead is not None:
             lead_owner_name = "Unassigned"
             if poc_lead.assigned_to:
@@ -475,8 +494,11 @@ def get_lead_by_number(
                 "data": lead_data,
             }
 
-    # 1. Search in Leads table using robust normalized phone search
-    matched_lead = find_existing_lead_by_phone(db, raw_input_phone)
+    # 1. Search in Leads table using robust normalized phone search. The shared
+    # PBX lookup is a Sales/Support surface and never returns BD leads.
+    matched_lead = find_existing_lead_by_phone(
+        db, raw_input_phone, department_id="SALES"
+    )
 
     if matched_lead:
         lead_owner_name = "Unassigned"
@@ -522,7 +544,9 @@ def get_lead_by_number(
         }
 
     # 2. Search in Contacts / Customers table using robust normalized phone search
-    matched_customer = find_existing_customer_by_phone(db, raw_input_phone)
+    matched_customer = find_existing_customer_by_phone(
+        db, raw_input_phone, department_id="SALES"
+    )
 
     if matched_customer:
         contact_data = {
@@ -551,8 +575,9 @@ def get_lead_by_number(
             "data": contact_data
         }
 
-    # 3. Not found: If auto_create is True AND the number is a full valid phone (>= 10 digits)
-    if auto_create and len(target_num) >= 10:
+    # 3. Not found: If auto_create is True AND the number is a full valid phone (>= 10 digits).
+    # A detected BD number is never auto-created as a normal Sales lead.
+    if auto_create and len(target_num) >= 10 and not bd_number_detected:
         raw_display_num = raw_input_phone or target_num
         new_lead = Lead(
             name=f"Inbound Caller ({raw_display_num})",
@@ -625,7 +650,23 @@ def get_doocti_contacts(
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db)
 ):
-    contacts_query = db.query(Customer).order_by(asc(Customer.contact_name)).offset(offset).limit(limit).all()
+    # Public PBX contact feed of the legacy DooCTI integration. It must never
+    # enumerate another tenant's customers.
+    ensure_tenant_scope(db)
+    bd_lead_ids = select(Lead.id).where(Lead.department_id == "BUSINESS_DEVELOPMENT")
+    contacts_query = (
+        db.query(Customer)
+        .filter(
+            or_(
+                Customer.converted_from_lead.is_(None),
+                ~Customer.converted_from_lead.in_(bd_lead_ids),
+            )
+        )
+        .order_by(asc(Customer.contact_name))
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
     results = []
     for c in contacts_query:
         results.append({
@@ -637,7 +678,16 @@ def get_doocti_contacts(
             "location": c.location or ""
         })
 
-    total_count = db.query(Customer).count()
+    total_count = (
+        db.query(Customer)
+        .filter(
+            or_(
+                Customer.converted_from_lead.is_(None),
+                ~Customer.converted_from_lead.in_(bd_lead_ids),
+            )
+        )
+        .count()
+    )
     return {
         "status": "success",
         "total": total_count,
@@ -705,6 +755,9 @@ def doocti_sync_recordings_alias(
     days: int = Query(7, ge=1, le=90),
     db: Session = Depends(get_db)
 ):
+    # Public maintenance alias of the legacy integration: only CHN calls may be
+    # touched. Per-tenant scheduled sweeps scope each tenant explicitly.
+    ensure_tenant_scope(db)
     return DooctiRecordingService.sync_all_missing_recordings(db=db, days_back=days)
 
 
@@ -722,6 +775,9 @@ def doocti_reconcile_calls(
     Missed / No Answer with 0s, not a 53s conversation. Only exact uniqueids
     are matched and nothing is deleted.
     """
+    # Public maintenance alias of the legacy integration: scope the whole pass
+    # to CHN instead of reconciling every tenant's calls together.
+    ensure_tenant_scope(db)
     return reconcile_unanswered_calls_with_cdr(db=db, days_back=days, dry_run=dry_run)
 
 # -------------------------------------------------------------
@@ -747,6 +803,12 @@ async def push_doocti_call_log(
     request: Request,
     db: Session = Depends(get_db)
 ):
+    # DooCTI's CDR/recording callbacks are the legacy global telephony
+    # integration and carry no tenant identity. Bind their writes explicitly so
+    # the webhook can never create or mutate unattributed NULL rows. An already
+    # authenticated tenant session (manual sync) is never overridden.
+    ensure_tenant_scope(db)
+
     # 0. Ingest raw data from any format (JSON, Form Data, Query Params, or request.state payload)
     raw_payload = getattr(getattr(request, "state", None), "cdr_payload", None)
     raw_data: Dict[str, Any] = dict(raw_payload) if isinstance(raw_payload, dict) else {}
@@ -1807,22 +1869,28 @@ def update_lead_from_doocti(
     - Links CallLog to the correct lead.
     - If follow-up details provided, schedules follow-up in the Followups module.
     """
+    # Public call-completion callback of the legacy global DooCTI integration.
+    # Bind the session before any lead/call/follow-up lookup or write.
+    ensure_tenant_scope(db)
     try:
         now_ist = get_ist_now()
 
         # 1. Resolve employee ID
         resolved_emp_id = None
+        resolved_emp = None
         # Try explicit assigned_to or employee_id
         target_emp_candidate = payload.assigned_to or payload.employee_id
         if target_emp_candidate and str(target_emp_candidate).isdigit():
             emp = db.query(Employee).filter(Employee.id == int(target_emp_candidate)).first()
             if emp:
+                resolved_emp = emp
                 resolved_emp_id = emp.id
 
         if not resolved_emp_id and payload.agent_email:
             clean_email = payload.agent_email.strip().lower()
             emp = db.query(Employee).filter(Employee.email.ilike(clean_email)).first()
             if emp:
+                resolved_emp = emp
                 resolved_emp_id = emp.id
 
         # Try authorization token from request if employee still unassigned
@@ -1837,18 +1905,30 @@ def update_lead_from_doocti(
                         if user_match:
                             emp_match = db.query(Employee).filter(Employee.user_id == user_match.id).first()
                             if emp_match:
+                                resolved_emp = emp_match
                                 resolved_emp_id = emp_match.id
                 except Exception:
                     pass
+
+        resolved_is_bd = employee_is_bd(resolved_emp)
 
         # 2. Identify or Resolve Existing Lead
         lead = None
         if payload.lead_id and str(payload.lead_id).isdigit() and int(payload.lead_id) > 0:
             lead = db.query(Lead).filter(Lead.id == int(payload.lead_id)).first()
+            if lead and lead_belongs_to_bd(lead) != resolved_is_bd:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This lead belongs to a different department.",
+                )
 
         clean_target_phone = clean_phone(payload.phone) if payload.phone else ""
         if not lead and clean_target_phone:
-            lead = find_existing_lead_by_phone(db, payload.phone or clean_target_phone)
+            lead = find_existing_lead_by_phone(
+                db,
+                payload.phone or clean_target_phone,
+                department_id="BUSINESS_DEVELOPMENT" if resolved_is_bd else "SALES",
+            )
 
         # Check CallLog if lead still not resolved
         call_log = None
@@ -1859,20 +1939,45 @@ def update_lead_from_doocti(
             ).first()
             if not lead and call_log and call_log.lead_id:
                 lead = db.query(Lead).filter(Lead.id == call_log.lead_id).first()
+                if lead and lead_belongs_to_bd(lead) != resolved_is_bd:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="This lead belongs to a different department.",
+                    )
 
         if not call_log and clean_target_phone:
-            # Match latest call log for this customer
-            call_log = (
-                db.query(CallLog)
-                .filter(
+            # Match latest call log for this customer, keeping the shared PBX
+            # callback inside the resolved employee's department.
+            call_query = db.query(CallLog).filter(
+                or_(
+                    CallLog.to_number.like(f"%{clean_target_phone}%"),
+                    CallLog.from_number.like(f"%{clean_target_phone}%")
+                )
+            )
+            bd_employee_ids = select(Employee.id).where(
+                Employee.department == "BUSINESS_DEVELOPMENT"
+            )
+            if resolved_is_bd:
+                call_query = call_query.filter(
+                    CallLog.employee_id.in_(bd_employee_ids)
+                )
+            else:
+                call_query = call_query.filter(
                     or_(
-                        CallLog.to_number.like(f"%{clean_target_phone}%"),
-                        CallLog.from_number.like(f"%{clean_target_phone}%")
+                        CallLog.employee_id.is_(None),
+                        ~CallLog.employee_id.in_(bd_employee_ids),
                     )
                 )
-                .order_by(desc(CallLog.id))
+            call_log = call_query.order_by(desc(CallLog.id)).first()
+
+        if call_log is not None and call_log.employee_id:
+            call_employee = (
+                db.query(Employee)
+                .filter(Employee.id == call_log.employee_id)
                 .first()
             )
+            if employee_is_bd(call_employee) != resolved_is_bd:
+                call_log = None
 
         call_dir = (payload.call_direction or (call_log.call_direction if call_log else "OUTBOUND")).upper()
         norm_status = (payload.status or "CONTACTED").strip().upper().replace(" ", "_")
@@ -1944,6 +2049,9 @@ def update_lead_from_doocti(
                 requirement_notes=str(payload.requirement_notes).strip() if payload.requirement_notes and str(payload.requirement_notes).strip() else None,
                 product_category=clean_cat,
                 product_category_confirmed=bool(clean_cat in ["BIOMETRIC", "WAHRMS"]),
+                department_id=(
+                    "BUSINESS_DEVELOPMENT" if resolved_is_bd else None
+                ),
                 assigned_to=resolved_emp_id,
                 assigned_by=resolved_emp_id,
                 assigned_at=now_ist if resolved_emp_id else None,
@@ -2030,8 +2138,32 @@ def update_lead_from_doocti(
             if not target_fu_emp:
                 target_fu_emp = resolved_emp_id or lead.assigned_to
 
+            if target_fu_emp:
+                fu_emp = (
+                    db.query(Employee)
+                    .filter(Employee.id == target_fu_emp)
+                    .first()
+                )
+                if (
+                    fu_emp is not None
+                    and employee_is_bd(fu_emp) != lead_belongs_to_bd(lead)
+                ):
+                    target_fu_emp = None
+
             if not target_fu_emp:
-                first_emp = db.query(Employee).first()
+                fallback_query = db.query(Employee)
+                if lead_belongs_to_bd(lead):
+                    fallback_query = fallback_query.filter(
+                        Employee.department == "BUSINESS_DEVELOPMENT"
+                    )
+                else:
+                    fallback_query = fallback_query.filter(
+                        or_(
+                            Employee.department.is_(None),
+                            Employee.department != "BUSINESS_DEVELOPMENT",
+                        )
+                    )
+                first_emp = fallback_query.first()
                 target_fu_emp = first_emp.id if first_emp else None
 
             # Look for existing pending followup for this lead to avoid duplicates
@@ -2136,6 +2268,10 @@ def disconnect_doocti_call(
     Terminates or rejects an active Doocti incoming/outbound call from CRM.
     Updates CallLog to MISSED (if ringing) or COMPLETED (if connected).
     """
+    # Public call-control callback of the legacy integration. Without a scope
+    # this endpoint could terminate another tenant's live call by guessing an
+    # integer ID or provider unique ID.
+    ensure_tenant_scope(db)
     if call_id.isdigit():
         call = db.query(CallLog).filter(CallLog.id == int(call_id)).first()
     else:
@@ -2143,6 +2279,15 @@ def disconnect_doocti_call(
 
     if not call:
         raise HTTPException(status_code=404, detail="Call record not found.")
+    if call.employee_id:
+        call_employee = (
+            db.query(Employee).filter(Employee.id == call.employee_id).first()
+        )
+        if employee_is_bd(call_employee):
+            # The public legacy connector has no authenticated department
+            # context. BD calls are controlled only through the authenticated
+            # IVR endpoints.
+            raise HTTPException(status_code=404, detail="Call record not found.")
 
     is_ringing = (call.call_status or "").upper() in ["RINGING", "CONNECTING", "DIALING"]
     has_prior_answer = (
@@ -2222,6 +2367,8 @@ class DooctiConfigUpdatePayload(BaseModel):
 @router.get("/config")
 def get_doocti_telephony_config(db: Session = Depends(get_db)):
     """Returns active Doocti telephony configuration including DIDs and extension mappings."""
+    # Public legacy configuration feed; never mix another tenant's IVR config.
+    ensure_tenant_scope(db)
     cfg = get_doocti_config(db)
     # Mask secret token in response
     if cfg.get("secret_token"):
@@ -2252,6 +2399,9 @@ def update_doocti_telephony_config(
     db: Session = Depends(get_db)
 ):
     """Updates Doocti telephony configuration in IntegrationConfig."""
+    # Public legacy provisioning endpoint. Bind the write to CHN so a caller
+    # cannot create an unattributed config row that leaks into another tenant.
+    ensure_tenant_scope(db)
     cfg_row = db.query(IntegrationConfig).filter(IntegrationConfig.integration_type == "IVR").first()
     if not cfg_row:
         cfg_row = IntegrationConfig(
@@ -2470,6 +2620,26 @@ def initiate_doocti_call(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="customer_poc_id must be an integer.",
             )
+
+    if lead_id not in (None, ""):
+        try:
+            lead_id = int(lead_id)
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="lead_id must be an integer.",
+            )
+        call_lead = db.query(Lead).filter(Lead.id == lead_id).first()
+        if not call_lead:
+            raise HTTPException(status_code=404, detail="Lead not found.")
+        ensure_lead_department_access(call_lead, current_user, db)
+
+    if customer_poc_id:
+        poc = find_poc_by_id(db, customer_poc_id)
+        if poc is not None:
+            poc_lead = db.query(Lead).filter(Lead.id == poc.lead_id).first()
+            if poc_lead is not None:
+                ensure_lead_department_access(poc_lead, current_user, db)
 
     try:
         call_log = IVRService.initiate_call(

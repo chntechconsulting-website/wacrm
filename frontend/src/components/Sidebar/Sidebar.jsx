@@ -51,7 +51,9 @@ import {
   Building2,
   Ticket,
   BadgePercent,
-  Wallet
+  Wallet,
+  Briefcase,
+  FileSignature
 } from 'lucide-react';
 
 // Lite tone color presets for testing
@@ -268,6 +270,11 @@ const Sidebar = ({
   const { user: currentUser } = useAuth();
   const userRole = (currentUser?.role || 'EMPLOYEE').toUpperCase();
   const isMetaReviewer = userRole === 'META_REVIEWER';
+  const bdAccess = Boolean(currentUser?.bd_access);
+  // A BD-granted Admin keeps the full Admin navigation. BD employees and
+  // managers get the dedicated BD workspace instead of the Sales lead pages.
+  const isBdOnly = bdAccess && userRole !== 'ADMIN';
+  const dashboardHome = isBdOnly ? '/business-development' : '/dashboard';
 
   // Active theme tracking with localStorage persistence
   const [activeThemeId, setActiveThemeId] = useState(() => {
@@ -332,6 +339,8 @@ const Sidebar = ({
 
   // Section collapse states
   const [openSections, setOpenSections] = useState({
+    businessDevelopment: true,
+    documentSign: true,
     leads: true,
     websiteEnquiries: true,
     communication: true,
@@ -347,7 +356,9 @@ const Sidebar = ({
   // Auto-expand section containing current route
   useEffect(() => {
     const path = location.pathname;
-    if (path.startsWith('/leads')) {
+    if (path.startsWith('/business-development')) {
+      setOpenSections(prev => ({ ...prev, businessDevelopment: true, documentSign: true }));
+    } else if (path.startsWith('/leads')) {
       setOpenSections(prev => ({ ...prev, leads: true }));
     } else if (path.startsWith('/website-enquiries') || path.startsWith('/brochure-downloads')) {
       setOpenSections(prev => ({ ...prev, websiteEnquiries: true }));
@@ -388,6 +399,7 @@ const Sidebar = ({
     callLogs: 0,
     followups: 0,
     supportLeads: 0,
+    bdLeads: 0,
     unreadNotifications: 0
   });
 
@@ -398,13 +410,18 @@ const Sidebar = ({
     let isMounted = true;
     const fetchCounts = async () => {
       try {
-        const [statsRes, unreadRes] = await Promise.allSettled([
+        const requests = [
           API.get('/leads/stats'),
           API.get('/notifications/unread-count')
-        ]);
+        ];
+        if (bdAccess) {
+          requests.push(API.get('/leads/stats', { params: { bd_only: true } }));
+        }
+        const [statsRes, unreadRes, bdStatsRes] = await Promise.allSettled(requests);
         if (isMounted) {
           const statsData = statsRes.status === 'fulfilled' ? statsRes.value?.data : null;
           const unreadData = unreadRes.status === 'fulfilled' ? unreadRes.value?.data : null;
+          const bdStatsData = bdStatsRes?.status === 'fulfilled' ? bdStatsRes.value?.data : null;
           setCounts(prev => ({
             ...prev,
             ...(statsData ? {
@@ -417,6 +434,9 @@ const Sidebar = ({
               callLogs: statsData.callLogs ?? prev.callLogs,
               followups: statsData.followups ?? prev.followups,
               supportLeads: statsData.supportLeads ?? prev.supportLeads,
+            } : {}),
+            ...(bdStatsData ? {
+              bdLeads: bdStatsData.allLeads ?? bdStatsData.totalLeads ?? prev.bdLeads,
             } : {}),
             unreadNotifications: unreadData?.unread_count ?? prev.unreadNotifications
           }));
@@ -436,7 +456,7 @@ const Sidebar = ({
       window.removeEventListener('leadStatsUpdated', handleStatsEvent);
       window.removeEventListener('notificationUpdated', handleStatsEvent);
     };
-  }, [isMetaReviewer]);
+  }, [isMetaReviewer, bdAccess]);
 
   const handleItemClick = () => {
     if (isMobileOpen && onMobileClose) {
@@ -520,7 +540,7 @@ const Sidebar = ({
         {/* Brand Header */}
         <div className="sidebar-header">
           <NavLink 
-            to={isMetaReviewer ? "/communication/whatsapp" : "/dashboard"}
+            to={isMetaReviewer ? "/communication/whatsapp" : dashboardHome}
             className="sidebar-brand"
             onClick={handleItemClick}
             title="WA! CRM Dashboard"
@@ -571,10 +591,10 @@ const Sidebar = ({
           {/* Main: Dashboard */}
           {!isMetaReviewer && (
             <NavLink 
-              to="/dashboard" 
+              to={dashboardHome} 
               onClick={handleItemClick}
               className={({ isActive }) => `sidebar-dashboard-btn ${isActive ? 'active' : ''}`}
-              title="Dashboard"
+              title={isBdOnly ? "Business Development Dashboard" : "Dashboard"}
             >
               <div className="icon-wrapper">
                 <Home size={20} />
@@ -583,8 +603,74 @@ const Sidebar = ({
             </NavLink>
           )}
 
+          {/* Section: BUSINESS DEVELOPMENT (independent department) */}
+          {bdAccess && (
+            <SidebarSection
+              title="BUSINESS DEVELOPMENT"
+              isOpen={openSections.businessDevelopment}
+              onToggle={() => toggleSection('businessDevelopment')}
+              isCollapsed={isCollapsed}
+            >
+              <SidebarItem
+                to="/business-development"
+                exactMatch={true}
+                icon={Briefcase}
+                label="BD Dashboard"
+                isCollapsed={isCollapsed}
+                onClick={handleItemClick}
+              />
+              <SidebarItem
+                to="/business-development/leads"
+                exactMatch={true}
+                icon={Users}
+                label="BD Leads"
+                badgeCount={counts.bdLeads}
+                badgeVariant="slate"
+                isCollapsed={isCollapsed}
+                onClick={handleItemClick}
+              />
+              {canAction('leads', 'create') && (
+                <SidebarItem
+                  to="/business-development/leads/create"
+                  exactMatch={false}
+                  icon={PlusSquare}
+                  label="Add / Import BD Leads"
+                  isCollapsed={isCollapsed}
+                  onClick={handleItemClick}
+                />
+              )}
+              <SidebarItem
+                to="/business-development/document-sign"
+                exactMatch={false}
+                icon={FileSignature}
+                label="Document Sign"
+                isCollapsed={isCollapsed}
+                onClick={handleItemClick}
+              />
+            </SidebarSection>
+          )}
+
+          {/* Section: DOCUMENT SIGN (Admin managing the BD department) */}
+          {isAdmin && !bdAccess && (
+            <SidebarSection
+              title="DOCUMENT SIGN"
+              isOpen={openSections.documentSign}
+              onToggle={() => toggleSection('documentSign')}
+              isCollapsed={isCollapsed}
+            >
+              <SidebarItem
+                to="/business-development/document-sign"
+                exactMatch={false}
+                icon={FileSignature}
+                label="Document Sign"
+                isCollapsed={isCollapsed}
+                onClick={handleItemClick}
+              />
+            </SidebarSection>
+          )}
+
           {/* Section: LEADS */}
-          {(!isMetaReviewer && !isFinance && (hasModule('leads') || isSalesRole) && !isSupportRole) && (
+          {(!isMetaReviewer && !isFinance && !isBdOnly && (hasModule('leads') || isSalesRole) && !isSupportRole) && (
             <SidebarSection
               title="LEADS"
               isOpen={openSections.leads}
@@ -635,7 +721,7 @@ const Sidebar = ({
           )}
 
           {/* Section: WEBSITE ENQUIRIES */}
-          {(!isFinance && hasModule('brochure_downloads')) && (
+          {(!isFinance && !isBdOnly && hasModule('brochure_downloads')) && (
             <SidebarSection
               title="WEBSITE ENQUIRIES"
               isOpen={openSections.websiteEnquiries}
@@ -710,7 +796,7 @@ const Sidebar = ({
           )}
 
           {/* Section: BILLING & WORKFLOW (Sales) */}
-          {(!isFinance && (hasModule('quotations') || hasModule('invoices') || isSalesRole)) && (
+          {(!isFinance && !isBdOnly && (hasModule('quotations') || hasModule('invoices') || isSalesRole)) && (
             <SidebarSection
               title="BILLING & WORKFLOW"
               isOpen={openSections.sales}
@@ -796,7 +882,7 @@ const Sidebar = ({
           )}
 
           {/* Section: SUPPORT */}
-          {(!isFinance && (isSupportRole || isAdmin || hasModule('support_tickets'))) && (
+          {(!isFinance && !isBdOnly && (isSupportRole || isAdmin || hasModule('support_tickets'))) && (
             <SidebarSection
               title="SUPPORT"
               isOpen={openSections.support}
@@ -862,7 +948,7 @@ const Sidebar = ({
           )}
 
           {/* Section: REPORTS & ANALYTICS (Sales-only; Support has its own dashboard, Finance has Financial Reports) */}
-          {(!isFinance && (hasModule('reports') || hasModule('analytics') || isAdmin || isManager) && !isSupportRole) && (
+          {(!isFinance && !isBdOnly && (hasModule('reports') || hasModule('analytics') || isAdmin || isManager) && !isSupportRole) && (
             <SidebarSection
               title="REPORTS & ANALYTICS"
               isOpen={openSections.reports}

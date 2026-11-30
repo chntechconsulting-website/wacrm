@@ -17,6 +17,7 @@ Workflow verified:
 import os
 import sys
 import unittest
+from datetime import datetime
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BACKEND_DIR not in sys.path:
@@ -33,7 +34,7 @@ from models.employee import Employee
 from models.lead import Lead, LeadStatusHistory
 from models.quotation import Quotation
 from models.user import User
-from models.workflow import SupportHandoff
+from models.workflow import FinanceHandoff, SupportHandoff
 from routers.admin import admin_handovers
 from routers.leads import change_lead_status, update_support_lead_status
 from routers.workflow import update_support_onboarding_status
@@ -60,7 +61,11 @@ class SalesSupportStatusSeparationTests(unittest.TestCase):
             "status_sales_mgr", "SALES_MANAGER", "SALES"
         )
         self.sales_user, self.sales_emp = self._make_person(
-            "status_sales", "SALES_EXECUTIVE", "SALES"
+            "status_sales",
+            "SALES_EXECUTIVE",
+            "SALES",
+            manager_user=self.sales_manager_user,
+            manager_emp=self.sales_manager_emp,
         )
         self.support_manager_user, self.support_manager_emp = self._make_person(
             "status_support_mgr", "SUPPORT_MANAGER", "SUPPORT"
@@ -155,6 +160,24 @@ class SalesSupportStatusSeparationTests(unittest.TestCase):
         self.db.refresh(employee)
         return user, employee
 
+    def _confirm_finance_payment(self):
+        handoff = (
+            self.db.query(FinanceHandoff)
+            .filter(FinanceHandoff.lead_id == self.lead.id)
+            .order_by(FinanceHandoff.id.desc())
+            .first()
+        )
+        self.assertIsNotNone(handoff)
+        now = datetime.utcnow()
+        handoff.status = "PAID"
+        handoff.payment_status = "PAID"
+        handoff.paid_amount = float(handoff.final_amount or 125000)
+        handoff.finance_verification_status = "VERIFIED"
+        handoff.finance_verified_at = now
+        handoff.payment_date = now
+        handoff.support_conversion_status = "READY"
+        self.db.commit()
+
     def test_sales_and_support_statuses_remain_independent(self):
         # 1. Sales closes the deal as WON.
         result = WorkflowService.complete_deal_won_workflow(
@@ -172,30 +195,16 @@ class SalesSupportStatusSeparationTests(unittest.TestCase):
         self.db.refresh(self.lead)
         self.assertEqual(self.lead.status, "WON", "Step 1: Sales status must be WON")
 
-        # 2. Handover uses the existing lead/customer relationship (no duplicates).
-        handoff = (
-            self.db.query(SupportHandoff)
-            .filter(SupportHandoff.lead_id == self.lead.id)
-            .one()
-        )
-        self.assertEqual(handoff.customer_id, result["customer_id"])
-        self.assertIsNone(
-            handoff.support_manager_id,
-            "Won must not auto-assign a Support Manager",
-        )
-        self.assertIsNone(
-            handoff.assigned_agent_id,
-            "Won must not auto-assign a Support Executive",
-        )
+        # 2. Won alone creates no Support handoff and no Support assignment.
         self.assertEqual(
             self.db.query(SupportHandoff)
             .filter(SupportHandoff.lead_id == self.lead.id)
             .count(),
-            1,
-            "Step 2: Handover must not duplicate the lead/customer record",
+            0,
+            "Step 2: Won must not create a Support handoff",
         )
 
-        # 3. Sales still displays WON after the handover.
+        # 3. Sales still displays WON after the Finance confirmation.
         self.db.refresh(self.lead)
         self.assertEqual(self.lead.status, "WON", "Step 3: Sales status must stay WON")
 
@@ -207,9 +216,11 @@ class SalesSupportStatusSeparationTests(unittest.TestCase):
                 db=self.db,
                 current_user=self.support_manager_user,
             )
-        self.assertEqual(blocked.exception.status_code, 403)
+        self.assertEqual(blocked.exception.status_code, 404)
 
-        # 3c. An explicit conversion by a Sales Manager enables Support work.
+        # 3c. An explicit conversion by a Sales Manager enables Support work,
+        # but only after Finance has confirmed the payment.
+        self._confirm_finance_payment()
         converted = WorkflowService.convert_to_support(
             db=self.db,
             lead_id=self.lead.id,
@@ -218,7 +229,11 @@ class SalesSupportStatusSeparationTests(unittest.TestCase):
         self.assertTrue(converted["success"])
         self.db.refresh(self.lead)
         self.assertEqual(self.lead.status, "CONVERTED_TO_SUPPORT")
-        self.db.refresh(handoff)
+        handoff = (
+            self.db.query(SupportHandoff)
+            .filter(SupportHandoff.lead_id == self.lead.id)
+            .one()
+        )
         self.assertIsNone(handoff.support_manager_id)
         self.assertIsNone(handoff.assigned_agent_id)
 

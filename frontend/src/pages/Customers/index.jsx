@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
@@ -23,6 +23,7 @@ import {
 
 const Customers = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { user } = useAuth();
   const userRole = (user?.role || '').toUpperCase();
   const userDept = (user?.department || '').toUpperCase();
@@ -43,6 +44,7 @@ const Customers = () => {
   const [customerDocs, setCustomerDocs] = useState([]);
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [customerDocCategory, setCustomerDocCategory] = useState('all');
+  const autoOpenedCustomerRef = useRef(false);
 
   const handleCreateDocForCustomer = (cust, type = 'quotation', category = 'wahrms') => {
     if (!cust) return;
@@ -101,6 +103,23 @@ const Customers = () => {
       setLoadingDocs(false);
     }
   };
+
+  // Finance can deep-link straight to the original customer record from the
+  // payment queue: /customers?customerId=<id>. The record is opened once after
+  // the list loads so the link never fights with the user's own selection.
+  useEffect(() => {
+    if (autoOpenedCustomerRef.current) return;
+    const target = searchParams.get('customerId') || searchParams.get('customer_id');
+    if (!target) return;
+    const numeric = Number(target);
+    if (!Number.isFinite(numeric)) return;
+    const match = customers.find((cust) => Number(cust.id) === numeric);
+    if (!match) return;
+    autoOpenedCustomerRef.current = true;
+    handleOpenDetailModal(match);
+    // handleOpenDetailModal only uses stable setters and the selected record.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customers, searchParams]);
 
   const handleDownloadDoc = async (doc) => {
     if (!doc) return;

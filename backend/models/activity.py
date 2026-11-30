@@ -2,8 +2,9 @@ from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Inde
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
-class LeadActivity(Base):
+class LeadActivity(TenantMixin, Base):
     __tablename__ = "lead_activities"
     __table_args__ = (
         Index("ix_lead_activities_lead_created", "lead_id", "created_at"),

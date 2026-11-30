@@ -1,12 +1,13 @@
+import mimetypes
 import os
 import logging
 import datetime
 import jwt
+from pathlib import Path
 from typing import Optional, Dict, Any
 from fastapi import FastAPI, APIRouter, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
 
 # Setup logging
 logging.basicConfig(
@@ -21,6 +22,22 @@ from models import User, Employee, CallLog
 from sqlalchemy.orm import Session
 import models
 from services.auth import hash_password
+from services.media_signing import (
+    SignedUploadURLMiddleware,
+    canonical_upload_path,
+    decode_media_signature,
+    split_canonical_path,
+)
+from services.tenant_storage import resolve_stored_upload
+from services.tenant_context import (
+    TenantIsolationError,
+    ensure_tenant_scope,
+    set_session_tenant,
+    tenant_of,
+)
+from models.support import SupportInteraction
+from models.document_sign import BdDocumentSign
+from models.workflow import FinanceHandoff
 
 from routers import (
     auth,
@@ -51,6 +68,9 @@ from routers import (
     finance,
     support,
     channel_partners,
+    business_development,
+    bd_document_sign,
+    superadmin as superadmin_platform,
 )
 
 # Ensure upload directory exists
@@ -63,6 +83,14 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc"
 )
+
+@app.exception_handler(TenantIsolationError)
+async def tenant_isolation_exception_handler(request: Request, exc: TenantIsolationError):
+    # Do not reveal the other tenant's id or row existence.
+    return JSONResponse(
+        status_code=403,
+        content={"detail": "Tenant isolation violation"},
+    )
 
 @app.middleware("http")
 async def restrict_meta_reviewer(request: Request, call_next):
@@ -122,17 +150,83 @@ origins = [
     "http://127.0.0.1",
 ]
 
+origins = [
+    origin.strip()
+    for origin in (settings.CORS_ALLOW_ORIGINS or "").split(",")
+    if origin.strip()
+]
+
+# Sign protected upload URLs in authenticated JSON responses. Added before
+# CORS so CORS remains the outer middleware.
+app.add_middleware(SignedUploadURLMiddleware)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_origin_regex=r".*",
+    allow_origins=origins,
+    allow_origin_regex=settings.CORS_ALLOW_ORIGIN_REGEX or None,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Superadmin-Password-Change"],
 )
 
-# Mount upload directory for file attachments / exports
-app.mount("/uploads", StaticFiles(directory=settings.UPLOAD_DIR), name="uploads")
+# Only tenant-bound signed URLs may read tenant-owned files. The old static
+# mount is gone; stale public links fail closed instead of exposing files.
+_MEDIA_OWNER_MODELS = {
+    "profiles": Employee,
+    "field_visits": Employee,
+    "support_interactions": SupportInteraction,
+    "finance_payment_proofs": FinanceHandoff,
+    "bd_documents": BdDocumentSign,
+}
+
+
+@app.get("/uploads/{path:path}", include_in_schema=False)
+async def block_unsigned_upload(path: str):
+    return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+
+@app.get("/api/media/{path:path}", include_in_schema=False)
+def serve_signed_media(
+    path: str,
+    sig: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """Serve a tenant-owned upload for a valid, path-bound signature.
+
+    The capability token is minted only while serialising an authenticated
+    response. It binds the exact file path and tenant, and expires. The owner
+    row is re-checked under the signed tenant so a token cannot be replayed for
+    another tenant's employee, support interaction or finance handoff.
+    """
+    canonical = canonical_upload_path(f"/uploads/{path.lstrip('/')}")
+    payload = decode_media_signature(sig)
+    if not canonical or not payload or payload.get("path") != canonical:
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+    tenant_id = str(payload["tenant_id"])
+    category, owner_id, filename = split_canonical_path(canonical)
+    owner_model = _MEDIA_OWNER_MODELS.get(category)
+    if owner_model is None:
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+    set_session_tenant(db, tenant_id, enforce=True)
+    owner = db.query(owner_model).filter(owner_model.id == owner_id).first()
+    if owner is None or tenant_of(owner) != tenant_id:
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+    target = resolve_stored_upload(
+        category, owner_id, filename, tenant_id
+    )
+    if target is None:
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
+
+    media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    return FileResponse(
+        target,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=300"},
+    )
 
 from integrations.meta.webhook import router as meta_webhook_router
 from integrations.website.router import router as website_lead_router
@@ -151,6 +245,8 @@ app.include_router(profile.router, prefix=settings.API_V1_STR)
 app.include_router(users.router, prefix=settings.API_V1_STR)
 app.include_router(employees.router, prefix=settings.API_V1_STR)
 app.include_router(leads.router, prefix=settings.API_V1_STR)
+app.include_router(business_development.router, prefix=settings.API_V1_STR)
+app.include_router(bd_document_sign.router, prefix=settings.API_V1_STR)
 app.include_router(customers.router, prefix=settings.API_V1_STR)
 app.include_router(brochure_enquiries.router, prefix=settings.API_V1_STR)
 app.include_router(followups.router, prefix=settings.API_V1_STR)
@@ -195,6 +291,13 @@ app.include_router(doocti.router, prefix="/api") # Allow /api/doocti/... paths
 app.include_router(doocti.router, prefix="/api/v1") # Allow /api/v1/doocti/... paths
 app.include_router(doocti.router)  # Also allow direct /doocti/... paths
 
+# SaaS platform Super Admin API. Deliberately a separate namespace and a
+# separate identity/session system from the company CRM routers above.
+app.include_router(
+    superadmin_platform.router,
+    prefix=f"{settings.API_V1_STR}/superadmin",
+)
+
 crm_proxy_router = APIRouter(prefix="/crm", tags=["Doocti Direct CRM Proxy"])
 
 @crm_proxy_router.get("/dispostion")
@@ -222,6 +325,11 @@ async def crm_proxy_call(
     """
     from routers.doocti import get_doocti_config
     from utils.timezone import get_ist_now
+
+    # Public webphone proxy of the legacy DooCTI integration. Bind the session
+    # so a provisional CallLog is stamped for CHN and cannot reuse another
+    # tenant's existing call row.
+    ensure_tenant_scope(db)
     try:
         body = await request.json()
     except Exception:
@@ -328,6 +436,42 @@ async def startup_db_client():
         except Exception as ex:
             print(f"Channel Partner settings schema check: {ex}")
 
+        # Additive white-label/domain metadata for installations whose
+        # platform_companies table predates the tenant branding columns.
+        try:
+            from sqlalchemy import inspect as sa_inspect
+
+            inspector = sa_inspect(engine)
+            if "platform_companies" in inspector.get_table_names():
+                existing_columns = {
+                    column["name"]
+                    for column in inspector.get_columns("platform_companies")
+                }
+                missing_columns = {
+                    "brand_primary_color": "VARCHAR(20) NULL",
+                    "brand_accent_color": "VARCHAR(20) NULL",
+                    "login_header": "VARCHAR(255) NULL",
+                    "domain_status": "VARCHAR(30) NOT NULL DEFAULT 'NOT_CONFIGURED'",
+                    "domain_verified_at": "DATETIME NULL",
+                    "domain_last_checked_at": "DATETIME NULL",
+                }
+                with engine.connect() as conn:
+                    for column_name, column_type in missing_columns.items():
+                        if column_name not in existing_columns:
+                            conn.execute(
+                                text(
+                                    "ALTER TABLE platform_companies "
+                                    f"ADD COLUMN {column_name} {column_type}"
+                                )
+                            )
+                            conn.commit()
+                            print(
+                                "Auto-added missing column "
+                                f"'{column_name}' to 'platform_companies'."
+                            )
+        except Exception as ex:
+            print(f"Platform company schema check: {ex}")
+
         with engine.connect() as conn:
             try:
                 result = conn.execute(text("SHOW COLUMNS FROM leads"))
@@ -371,7 +515,8 @@ async def startup_db_client():
                     "channel_partner_last_sync_error": "TEXT NULL",
                     "channel_partner_pending_status": "VARCHAR(50) NULL",
                     "channel_partner_pending_review_note": "TEXT NULL",
-                    "channel_partner_status_updated_at": "DATETIME NULL"
+                    "channel_partner_status_updated_at": "DATETIME NULL",
+                    "department_id": "VARCHAR(50) NULL"
                 }
                 for col_name, col_type in missing_cols.items():
                     if col_name not in columns:
@@ -483,6 +628,21 @@ async def startup_db_client():
                         print("Added leads.channel_partner_sync_status index.")
                 except Exception as ex:
                     print(f"Leads channel_partner_sync_status index check: {ex}")
+                try:
+                    has_dept_index = bool(conn.execute(text(
+                        "SELECT COUNT(*) FROM information_schema.statistics "
+                        "WHERE table_schema = DATABASE() "
+                        "AND table_name = 'leads' "
+                        "AND index_name = 'ix_leads_department_id'"
+                    )).scalar())
+                    if not has_dept_index:
+                        conn.execute(text(
+                            "ALTER TABLE leads ADD INDEX ix_leads_department_id (department_id)"
+                        ))
+                        conn.commit()
+                        print("Added leads.department_id index.")
+                except Exception as ex:
+                    print(f"Leads department_id index check: {ex}")
 
                 # One-time, idempotent Support ownership backfill. Existing
                 # converted customers keep their current handoff owner, but the
@@ -712,6 +872,7 @@ async def startup_db_client():
                 missing_eib_cols = {
                     "imported_by": "INT NULL",
                     "imported_by_name": "VARCHAR(100) NULL",
+                    "department_id": "VARCHAR(50) NULL",
                 }
                 for col_name, col_type in missing_eib_cols.items():
                     if col_name not in eib_cols:
@@ -739,6 +900,16 @@ async def startup_db_client():
                     print(
                         "Auto-added missing index "
                         "'ix_excel_import_batches_imported_by'."
+                    )
+                if "ix_excel_import_batches_department_id" not in eib_indexes:
+                    conn.execute(text(
+                        "ALTER TABLE excel_import_batches ADD INDEX "
+                        "ix_excel_import_batches_department_id (department_id)"
+                    ))
+                    conn.commit()
+                    print(
+                        "Auto-added missing index "
+                        "'ix_excel_import_batches_department_id'."
                     )
                 print("Excel import batches table schema synchronized successfully.")
             except Exception as ex:
@@ -1151,6 +1322,18 @@ async def startup_db_client():
         # Seed default roles & permission matrix if not yet created
         from services.permission_service import seed_default_roles_if_needed
         seed_default_roles_if_needed(db)
+
+        # Provision the BD special-admin grant from configuration. The grant is
+        # stored against the numeric user ID; the username is only used here for
+        # the one-time lookup.
+        try:
+            from services.business_development_service import seed_bd_access_grants
+
+            seeded = seed_bd_access_grants(db)
+            if seeded:
+                print(f"Provisioned {seeded} Business Development access grant(s).")
+        except Exception as bd_ex:
+            print(f"Business Development access grant seed check: {bd_ex}")
 
         print("Default admin and roles initialized.")
     except Exception as e:

@@ -105,15 +105,24 @@ def handle_entity_deletion(
     db.commit()
     db.refresh(req_record)
 
-    # Create notification for Admin
-    admin_notif = Notification(
-        user_id=1,  # Admin user
-        title="Deletion Approval Required",
-        message=f"{user_display_name} requested deletion of {entity_type} '{entity_name}'.",
-        type="DELETE_REQUEST",
-        link="/organization/delete-requests"
+    # Create notification for the correct approver. BD deletion requests must
+    # never render the BD entity name into a normal Admin's notification list.
+    from services.business_development_service import (
+        entity_belongs_to_bd,
+        get_bd_special_admin_user_ids,
     )
-    db.add(admin_notif)
+
+    recipient_ids = [1]
+    if entity_belongs_to_bd(db, entity_type, entity_id):
+        recipient_ids = get_bd_special_admin_user_ids(db)
+    for recipient_id in recipient_ids:
+        db.add(Notification(
+            user_id=recipient_id,
+            title="Deletion Approval Required",
+            message=f"{user_display_name} requested deletion of {entity_type} '{entity_name}'.",
+            notification_type="DELETE_REQUEST",
+            link_url="/organization/delete-requests"
+        ))
     db.commit()
 
     log_audit_entry(

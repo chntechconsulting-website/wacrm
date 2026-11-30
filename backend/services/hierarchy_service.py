@@ -15,20 +15,31 @@ ROLE_SALES_EXECUTIVE = "SALES_EXECUTIVE"
 ROLE_SUPPORT_MANAGER = "SUPPORT_MANAGER"
 ROLE_SUPPORT_EXECUTIVE = "SUPPORT_EXECUTIVE"
 ROLE_META_REVIEWER = "META_REVIEWER"
+ROLE_BD_MANAGER = "BD_MANAGER"
+ROLE_BD_EXECUTIVE = "BD_EXECUTIVE"
 
 DEPT_ADMINISTRATION = "ADMINISTRATION"
 DEPT_ADMIN = "ADMIN"
 DEPT_SALES = "SALES"
 DEPT_SUPPORT = "SUPPORT"
 DEPT_FINANCE = "FINANCE"
+DEPT_BUSINESS_DEVELOPMENT = "BUSINESS_DEVELOPMENT"
 
-VALID_DEPARTMENTS = [DEPT_ADMINISTRATION, DEPT_SALES, DEPT_SUPPORT, DEPT_FINANCE]
+VALID_DEPARTMENTS = [
+    DEPT_ADMINISTRATION,
+    DEPT_SALES,
+    DEPT_SUPPORT,
+    DEPT_FINANCE,
+    DEPT_BUSINESS_DEVELOPMENT,
+]
 
 ADMIN_ROLES = {"ADMIN"}
 SALES_MANAGER_ROLES = {"SALES_MANAGER", "MANAGER"}
 SALES_EXECUTIVE_ROLES = {"SALES_EXECUTIVE", "SALES", "EMPLOYEE"}
 SUPPORT_MANAGER_ROLES = {"SUPPORT_MANAGER"}
 SUPPORT_EXECUTIVE_ROLES = {"SUPPORT_EXECUTIVE", "SUPPORT"}
+BD_MANAGER_ROLES = {"BD_MANAGER"}
+BD_EXECUTIVE_ROLES = {"BD_EXECUTIVE", "BD"}
 
 DEPARTMENT_ROLES_MAP = {
     DEPT_ADMINISTRATION: [ROLE_ADMIN, ROLE_META_REVIEWER],
@@ -36,6 +47,7 @@ DEPARTMENT_ROLES_MAP = {
     DEPT_SALES: [ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE, "MANAGER", "SALES", "EMPLOYEE"],
     DEPT_SUPPORT: [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE, "SUPPORT"],
     DEPT_FINANCE: ["FINANCE"],
+    DEPT_BUSINESS_DEVELOPMENT: [ROLE_BD_MANAGER, ROLE_BD_EXECUTIVE],
 }
 
 def normalize_role(role_name: Optional[str]) -> str:
@@ -50,12 +62,16 @@ def normalize_role(role_name: Optional[str]) -> str:
         return ROLE_SUPPORT_MANAGER
     if r in SUPPORT_EXECUTIVE_ROLES:
         return ROLE_SUPPORT_EXECUTIVE
+    if r in BD_MANAGER_ROLES:
+        return ROLE_BD_MANAGER
+    if r in BD_EXECUTIVE_ROLES:
+        return ROLE_BD_EXECUTIVE
     return r
 
 def normalize_department(dept: Optional[str]) -> Optional[str]:
     if not dept:
         return None
-    d = dept.strip().upper()
+    d = dept.strip().upper().replace("-", "_").replace(" ", "_")
     if d in ["ADMIN", "ADMINISTRATION"]:
         return DEPT_ADMINISTRATION
     if d in ["SALES", "SALE"]:
@@ -64,6 +80,8 @@ def normalize_department(dept: Optional[str]) -> Optional[str]:
         return DEPT_SUPPORT
     if d in ["FINANCE", "ACCOUNTS"]:
         return DEPT_FINANCE
+    if d in ["BD", "BUSINESS_DEVELOPMENT", "BUSINESS_DEV", "BUSINESSDEV"]:
+        return DEPT_BUSINESS_DEVELOPMENT
     return d
 
 def get_department_for_role(role_name: Optional[str]) -> str:
@@ -74,6 +92,8 @@ def get_department_for_role(role_name: Optional[str]) -> str:
         return DEPT_SALES
     if norm in [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE]:
         return DEPT_SUPPORT
+    if norm in [ROLE_BD_MANAGER, ROLE_BD_EXECUTIVE]:
+        return DEPT_BUSINESS_DEVELOPMENT
     if norm == "FINANCE":
         return DEPT_FINANCE
     return DEPT_SALES
@@ -95,7 +115,7 @@ def validate_department_and_role(
 
     norm_dept = normalize_department(department)
     if norm_dept not in VALID_DEPARTMENTS:
-        return False, f"Invalid department '{department}'. Must be one of: Administration, Sales, Support, Finance."
+        return False, f"Invalid department '{department}'. Must be one of: Administration, Sales, Support, Finance, Business Development."
 
     norm_role = normalize_role(role)
     allowed_roles = DEPARTMENT_ROLES_MAP.get(norm_dept, [])
@@ -156,7 +176,8 @@ def validate_reporting_manager(
     Strictly validates reporting manager rules:
     - Sales Executive: requires selecting an active Sales Manager.
     - Support Executive: requires selecting an active Support Manager.
-    - Sales Manager or Support Manager: requires selecting an active Admin.
+    - BD Executive: requires selecting an active BD Manager or Admin.
+    - Sales Manager, Support Manager or BD Manager: requires selecting an active Admin.
     - Admin: does not require a reporting manager (should be None).
     - Prevents self-assignment.
     - Prevents inactive manager assignment.
@@ -174,8 +195,14 @@ def validate_reporting_manager(
             return False, "Sales Executive requires selecting an active Sales Manager as reporting manager."
         elif norm_role == ROLE_SUPPORT_EXECUTIVE:
             return False, "Support Executive requires selecting an active Support Manager as reporting manager."
-        elif norm_role in [ROLE_SALES_MANAGER, ROLE_SUPPORT_MANAGER]:
-            display_title = "Sales Manager" if norm_role == ROLE_SALES_MANAGER else "Support Manager"
+        elif norm_role == ROLE_BD_EXECUTIVE:
+            return False, "BD Executive requires selecting an active BD Manager or Admin as reporting manager."
+        elif norm_role in [ROLE_SALES_MANAGER, ROLE_SUPPORT_MANAGER, ROLE_BD_MANAGER]:
+            display_title = {
+                ROLE_SALES_MANAGER: "Sales Manager",
+                ROLE_SUPPORT_MANAGER: "Support Manager",
+                ROLE_BD_MANAGER: "BD Manager",
+            }[norm_role]
             return False, f"{display_title} requires selecting an active Admin as reporting manager."
         else:
             return False, "Reporting manager is required for this role."
@@ -209,11 +236,24 @@ def validate_reporting_manager(
         if manager.department and normalize_department(manager.department) not in [DEPT_SUPPORT, DEPT_ADMINISTRATION]:
             return False, f"Support Executive reporting manager must be in Support department. User '{manager.username}' is in '{manager.department}'."
 
-    # Rule 3: Sales Manager or Support Manager requires selecting an Admin
-    elif norm_role in [ROLE_SALES_MANAGER, ROLE_SUPPORT_MANAGER]:
+    # Rule 3: Sales Manager, Support Manager or BD Manager requires selecting an Admin
+    elif norm_role in [ROLE_SALES_MANAGER, ROLE_SUPPORT_MANAGER, ROLE_BD_MANAGER]:
         if mgr_norm_role != ROLE_ADMIN:
-            display_title = "Sales Manager" if norm_role == ROLE_SALES_MANAGER else "Support Manager"
+            display_title = {
+                ROLE_SALES_MANAGER: "Sales Manager",
+                ROLE_SUPPORT_MANAGER: "Support Manager",
+                ROLE_BD_MANAGER: "BD Manager",
+            }[norm_role]
             return False, f"{display_title} must report to an active Admin. User '{manager.username}' has role '{manager.role}'."
+
+    # Rule 2b: BD Executive reports to an active BD Manager or Admin.
+    # Allowing an Admin here lets a BD Executive sit directly under the BD
+    # owner without requiring a separate BD Manager layer.
+    elif norm_role == ROLE_BD_EXECUTIVE:
+        if mgr_norm_role not in (ROLE_BD_MANAGER, ROLE_ADMIN):
+            return False, f"BD Executive must report to an active BD Manager or Admin. User '{manager.username}' has role '{manager.role}'."
+        if manager.department and normalize_department(manager.department) not in [DEPT_BUSINESS_DEVELOPMENT, DEPT_ADMINISTRATION]:
+            return False, f"BD Executive reporting manager must be in Business Development or Administration. User '{manager.username}' is in '{manager.department}'."
 
     # Rule 4: Finance and Meta reviewer users report to an active Admin
     elif norm_role in ["FINANCE", ROLE_META_REVIEWER]:
@@ -293,7 +333,8 @@ def get_eligible_managers(
     Returns active users eligible to be reporting managers for a specified role:
     - Sales Executive -> active Sales Managers
     - Support Executive -> active Support Managers
-    - Sales Manager or Support Manager -> active Admins
+    - BD Executive -> active BD Managers or Admins
+    - Sales Manager, Support Manager or BD Manager -> active Admins
     - Admin -> []
     Filters out exclude_user_id and all its subordinates to prevent circular hierarchies.
     """
@@ -310,16 +351,27 @@ def get_eligible_managers(
     elif norm_role == ROLE_SUPPORT_EXECUTIVE:
         target_roles = list(SUPPORT_MANAGER_ROLES)
         target_depts = [DEPT_SUPPORT, "SUPPORT"]
+    elif norm_role == ROLE_BD_EXECUTIVE:
+        target_roles = list(BD_MANAGER_ROLES | ADMIN_ROLES)
+        target_depts = [
+            DEPT_BUSINESS_DEVELOPMENT,
+            "BD",
+            DEPT_ADMINISTRATION,
+            "ADMIN",
+        ]
     elif norm_role in [
         ROLE_SALES_MANAGER,
         ROLE_SUPPORT_MANAGER,
+        ROLE_BD_MANAGER,
         "FINANCE",
         ROLE_META_REVIEWER,
     ]:
         target_roles = list(ADMIN_ROLES)
         target_depts = [DEPT_ADMINISTRATION, "ADMIN"]
     else:
-        target_roles = list(ADMIN_ROLES | SALES_MANAGER_ROLES | SUPPORT_MANAGER_ROLES)
+        target_roles = list(
+            ADMIN_ROLES | SALES_MANAGER_ROLES | SUPPORT_MANAGER_ROLES | BD_MANAGER_ROLES
+        )
 
     # Exclude user and all subordinates
     excluded_ids = set()
@@ -395,9 +447,22 @@ def get_authorized_performance_employee_ids(user: User, db: Session) -> Optional
     """
     norm_role = normalize_role(user.role)
 
-    # 1. Admin has company-wide access to all employees across all departments
+    # 1. Admin has company-wide access to all employees across all departments,
+    # except the independent BD department. Only a BD-granted Admin sees BD
+    # employees here; every other Admin must not receive BD performance data.
     if norm_role == ROLE_ADMIN:
-        return None
+        from services.business_development_service import (
+            get_bd_employee_ids,
+            is_bd_special_admin,
+        )
+
+        if is_bd_special_admin(user, db):
+            return None
+        bd_employee_ids = set(get_bd_employee_ids(db))
+        if not bd_employee_ids:
+            return None
+        all_ids = [employee_id for (employee_id,) in db.query(Employee.id).all()]
+        return [employee_id for employee_id in all_ids if employee_id not in bd_employee_ids]
 
     emp = db.query(Employee).filter(Employee.user_id == user.id).first()
     if not emp:
@@ -442,6 +507,19 @@ def get_authorized_performance_employee_ids(user: User, db: Session) -> Optional
     if norm_role == ROLE_SUPPORT_EXECUTIVE:
         if scope == "team":
             return get_team_employee_ids_from_user(user, db)
+        return [emp.id]
+
+    # 5b. Business Development: manager sees only the BD team; executive only self.
+    if norm_role == ROLE_BD_MANAGER:
+        team_emp_ids = get_team_employee_ids_from_user(user, db)
+        if emp.id not in team_emp_ids:
+            team_emp_ids.append(emp.id)
+        from services.business_development_service import get_bd_employee_ids
+
+        bd_ids = set(get_bd_employee_ids(db))
+        return [employee_id for employee_id in team_emp_ids if employee_id in bd_ids]
+
+    if norm_role == ROLE_BD_EXECUTIVE:
         return [emp.id]
 
     # 6. Finance: must follow its configured role permissions. Do not automatically grant company-wide employee performance access

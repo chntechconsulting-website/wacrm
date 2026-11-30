@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from config import settings
 from models import Lead, LeadActivity, Employee, CallLog
+from services.business_development_service import employee_is_bd
 from utils.timezone import get_ist_now, IST_TIMEZONE
 from .base import BaseIVRProvider
 from .providers import MockIVRProvider, TwilioIVRProvider, ExotelIVRProvider, CloudShopeIVRProvider, SmartfloIVRProvider, DooctiIVRProvider
@@ -532,7 +533,21 @@ class IVRService:
                 from utils.phone import find_existing_lead_by_phone
 
                 if sa_inspect(db.get_bind()).has_table("leads"):
-                    matched_lead = find_existing_lead_by_phone(db, target_phone)
+                    call_employee = (
+                        db.query(Employee)
+                        .filter(Employee.id == current_employee_id)
+                        .first()
+                        if current_employee_id
+                        else None
+                    )
+                    match_department = (
+                        "BUSINESS_DEVELOPMENT"
+                        if employee_is_bd(call_employee)
+                        else "SALES"
+                    )
+                    matched_lead = find_existing_lead_by_phone(
+                        db, target_phone, department_id=match_department
+                    )
                     if matched_lead is not None:
                         lead_id = matched_lead.id
             except Exception:

@@ -14,8 +14,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
-class Payment(Base):
+class Payment(TenantMixin, Base):
     __tablename__ = "payments"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -24,6 +25,7 @@ class Payment(Base):
     # Linked entities
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True, index=True)
     invoice_id = Column(Integer, ForeignKey("quotations.id"), nullable=True, index=True)
+    proforma_id = Column(Integer, ForeignKey("quotations.id"), nullable=True, index=True)
     finance_handoff_id = Column(Integer, ForeignKey("finance_handoffs.id"), nullable=True, index=True)
     lead_id = Column(Integer, ForeignKey("leads.id"), nullable=True, index=True)
     
@@ -63,7 +65,7 @@ class Payment(Base):
     refunds = relationship("RefundRequest", back_populates="payment", cascade="all, delete-orphan")
 
 
-class CustomerSubscription(Base):
+class CustomerSubscription(TenantMixin, Base):
     __tablename__ = "customer_subscriptions"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -110,7 +112,7 @@ class CustomerSubscription(Base):
     history = relationship("SubscriptionHistory", back_populates="subscription", cascade="all, delete-orphan")
 
 
-class SubscriptionHistory(Base):
+class SubscriptionHistory(TenantMixin, Base):
     __tablename__ = "subscription_history"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -133,7 +135,7 @@ class SubscriptionHistory(Base):
     performed_by = relationship("User", foreign_keys=[performed_by_id])
 
 
-class RefundRequest(Base):
+class RefundRequest(TenantMixin, Base):
     __tablename__ = "refund_requests"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -170,7 +172,7 @@ class RefundRequest(Base):
     processed_by = relationship("User", foreign_keys=[processed_by_id])
 
 
-class ProformaPaymentEvent(Base):
+class ProformaPaymentEvent(TenantMixin, Base):
     """Idempotency and audit record for payments received from the external ERP.
 
     One row is written for every accepted payment. ``event_id`` is unique so a

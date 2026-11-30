@@ -28,6 +28,11 @@ from database import SessionLocal
 from models.whatsapp_ad_lead import WhatsAppAdAttribution, WhatsAppWebhookEvent
 from services.lead_assignment_service import assign_lead_immediately
 from services.reinquiry_service import ReInquiryService
+from services.tenant_context import (
+    distinct_tenant_ids,
+    get_session_tenant,
+    tenant_scope,
+)
 from utils.timezone import IST_TIMEZONE, get_ist_now
 
 from .config import WhatsAppAdConfig
@@ -656,6 +661,16 @@ class WhatsAppAdLeadService:
     def resolve_pending_attributions(cls, db: Session, limit: int = 25) -> int:
         if not WhatsAppAdConfig.marketing_resolution_configured():
             return 0
+        if get_session_tenant(db):
+            return cls._resolve_pending_for_tenant(db, limit)
+        resolved = 0
+        for tenant_id in distinct_tenant_ids(db, WhatsAppAdAttribution):
+            with tenant_scope(db, tenant_id):
+                resolved += cls._resolve_pending_for_tenant(db, limit)
+        return resolved
+
+    @classmethod
+    def _resolve_pending_for_tenant(cls, db: Session, limit: int) -> int:
         rows = (
             db.query(WhatsAppAdAttribution)
             .filter(

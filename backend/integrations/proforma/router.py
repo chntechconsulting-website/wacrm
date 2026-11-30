@@ -2,9 +2,11 @@ import json
 import logging
 from typing import Optional, List
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from database import get_db
+from models.lead import Lead
 from models.quotation import Quotation
 from .schemas import (
     ProformaIntegrationPayload,
@@ -17,12 +19,20 @@ from .auth import (
 )
 from .service import ProformaIntegrationService
 from services.proforma_payment_service import ProformaPaymentService
+from services.tenant_context import ensure_tenant_scope
 
 logger = logging.getLogger("proforma_integration_router")
 
+
+def _bind_legacy_tenant(db: Session = Depends(get_db)) -> None:
+    """All external Proforma API routes are the legacy global integration."""
+    ensure_tenant_scope(db)
+
+
 router = APIRouter(
     prefix="/integrations/proforma",
-    tags=["External Proforma Integration API"]
+    tags=["External Proforma Integration API"],
+    dependencies=[Depends(_bind_legacy_tenant)],
 )
 
 
@@ -66,6 +76,10 @@ async def receive_proforma_payment_webhook(
     request: Request,
     db: Session = Depends(get_db),
 ):
+    # Public ERP callback of the legacy global integration. Bind all payment,
+    # lead and handoff writes to the legacy tenant until Phase 6 adds
+    # per-tenant webhook credentials.
+    ensure_tenant_scope(db)
     raw_body = await request.body()
     auth_mode = authenticate_proforma_webhook(request, raw_body, db)
 
@@ -134,6 +148,18 @@ def get_proforma_payment_history(
             .first()
         )
     if not doc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Proforma '{id_or_number}' was not found.",
+        )
+    if doc.lead_id and (
+        db.query(Lead.id)
+        .filter(
+            Lead.id == doc.lead_id,
+            Lead.department_id == "BUSINESS_DEVELOPMENT",
+        )
+        .first()
+    ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Proforma '{id_or_number}' was not found.",
@@ -209,6 +235,15 @@ def list_proforma_integrations(
         Quotation.doc_type == "proforma",
         Quotation.destination_sync_status != "NOT_APPLICABLE",
         or_(Quotation.product_category == None, Quotation.product_category != "biometric")
+    )
+    bd_lead_ids = select(Lead.id).where(
+        Lead.department_id == "BUSINESS_DEVELOPMENT"
+    )
+    query = query.filter(
+        or_(
+            Quotation.lead_id.is_(None),
+            ~Quotation.lead_id.in_(bd_lead_ids),
+        )
     )
 
     if customer_id:

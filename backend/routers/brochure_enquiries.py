@@ -25,6 +25,13 @@ from schemas.brochure_enquiry import (
     BrochureSummaryOut,
 )
 from services.auth import require_permission
+from services.business_development_service import (
+    apply_employee_department_scope,
+    apply_related_lead_department_scope,
+    employee_is_bd,
+    is_bd_special_admin,
+    user_is_bd,
+)
 from services.brochure_enquiry_service import (
     BrochureEnquiryService,
     normalize_followup_status,
@@ -49,6 +56,16 @@ def _scoped_query(db: Session, current_user: User, query=None):
     sales users so a shared intake queue is never hidden before assignment.
     """
     query = query if query is not None else db.query(BrochureEnquiry)
+
+    # Website brochure downloads are a normal Sales intake surface. BD users
+    # never see them, and rows linked to a BD lead are excluded from every
+    # normal view (the special admin keeps the same non-BD default here).
+    if user_is_bd(current_user, db) and not is_bd_special_admin(current_user, db):
+        return query.filter(BrochureEnquiry.id == -1)
+    query = apply_related_lead_department_scope(
+        query, BrochureEnquiry, current_user, db
+    )
+
     scope = get_user_view_scope(current_user, MODULE, db)
 
     if scope == "none":
@@ -261,7 +278,7 @@ def brochure_filter_options(
     }
 
     employees = (
-        db.query(Employee)
+        apply_employee_department_scope(db.query(Employee), current_user, db)
         .filter(Employee.status == "ACTIVE")
         .order_by(Employee.name.asc())
         .all()
@@ -484,6 +501,11 @@ def update_brochure_enquiry(
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail="Selected employee does not exist.",
+                    )
+                if employee_is_bd(employee):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Business Development employees cannot own normal brochure enquiries.",
                     )
                 record.assigned_to = employee.id
                 record.assigned_at = now

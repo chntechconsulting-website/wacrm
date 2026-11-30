@@ -15,8 +15,9 @@ turns that event into the existing CRM Finance workflow:
 * the Lead is moved to ``WON`` (unless it is already WON or has advanced to
   ``CONVERTED_TO_SUPPORT``), with a ``LeadStatusHistory`` row preserving the
   previous status;
-* the existing ``FinanceHandoff`` and ``SupportHandoff`` records are created or
-  updated, and Sales / Finance / Support are notified;
+* the existing ``FinanceHandoff`` record is created or updated, the Lead is
+  marked WON, and the responsible Sales owner/manager is notified; the customer
+  is not handed to Support until Sales explicitly converts the WON deal;
 * the payment is written to the CRM activity timeline and workflow timeline.
 
 Everything for one event is committed in a single transaction.  A duplicate
@@ -48,6 +49,9 @@ from models.quotation import Quotation
 from models.user import User
 from models.workflow import FinanceHandoff, SupportHandoff, WorkflowTimelineEvent
 from services.purchase_details_service import build_purchase_snapshot
+from services.sales_conversion_notifications import (
+    add_payment_confirmed_notifications,
+)
 from utils.lead_status import (
     STATUS_NEW,
     STATUS_WON,
@@ -55,6 +59,15 @@ from utils.lead_status import (
     normalize_lead_status,
 )
 from utils.payment_status import PAYMENT_STATUS_PAID, PAYMENT_STATUS_PARTIALLY_PAID
+from utils.payment_mode import (
+    FINANCE_VERIFICATION_AWAITING_PAYMENT,
+    FINANCE_VERIFICATION_VERIFIED,
+    PAYMENT_LINK_PAID,
+    PAYMENT_MODE_ONLINE_LINK,
+    SUPPORT_CONVERSION_PENDING,
+    SUPPORT_CONVERSION_READY,
+    normalize_payment_mode,
+)
 from utils.support_status import SUPPORT_STATUS_NEW
 
 logger = logging.getLogger("proforma_payment_service")
@@ -1135,6 +1148,9 @@ class ProformaPaymentService:
                 paid_amount=0.0,
                 status="PAYMENT_PENDING",
                 payment_status="PAYMENT_PENDING",
+                finance_verification_status=FINANCE_VERIFICATION_AWAITING_PAYMENT,
+                support_conversion_status=SUPPORT_CONVERSION_PENDING,
+                submitted_at=now,
                 customer_requirements=lead.requirement_notes,
                 created_at=now,
             )
@@ -1172,8 +1188,12 @@ class ProformaPaymentService:
 
         effective_paid = max(float(handoff.paid_amount or 0.0), float(total_paid))
         handoff.paid_amount = round(effective_paid, 2)
-        handoff.payment_mode = parsed.payment_method
+        # The gateway payment is an online payment. Preserve a previously
+        # selected mode (the Sales choice is authoritative), otherwise record
+        # ONLINE_LINK so the Finance queue shows the correct verification path.
+        handoff.payment_mode = normalize_payment_mode(handoff.payment_mode) or PAYMENT_MODE_ONLINE_LINK
         handoff.bank_reference = transaction_id
+        handoff.payment_reference = transaction_id
         handoff.bank_name = parsed.bank_name
         handoff.payment_date = parsed.payment_date
         handoff.confirmed_at = now
@@ -1185,6 +1205,15 @@ class ProformaPaymentService:
             if fully_paid or effective_paid >= float(handoff.final_amount or 0.0) - 0.01
             else "PAYMENT_PENDING"
         )
+        # A verified gateway webhook is the only automatic WON trigger.
+        handoff.finance_verification_status = FINANCE_VERIFICATION_VERIFIED
+        handoff.finance_verified_at = now
+        handoff.payment_link_status = PAYMENT_LINK_PAID
+        handoff.submitted_at = handoff.submitted_at or now
+        if handoff.status == "PAID":
+            handoff.support_conversion_status = SUPPORT_CONVERSION_READY
+        elif not handoff.support_conversion_status:
+            handoff.support_conversion_status = SUPPORT_CONVERSION_PENDING
         return handoff, old_status
 
     @classmethod
@@ -1530,17 +1559,8 @@ class ProformaPaymentService:
                 transaction_id=transaction_id,
                 now=now,
             )
-            support_handoff, support_created = cls._upsert_support_handoff(
-                db,
-                proforma=proforma,
-                lead=lead,
-                customer=customer,
-                finance_handoff=finance_handoff,
-                total_paid=total_paid,
-                fully_paid=fully_paid,
-                parsed=parsed,
-                now=now,
-            )
+            # A confirmed payment makes the deal WON but does not hand it to
+            # Support. Sales must explicitly convert it later.
 
             # ---- Payment row -------------------------------------------
             # Derive the number from the unique event row instead of the last
@@ -1552,6 +1572,7 @@ class ProformaPaymentService:
                 payment_number=payment_number,
                 customer_id=customer.id,
                 invoice_id=proforma.id,
+                proforma_id=proforma.id,
                 finance_handoff_id=finance_handoff.id,
                 lead_id=lead.id,
                 amount=transaction_amount,
@@ -1680,42 +1701,17 @@ class ProformaPaymentService:
                     ),
                     now=now,
                 )
-            if support_created:
-                cls._add_timeline(
-                    db,
-                    lead=lead,
-                    customer=customer,
-                    stage="SUPPORT",
-                    previous_status=None,
-                    new_status=SUPPORT_STATUS_NEW,
-                    title="Support Onboarding Handoff Created",
-                    description=(
-                        f"Customer handed to Support for onboarding after the "
-                        f"verified payment on Proforma #{proforma.doc_number}."
-                    ),
-                    now=now,
-                )
 
             # ---- Notifications -----------------------------------------
-            sales_user_id = None
-            if lead.assigned_to:
-                sales_employee = (
-                    db.query(Employee).filter(Employee.id == lead.assigned_to).first()
-                )
-                if sales_employee:
-                    sales_user_id = sales_employee.user_id
-            cls._add_notification(
+            # Only the responsible Sales owner and their Sales Manager are
+            # notified. Support is notified later, after the explicit Sales
+            # Convert to Support action.
+            add_payment_confirmed_notifications(
                 db,
-                sales_user_id,
-                title=f"Payment received for Deal #{lead.id} ({lead.name})",
-                message=(
-                    f"Rs. {transaction_amount:,.2f} received via WA Quote ERP for "
-                    f"Proforma #{proforma.doc_number}. "
-                    f"Outstanding: Rs. {outstanding:,.2f}. "
-                    f"The deal has been marked {'WON' if status_changed else lead.status}."
-                ),
-                notification_type="PAYMENT_CONFIRMED",
-                link_url=f"/leads/{lead.id}",
+                lead=lead,
+                finance_handoff=finance_handoff,
+                amount=total_paid,
+                fully_paid=fully_paid,
                 now=now,
             )
 
@@ -1737,30 +1733,6 @@ class ProformaPaymentService:
                     link_url=f"/finance/queue?handoff_id={finance_handoff.id}",
                     now=now,
                 )
-
-            if support_created:
-                support_message = (
-                    f"Payment verified for {proforma.customer_name or lead.name} "
-                    f"(Proforma #{proforma.doc_number}). "
-                    f"Please initiate onboarding."
-                )
-                for support_user in cls._users_for_roles_or_department(
-                    db,
-                    ["SUPPORT", "SUPPORT_MANAGER", "SUPPORT_EXECUTIVE"],
-                    "SUPPORT",
-                ):
-                    cls._add_notification(
-                        db,
-                        support_user.id,
-                        title=(
-                            f"New customer ready for onboarding: "
-                            f"{proforma.customer_name or lead.name}"
-                        ),
-                        message=support_message,
-                        notification_type="SUPPORT_ONBOARDING",
-                        link_url=f"/support?onboarding_id={support_handoff.id}",
-                        now=now,
-                    )
 
             # ---- Audit / integration log -------------------------------
             db.add(
@@ -1855,6 +1827,16 @@ class ProformaPaymentService:
         db.refresh(proforma)
         db.refresh(lead)
 
+        # A Support handoff may still exist from a legacy automatic handover or
+        # from a later explicit Sales conversion. This payment event never
+        # creates one.
+        existing_support_handoff = (
+            db.query(SupportHandoff)
+            .filter(SupportHandoff.lead_id == lead.id)
+            .order_by(desc(SupportHandoff.id))
+            .first()
+        )
+
         return {
             "ok": True,
             "status": "processed",
@@ -1873,8 +1855,10 @@ class ProformaPaymentService:
             "outstanding_balance": outstanding,
             "payment_status": payment_status,
             "finance_handoff_id": finance_handoff.id,
-            "support_handoff_id": support_handoff.id,
-            "support_handoff_created": support_created,
+            "support_handoff_id": (
+                existing_support_handoff.id if existing_support_handoff else None
+            ),
+            "support_handoff_created": False,
             "auth_mode": auth_mode,
             "source": source,
         }

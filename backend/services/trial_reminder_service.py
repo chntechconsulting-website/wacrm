@@ -34,6 +34,12 @@ from services.hierarchy_service import (
     ROLE_SUPPORT_MANAGER,
     normalize_role,
 )
+from services.business_development_service import non_bd_lead_clause
+from services.tenant_context import (
+    distinct_tenant_ids,
+    get_session_tenant,
+    tenant_scope,
+)
 from utils.lead_status import is_trial_status
 from utils.timezone import format_ist_date, get_ist_now
 
@@ -412,6 +418,30 @@ def check_and_send_trial_reminders(
     commits once per recipient so a unique-constraint conflict for one recipient
     cannot discard deliveries for the others.
     """
+    current_tenant = get_session_tenant(db)
+    if current_tenant:
+        return _check_and_send_for_tenant(db, today=today, now=now)
+
+    totals = {
+        "leads_checked": 0,
+        "notifications_created": 0,
+        "duplicates_skipped": 0,
+        "missing_recipient": 0,
+        "errors": 0,
+    }
+    for tenant_id in distinct_tenant_ids(db, Lead):
+        with tenant_scope(db, tenant_id):
+            summary = _check_and_send_for_tenant(db, today=today, now=now)
+        for key in totals:
+            totals[key] += int(summary.get(key, 0))
+    return totals
+
+
+def _check_and_send_for_tenant(
+    db: Session,
+    today: Optional[date] = None,
+    now=None,
+) -> Dict[str, int]:
     today = today or get_ist_now().date()
     now = now or get_ist_now()
 
@@ -424,6 +454,7 @@ def check_and_send_trial_reminders(
             Lead.trial_end_date.isnot(None),
             Lead.trial_end_date >= today - timedelta(days=3),
             Lead.trial_end_date <= today + timedelta(days=3),
+            non_bd_lead_clause(),
         )
         .all()
     )

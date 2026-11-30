@@ -1,10 +1,30 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from database import get_db
+from config import settings
+from services.tenant_context import tenant_scope
+from services.tenant_integrations import resolve_tenant_by_website_key
 from .schemas import WebsiteLeadRequest, WebsiteLeadResponse
 from .service import WebsiteLeadService
 
 router = APIRouter(prefix="/integrations/website", tags=["Website Lead Capture Integration"])
+
+
+def _tenant_for_request(db: Session, request: Request, payload: WebsiteLeadRequest) -> str:
+    api_key = (
+        request.headers.get("x-api-key")
+        or getattr(payload, "api_key", None)
+        or ""
+    ).strip()
+    if not api_key:
+        return settings.LEGACY_TENANT_ID
+    tenant_id = resolve_tenant_by_website_key(db, api_key)
+    if not tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid website integration API key.",
+        )
+    return tenant_id
 
 
 def _resolve_name(payload: WebsiteLeadRequest) -> str:
@@ -46,6 +66,7 @@ def options_website_lead():
 @router.post("/brochure", response_model=WebsiteLeadResponse, status_code=status.HTTP_201_CREATED)
 def submit_website_brochure(
     payload: WebsiteLeadRequest,
+    request: Request,
     db: Session = Depends(get_db)
 ):
     """
@@ -91,7 +112,11 @@ def submit_website_brochure(
             payload.message = detail_header
 
     try:
-        return WebsiteLeadService.process_website_brochure(db, payload)
+        tenant_id = _tenant_for_request(db, request, payload)
+        with tenant_scope(db, tenant_id, enforce=True):
+            return WebsiteLeadService.process_website_brochure(db, payload)
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
         raise HTTPException(
@@ -104,6 +129,7 @@ def submit_website_brochure(
 @router.post("/lead", response_model=WebsiteLeadResponse, status_code=status.HTTP_201_CREATED)
 def submit_website_lead(
     payload: WebsiteLeadRequest,
+    request: Request,
     db: Session = Depends(get_db)
 ):
     """
@@ -152,10 +178,12 @@ def submit_website_lead(
             payload.message = detail_header
 
     try:
-        if WebsiteLeadService.is_brochure_submission(payload):
-            return WebsiteLeadService.process_website_brochure(db, payload)
-        res = WebsiteLeadService.process_website_lead(db, payload)
-        return res
+        tenant_id = _tenant_for_request(db, request, payload)
+        with tenant_scope(db, tenant_id, enforce=True):
+            if WebsiteLeadService.is_brochure_submission(payload):
+                return WebsiteLeadService.process_website_brochure(db, payload)
+            res = WebsiteLeadService.process_website_lead(db, payload)
+            return res
     except HTTPException:
         raise
     except Exception as e:

@@ -17,6 +17,7 @@ from services.doocti_recording_service import (
     DooctiRecordingService,
     extract_recording_metadata,
 )
+from services.tenant_context import ensure_tenant_scope
 from .service import (
     IVRService, 
     CALL_STATUS_COMPLETED, 
@@ -51,6 +52,11 @@ def handle_incoming_ivr_webhook(db: Session, payload: Dict[str, Any], headers: D
     """
     req_id = f"REQ_{uuid.uuid4().hex[:8].upper()}"
     now_iso = datetime.datetime.utcnow().isoformat() + "Z"
+
+    # The provider webhook is a public, legacy integration and has no tenant
+    # identity of its own. Bind its leads, calls and activities to the legacy
+    # tenant so a webhook can never create an unattributed NULL row.
+    ensure_tenant_scope(db)
     
     # -------------------------------------------------------------
     # STAGE 1: LOGGING INCOMING REQUEST (Provider -> Cloudflare -> Nginx -> FastAPI)
@@ -283,35 +289,54 @@ def handle_incoming_ivr_webhook(db: Session, payload: Dict[str, Any], headers: D
         target_lead = db.query(Lead).filter(Lead.id == lead_id).first()
 
     if not lead_id and customer_phone_raw:
-        matched_lead = find_existing_lead_by_phone(db, customer_phone_raw)
-        if matched_lead:
-            lead_id = matched_lead.id
-            target_lead = matched_lead
-            logger.info(f"[IVR STAGE 3 - DB MATCH] Matched existing Lead ID={lead_id} ({target_lead.name}) via normalized phone {cust_digits[-10:] if len(cust_digits) >= 10 else cust_digits}")
+        # The public provider callback has no authenticated department context.
+        # A BD number must never be pulled into a normal Sales call/lead, so
+        # resolve it first and leave the public call unlinked instead.
+        bd_lead = find_existing_lead_by_phone(
+            db, customer_phone_raw, department_id="BUSINESS_DEVELOPMENT"
+        )
+        bd_customer = find_existing_customer_by_phone(
+            db, customer_phone_raw, department_id="BUSINESS_DEVELOPMENT"
+        )
+        if bd_lead or bd_customer:
+            logger.info(
+                "[IVR STAGE 3 - DB MATCH] Number belongs to Business Development; "
+                "public webhook will not attach it to a Sales lead."
+            )
         else:
-            # Check customer table
-            matched_cust = find_existing_customer_by_phone(db, customer_phone_raw)
-            if matched_cust and matched_cust.converted_from_lead:
-                lead_id = matched_cust.converted_from_lead
-                target_lead = db.query(Lead).filter(Lead.id == lead_id).first()
-            elif call_direction == "OUTBOUND":
-                # OUTBOUND CALL SAFEGUARD: Outbound calls must NEVER auto-create leads
-                logger.info(f"[IVR STAGE 3 - DB MATCH] Outbound call to {customer_phone_raw} did not match an existing lead. Skipping auto-creation.")
-            elif len(cust_digits) >= 10:
-                # INBOUND CALL ONLY: Auto-create new Lead for unassigned incoming prospect
-                formatted_phone = f"+91{cust_digits[-10:]}"
-                new_lead = Lead(
-                    name=f"Inbound Caller ({cust_digits[-10:]})",
-                    phone=formatted_phone,
-                    source="IVR",
-                    status=STATUS_NEW,
-                    requirement_notes=f"Auto-created from {detected_provider} IVR Call (Pilot Number: {pilot_phone}, Circle: {payload.get('billing_circle') or payload.get('circle', 'India')})"
+            matched_lead = find_existing_lead_by_phone(
+                db, customer_phone_raw, department_id="SALES"
+            )
+            if matched_lead:
+                lead_id = matched_lead.id
+                target_lead = matched_lead
+                logger.info(f"[IVR STAGE 3 - DB MATCH] Matched existing Lead ID={lead_id} ({target_lead.name}) via normalized phone {cust_digits[-10:] if len(cust_digits) >= 10 else cust_digits}")
+            else:
+                # Check customer table
+                matched_cust = find_existing_customer_by_phone(
+                    db, customer_phone_raw, department_id="SALES"
                 )
-                db.add(new_lead)
-                db.flush()
-                lead_id = new_lead.id
-                target_lead = new_lead
-                logger.info(f"[IVR STAGE 3 - DB CREATED LEAD] Created new Lead ID={lead_id} for {formatted_phone}")
+                if matched_cust and matched_cust.converted_from_lead:
+                    lead_id = matched_cust.converted_from_lead
+                    target_lead = db.query(Lead).filter(Lead.id == lead_id).first()
+                elif call_direction == "OUTBOUND":
+                    # OUTBOUND CALL SAFEGUARD: Outbound calls must NEVER auto-create leads
+                    logger.info(f"[IVR STAGE 3 - DB MATCH] Outbound call to {customer_phone_raw} did not match an existing lead. Skipping auto-creation.")
+                elif len(cust_digits) >= 10:
+                    # INBOUND CALL ONLY: Auto-create new Lead for unassigned incoming prospect
+                    formatted_phone = f"+91{cust_digits[-10:]}"
+                    new_lead = Lead(
+                        name=f"Inbound Caller ({cust_digits[-10:]})",
+                        phone=formatted_phone,
+                        source="IVR",
+                        status=STATUS_NEW,
+                        requirement_notes=f"Auto-created from {detected_provider} IVR Call (Pilot Number: {pilot_phone}, Circle: {payload.get('billing_circle') or payload.get('circle', 'India')})"
+                    )
+                    db.add(new_lead)
+                    db.flush()
+                    lead_id = new_lead.id
+                    target_lead = new_lead
+                    logger.info(f"[IVR STAGE 3 - DB CREATED LEAD] Created new Lead ID={lead_id} for {formatted_phone}")
 
     # Agent matching & Employee linking:
     # - Outgoing: Initiating employee (preserved on existing_call)

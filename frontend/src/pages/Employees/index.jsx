@@ -31,7 +31,11 @@ const DEPARTMENTS = [
   { value: 'SALES', label: 'Sales' },
   { value: 'SUPPORT', label: 'Support' },
   { value: 'FINANCE', label: 'Finance' },
-  { value: 'ADMINISTRATION', label: 'Administration' }
+  { value: 'ADMINISTRATION', label: 'Administration' },
+  // Only the explicitly granted BD special admin may see or assign this
+  // department. The backend enforces the same rule; this flag only hides the
+  // option from every other Admin.
+  { value: 'BUSINESS_DEVELOPMENT', label: 'Business Development', bdOnly: true }
 ];
 
 const STANDARD_ROLES = [
@@ -40,12 +44,16 @@ const STANDARD_ROLES = [
   { value: 'SUPPORT_EXECUTIVE', label: 'Support Executive', department: 'SUPPORT', managerReq: 'Required: Active Support Manager' },
   { value: 'SUPPORT_MANAGER', label: 'Support Manager', department: 'SUPPORT', managerReq: 'Required: Active Administrator' },
   { value: 'FINANCE', label: 'Finance', department: 'FINANCE', managerReq: 'Required: Active Administrator' },
+  { value: 'BD_MANAGER', label: 'BD Manager', department: 'BUSINESS_DEVELOPMENT', managerReq: 'Required: Active Administrator', bdOnly: true },
+  { value: 'BD_EXECUTIVE', label: 'BD Executive', department: 'BUSINESS_DEVELOPMENT', managerReq: 'Required: Active BD Manager or Admin', bdOnly: true },
   { value: 'META_REVIEWER', label: 'Meta App Reviewer (limited)', department: 'ADMINISTRATION', managerReq: 'Required: Active Administrator' },
   { value: 'ADMIN', label: 'Admin', department: 'ADMINISTRATION', managerReq: 'None (Top of hierarchy)' }
 ];
 
 const Employees = () => {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, bdSpecialAdmin } = useAuth();
+  const visibleDepartments = DEPARTMENTS.filter(d => !d.bdOnly || bdSpecialAdmin);
+  const visibleStandardRoles = STANDARD_ROLES.filter(r => !r.bdOnly || bdSpecialAdmin);
   const [activeTab, setActiveTab] = useState('users'); // 'users', 'roles', or 'audit'
 
   // Users State
@@ -172,10 +180,11 @@ const Employees = () => {
     if (newDept === 'SALES') defaultRole = 'SALES_EXECUTIVE';
     else if (newDept === 'SUPPORT') defaultRole = 'SUPPORT_EXECUTIVE';
     else if (newDept === 'FINANCE') defaultRole = 'FINANCE';
+    else if (newDept === 'BUSINESS_DEVELOPMENT') defaultRole = 'BD_EXECUTIVE';
     else if (newDept === 'ADMINISTRATION') defaultRole = 'ADMIN';
 
     // Check if current role is already valid for new department
-    const rolesInDept = STANDARD_ROLES.filter(r => r.department === newDept).map(r => r.value);
+    const rolesInDept = visibleStandardRoles.filter(r => r.department === newDept).map(r => r.value);
     const targetRole = rolesInDept.includes(formData.role) ? formData.role : defaultRole;
 
     setFormData(prev => ({
@@ -194,6 +203,7 @@ const Employees = () => {
     else if (newRole === 'SALES_MANAGER' || newRole === 'SALES_EXECUTIVE' || newRole === 'SALES' || newRole === 'MANAGER') dept = 'SALES';
     else if (newRole === 'SUPPORT_MANAGER' || newRole === 'SUPPORT_EXECUTIVE' || newRole === 'SUPPORT') dept = 'SUPPORT';
     else if (newRole === 'FINANCE') dept = 'FINANCE';
+    else if (newRole === 'BD_MANAGER' || newRole === 'BD_EXECUTIVE') dept = 'BUSINESS_DEVELOPMENT';
 
     setFormData(prev => ({
       ...prev,
@@ -481,6 +491,8 @@ const Employees = () => {
     if (role === 'SUPPORT_MANAGER') return 'Required: Active Administrator';
     if (role === 'SUPPORT_EXECUTIVE') return 'Required: Active Support Manager';
     if (role === 'FINANCE') return 'Required: Active Administrator';
+    if (role === 'BD_MANAGER') return 'Required: Active Administrator';
+    if (role === 'BD_EXECUTIVE') return 'Required: Active BD Manager or Admin';
     if (role === 'META_REVIEWER') return 'Required: Active Administrator';
     return 'Required: Active Manager';
   };
@@ -682,7 +694,7 @@ const Employees = () => {
                 style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem', fontWeight: '500' }}
               >
                 <option value="ALL">All Departments</option>
-                {DEPARTMENTS.map(d => (
+                {visibleDepartments.map(d => (
                   <option key={d.value} value={d.value}>{d.label}</option>
                 ))}
               </select>
@@ -693,7 +705,7 @@ const Employees = () => {
                 style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem', fontWeight: '500' }}
               >
                 <option value="ALL">All Roles</option>
-                {STANDARD_ROLES.map(r => (
+                {visibleStandardRoles.map(r => (
                   <option key={r.value} value={r.value}>{r.label}</option>
                 ))}
               </select>
@@ -1071,7 +1083,7 @@ const Employees = () => {
                     color: '#0f766e'
                   }}
                 >
-                  {DEPARTMENTS.map(d => (
+                  {visibleDepartments.map(d => (
                     <option key={d.value} value={d.value}>{d.label}</option>
                   ))}
                 </select>
@@ -1090,7 +1102,7 @@ const Employees = () => {
                   onChange={(e) => handleRoleChangeInForm(e.target.value, null)}
                   style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
                 >
-                  {STANDARD_ROLES
+                  {visibleStandardRoles
                     .filter(r => !formData.department || r.department === formData.department)
                     .map(r => (
                       <option key={r.value} value={r.value}>{r.label}</option>
@@ -1244,7 +1256,7 @@ const Employees = () => {
                     color: '#0f766e'
                   }}
                 >
-                  {DEPARTMENTS.map(d => (
+                  {visibleDepartments.map(d => (
                     <option key={d.value} value={d.value}>{d.label}</option>
                   ))}
                 </select>
@@ -1263,7 +1275,7 @@ const Employees = () => {
                   onChange={(e) => handleRoleChangeInForm(e.target.value, selectedUser?.id)}
                   style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
                 >
-                  {STANDARD_ROLES
+                  {visibleStandardRoles
                     .filter(r => !formData.department || r.department === formData.department)
                     .map(r => (
                       <option key={r.value} value={r.value}>{r.label}</option>

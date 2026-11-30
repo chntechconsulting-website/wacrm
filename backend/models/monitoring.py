@@ -2,8 +2,9 @@ from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Floa
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
-class EmployeeActivityLog(Base):
+class EmployeeActivityLog(TenantMixin, Base):
     __tablename__ = "employee_activity_logs"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -21,7 +22,7 @@ class EmployeeActivityLog(Base):
 
     employee = relationship("Employee", backref="activity_logs")
 
-class EmployeePresence(Base):
+class EmployeePresence(TenantMixin, Base):
     __tablename__ = "employee_presence"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -35,7 +36,7 @@ class EmployeePresence(Base):
 
     employee = relationship("Employee", backref="presence")
 
-class FieldVisit(Base):
+class FieldVisit(TenantMixin, Base):
     __tablename__ = "field_visits"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -117,7 +118,7 @@ class FieldVisit(Base):
             "client_token": self.client_token
         }
 
-class MonitoringSetting(Base):
+class MonitoringSetting(TenantMixin, Base):
     __tablename__ = "monitoring_settings"
 
     id = Column(Integer, primary_key=True, index=True)

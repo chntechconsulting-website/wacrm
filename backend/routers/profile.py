@@ -21,6 +21,9 @@ from services.hierarchy_service import (
     normalize_department,
     normalize_role,
 )
+from services.tenant_context import tenant_of
+from services.tenant_storage import read_candidates, storage_directory_for_write
+from services.platform_usage import assert_storage_quota
 
 logger = logging.getLogger("profile_router")
 
@@ -334,19 +337,26 @@ def _looks_like_image(header: bytes, extension: str) -> bool:
     return False
 
 
-def _delete_previous_photo(employee_id: int, photo_url: Optional[str]) -> None:
+def _delete_previous_photo(employee: Employee, photo_url: Optional[str]) -> None:
     if not photo_url or not photo_url.startswith(_PROFILE_URL_PREFIX):
         return
     try:
-        relative = photo_url[len("/uploads/"):]
-        candidate = (Path(settings.UPLOAD_DIR) / relative).resolve()
-        allowed_root = (
-            Path(settings.UPLOAD_DIR) / _PROFILE_UPLOAD_DIR / str(employee_id)
-        ).resolve()
-        candidate.relative_to(allowed_root)
-        if candidate.is_file():
-            candidate.unlink()
-    except (ValueError, OSError):
+        relative = photo_url[len(_PROFILE_URL_PREFIX):]
+        parts = relative.split("/")
+        if len(parts) != 2:
+            return
+        owner_id, filename = parts
+        if owner_id != str(employee.id):
+            return
+        for candidate in read_candidates(
+            _PROFILE_UPLOAD_DIR,
+            employee.id,
+            filename,
+            tenant_of(employee),
+        ):
+            if candidate.is_file():
+                candidate.unlink()
+    except (OSError, ValueError):
         # Cleanup must never fail the profile update.
         logger.warning("Could not remove previous profile photo", exc_info=True)
 
@@ -376,8 +386,10 @@ async def upload_profile_photo(
                 detail="Profile photo must be a JPG, PNG or WEBP image.",
             )
 
-    target_dir = Path(settings.UPLOAD_DIR) / _PROFILE_UPLOAD_DIR / str(employee.id)
-    target_dir.mkdir(parents=True, exist_ok=True)
+    assert_storage_quota(db, tenant_of(employee))
+    target_dir = storage_directory_for_write(
+        _PROFILE_UPLOAD_DIR, employee.id, tenant_of(employee)
+    )
     target_path = target_dir / f"avatar_{uuid.uuid4().hex}{extension}"
 
     total = 0
@@ -436,7 +448,7 @@ async def upload_profile_photo(
             detail="Could not attach the profile photo to the employee record.",
         )
 
-    _delete_previous_photo(employee.id, previous_photo)
+    _delete_previous_photo(employee, previous_photo)
 
     log_audit(
         db=db,

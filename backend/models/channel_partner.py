@@ -28,6 +28,7 @@ from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.types import JSON
 
 from database import Base
+from models.tenant import TenantMixin
 from utils.timezone import get_ist_now
 
 # MySQL TEXT is only 64 KB. Webhook payloads and raw API objects can be much
@@ -35,7 +36,7 @@ from utils.timezone import get_ist_now
 LongText = Text().with_variant(LONGTEXT(), "mysql")
 
 
-class ChannelPartnerIntegration(Base):
+class ChannelPartnerIntegration(TenantMixin, Base):
     """Singleton integration configuration and health."""
 
     __tablename__ = "channel_partner_integration"
@@ -67,7 +68,7 @@ class ChannelPartnerIntegration(Base):
     updated_at = Column(DateTime, default=get_ist_now, onupdate=get_ist_now, nullable=False)
 
 
-class ChannelPartnerSyncRun(Base):
+class ChannelPartnerSyncRun(TenantMixin, Base):
     """One manual or scheduled synchronisation attempt."""
 
     __tablename__ = "channel_partner_sync_runs"
@@ -83,7 +84,7 @@ class ChannelPartnerSyncRun(Base):
     error = Column(Text, nullable=True)
 
 
-class ChannelPartnerSyncCheckpoint(Base):
+class ChannelPartnerSyncCheckpoint(TenantMixin, Base):
     """Durable polling cursor (`nextAfter`) per event stream."""
 
     __tablename__ = "channel_partner_sync_checkpoints"
@@ -97,7 +98,7 @@ class ChannelPartnerSyncCheckpoint(Base):
     updated_at = Column(DateTime, default=get_ist_now, onupdate=get_ist_now, nullable=False)
 
 
-class ChannelPartner(Base):
+class ChannelPartner(TenantMixin, Base):
     __tablename__ = "channel_partners"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -159,7 +160,7 @@ class ChannelPartner(Base):
     )
 
 
-class ChannelPartnerLogin(Base):
+class ChannelPartnerLogin(TenantMixin, Base):
     __tablename__ = "channel_partner_logins"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -182,7 +183,7 @@ class ChannelPartnerLogin(Base):
     updated_at = Column(DateTime, default=get_ist_now, onupdate=get_ist_now, nullable=False)
 
 
-class ChannelPartnerApplication(Base):
+class ChannelPartnerApplication(TenantMixin, Base):
     __tablename__ = "channel_partner_applications"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -239,7 +240,7 @@ class ChannelPartnerApplication(Base):
     )
 
 
-class ChannelPartnerLead(Base):
+class ChannelPartnerLead(TenantMixin, Base):
     __tablename__ = "channel_partner_leads"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -278,7 +279,7 @@ class ChannelPartnerLead(Base):
     )
 
 
-class ChannelPartnerClientAttribution(Base):
+class ChannelPartnerClientAttribution(TenantMixin, Base):
     __tablename__ = "channel_partner_client_attributions"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -305,7 +306,7 @@ class ChannelPartnerClientAttribution(Base):
     updated_at = Column(DateTime, default=get_ist_now, onupdate=get_ist_now, nullable=False)
 
 
-class ChannelPartnerCoupon(Base):
+class ChannelPartnerCoupon(TenantMixin, Base):
     __tablename__ = "channel_partner_coupons"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -329,7 +330,7 @@ class ChannelPartnerCoupon(Base):
     updated_at = Column(DateTime, default=get_ist_now, onupdate=get_ist_now, nullable=False)
 
 
-class ChannelPartnerCommission(Base):
+class ChannelPartnerCommission(TenantMixin, Base):
     __tablename__ = "channel_partner_commissions"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -360,7 +361,7 @@ class ChannelPartnerCommission(Base):
     )
 
 
-class ChannelPartnerPayout(Base):
+class ChannelPartnerPayout(TenantMixin, Base):
     __tablename__ = "channel_partner_payouts"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -396,7 +397,7 @@ class ChannelPartnerPayout(Base):
     )
 
 
-class ChannelPartnerWebhookEvent(Base):
+class ChannelPartnerWebhookEvent(TenantMixin, Base):
     __tablename__ = "channel_partner_webhook_events"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -426,7 +427,7 @@ class ChannelPartnerWebhookEvent(Base):
     updated_at = Column(DateTime, default=get_ist_now, onupdate=get_ist_now, nullable=False)
 
 
-class ChannelPartnerWebhookRejection(Base):
+class ChannelPartnerWebhookRejection(TenantMixin, Base):
     """Invalid webhook attempts, kept without trusting their contents."""
 
     __tablename__ = "channel_partner_webhook_rejections"

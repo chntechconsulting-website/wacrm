@@ -1,10 +1,11 @@
 from sqlalchemy import Column, Integer, String, DateTime, Index
 from database import Base
+from models.tenant import TenantMixin
 
 from utils.timezone import get_ist_now
 
 
-class ExcelImportBatch(Base):
+class ExcelImportBatch(TenantMixin, Base):
     """One successfully committed Excel/CSV bulk import.
 
     The row is created only when at least one new lead was created by the
@@ -40,6 +41,10 @@ class ExcelImportBatch(Base):
 
     # ACTIVE or REVOKED. Revoked batches stay in the table as an audit trail.
     status = Column(String(20), default="ACTIVE", nullable=False, index=True)
+
+    # Department ownership of the imported leads. NULL for every legacy/Sales
+    # batch; BUSINESS_DEVELOPMENT for BD imports.
+    department_id = Column(String(50), nullable=True, index=True)
 
     revoked_at = Column(DateTime, nullable=True)
     revoked_by_id = Column(Integer, nullable=True)

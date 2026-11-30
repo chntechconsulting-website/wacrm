@@ -1215,7 +1215,13 @@ export default function QuotationModal({
         });
 
         if (onSuccess) {
-          onSuccess(res.data.document);
+          onSuccess(res.data.document, {
+            // The Proforma Payment Details modal only opens when Sales actually
+            // issues a new Proforma (new document or an existing draft). A
+            // "Save & Update" of an already-issued document must not re-trigger it.
+            justIssued: !docId || isExistingDraft,
+            isNew: !docId
+          });
         }
 
         setTimeout(() => {

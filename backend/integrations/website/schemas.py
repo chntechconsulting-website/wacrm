@@ -76,6 +76,10 @@ class WebsiteLeadRequest(BaseModel):
 
     source: Optional[str] = Field(None, description="Ignored by backend - source is forced to WEBSITE")
 
+    # Optional tenant website key. The preferred transport is the X-API-Key
+    # header; accepting it in the body keeps existing form integrations simple.
+    api_key: Optional[str] = Field(None, max_length=255, description="Website integration API key")
+
 class WebsiteLeadResponse(BaseModel):
     success: bool = True
     message: str = "Website lead created successfully"

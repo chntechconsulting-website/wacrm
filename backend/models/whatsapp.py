@@ -2,8 +2,9 @@ from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, Foreign
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
-class Conversation(Base):
+class Conversation(TenantMixin, Base):
     __tablename__ = "conversations"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -24,7 +25,7 @@ class Conversation(Base):
     assigned_employee = relationship("Employee", foreign_keys=[assigned_to])
     messages = relationship("WhatsAppMessage", back_populates="conversation", cascade="all, delete-orphan", order_by="WhatsAppMessage.created_at.asc()")
 
-class WhatsAppMessage(Base):
+class WhatsAppMessage(TenantMixin, Base):
     __tablename__ = "messages"
 
     id = Column(Integer, primary_key=True, index=True)

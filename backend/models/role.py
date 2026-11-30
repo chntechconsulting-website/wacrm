@@ -2,8 +2,9 @@ from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, Foreign
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
-class Role(Base):
+class Role(TenantMixin, Base):
     __tablename__ = "roles"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -19,7 +20,7 @@ class Role(Base):
     permissions = relationship("RolePermission", back_populates="role", cascade="all, delete-orphan")
 
 
-class RolePermission(Base):
+class RolePermission(TenantMixin, Base):
     """
     Fine-grained, configurable permissions per role and module.
     Actions:

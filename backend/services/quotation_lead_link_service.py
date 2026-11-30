@@ -188,7 +188,28 @@ def _find_customer_for_lead(db: Session, lead: Lead) -> Optional[Customer]:
     if customer:
         return customer
     if lead.phone:
-        return db.query(Customer).filter(Customer.phone == lead.phone).first()
+        # A phone match must stay inside the lead's department. Otherwise a BD
+        # lead could attach a Sales customer (or vice versa) when both share a
+        # number, leaking the other department's billing profile.
+        from services.business_development_service import (
+            bd_lead_id_subquery,
+            lead_belongs_to_bd,
+        )
+
+        phone_query = db.query(Customer).filter(Customer.phone == lead.phone)
+        bd_lead_ids = bd_lead_id_subquery(db)
+        if lead_belongs_to_bd(lead):
+            phone_query = phone_query.filter(
+                Customer.converted_from_lead.in_(bd_lead_ids)
+            )
+        else:
+            phone_query = phone_query.filter(
+                or_(
+                    Customer.converted_from_lead.is_(None),
+                    ~Customer.converted_from_lead.in_(bd_lead_ids),
+                )
+            )
+        return phone_query.first()
     return None
 
 

@@ -30,6 +30,7 @@ from services.channel_partner_sync import (
     store_webhook_event,
     verify_webhook_signature,
 )
+from services.tenant_context import ensure_tenant_scope
 from utils.timezone import get_ist_now
 
 logger = logging.getLogger("wacrm.channel_partner.webhook")
@@ -47,6 +48,9 @@ async def receive_wahrms_webhook(request: Request, background_tasks: BackgroundT
     signature = request.headers.get("WAHRMS-Signature")
     secret_db = SessionLocal()
     try:
+        # This is the legacy global integration. Bind the session so its
+        # singleton row and all event rows are attributed to the legacy tenant.
+        ensure_tenant_scope(secret_db)
         secret = load_webhook_secret(secret_db)
     finally:
         secret_db.close()
@@ -95,6 +99,7 @@ async def receive_wahrms_webhook(request: Request, background_tasks: BackgroundT
 
     db = SessionLocal()
     try:
+        ensure_tenant_scope(db)
         event, duplicate = store_webhook_event(
             db,
             event_id=str(event_id),

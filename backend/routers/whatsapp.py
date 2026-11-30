@@ -18,11 +18,78 @@ from integrations.whatsapp.service import WhatsAppService
 from integrations.whatsapp.config import WhatsAppConfig
 from services.auth import get_current_user
 from services.audit import log_audit
+from services.business_development_service import (
+    can_access_lead_department,
+    ensure_lead_department_access,
+    is_bd_special_admin,
+    user_is_bd,
+)
+from utils.phone import find_existing_lead_by_phone
 
 router = APIRouter(prefix="/whatsapp", tags=["WhatsApp Module"])
 
 def get_employee_for_user(user: User, db: Session) -> Optional[Employee]:
     return db.query(Employee).filter(Employee.user_id == user.id).first()
+
+
+def conversation_is_visible_to_user(
+    conv: Conversation,
+    current_user: User,
+    db: Session,
+) -> bool:
+    """Department/scope gate for a WhatsApp conversation.
+
+    A conversation linked to a lead inherits the lead's department. BD users
+    only see BD leads in their scope, and every other user is excluded from BD
+    conversations. Unattached legacy conversations are normal CRM records.
+    """
+    if not conv or not current_user:
+        return False
+    if conv.lead_id:
+        lead = conv.lead or db.query(Lead).filter(Lead.id == conv.lead_id).first()
+        return can_access_lead_department(lead, current_user, db)
+    return not user_is_bd(current_user, db)
+
+
+def ensure_conversation_department_access(
+    conv: Conversation,
+    current_user: User,
+    db: Session,
+) -> None:
+    if not conversation_is_visible_to_user(conv, current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this conversation belongs to a department you cannot access.",
+        )
+
+
+def ensure_send_department_access(
+    req: SendMessageRequest,
+    current_user: User,
+    db: Session,
+) -> None:
+    """Block cross-department WhatsApp sends before a conversation is created.
+
+    BD users must send from a BD lead in their scope. Non-BD users can never
+    send to a BD lead, even when they only supply the phone number.
+    """
+    if req.lead_id:
+        lead = db.query(Lead).filter(Lead.id == req.lead_id).first()
+        if not lead:
+            raise HTTPException(status_code=404, detail="Lead not found")
+        ensure_lead_department_access(lead, current_user, db)
+        return
+
+    if user_is_bd(current_user, db) and not is_bd_special_admin(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Business Development messages must be sent from a BD lead.",
+        )
+
+    if req.phone:
+        matched_lead = find_existing_lead_by_phone(db, req.phone)
+        if matched_lead is not None:
+            ensure_lead_department_access(matched_lead, current_user, db)
 
 
 def enforce_reviewer_send_scope(
@@ -155,6 +222,9 @@ def send_whatsapp_message(
     """
     current_emp = get_employee_for_user(current_user, db)
 
+    # Department isolation applies to every WhatsApp send, regardless of role.
+    ensure_send_department_access(req, current_user, db)
+
     # BACKEND RBAC SECURITY CHECK
     if current_user.role == "EMPLOYEE":
         if req.lead_id:
@@ -227,6 +297,10 @@ def list_whatsapp_conversations(
                 or (c.lead and c.lead.assigned_to == emp_id)
             ]
 
+    # Department isolation is applied last so no role shortcut can leak BD or
+    # Sales conversations across departments.
+    convs = [c for c in convs if conversation_is_visible_to_user(c, current_user, db)]
+
     return [build_conversation_out(c) for c in convs]
 
 @router.get("/conversations/by-lead/{lead_id}", response_model=ConversationDetailOut)
@@ -242,6 +316,7 @@ def get_conversation_by_lead_id(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     current_emp = get_employee_for_user(current_user, db)
     if current_user.role in ("EMPLOYEE", "META_REVIEWER"):
@@ -272,6 +347,7 @@ def get_whatsapp_conversation_detail(
     conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    ensure_conversation_department_access(conv, current_user, db)
 
     current_emp = get_employee_for_user(current_user, db)
     if current_user.role in ("EMPLOYEE", "META_REVIEWER"):
@@ -297,6 +373,7 @@ def mark_whatsapp_conversation_read(
     conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    ensure_conversation_department_access(conv, current_user, db)
 
     current_emp = get_employee_for_user(current_user, db)
     if current_user.role in ("EMPLOYEE", "META_REVIEWER"):
@@ -320,6 +397,7 @@ def archive_whatsapp_conversation(
     conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    ensure_conversation_department_access(conv, current_user, db)
 
     current_emp = get_employee_for_user(current_user, db)
     if current_user.role in ("EMPLOYEE", "META_REVIEWER"):

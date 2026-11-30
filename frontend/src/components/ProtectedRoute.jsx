@@ -3,7 +3,7 @@ import { Navigate, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { RefreshCw, AlertCircle, LogOut } from 'lucide-react';
 
-const ProtectedRoute = ({ allowedRoles = [], requiredModule = null, requiredAction = 'view' }) => {
+const ProtectedRoute = ({ allowedRoles = [], requiredModule = null, requiredAction = 'view', blockBd = false }) => {
   const { user, loading, authError, retryAuth, logout } = useAuth();
 
   if (loading) {
@@ -130,6 +130,24 @@ const ProtectedRoute = ({ allowedRoles = [], requiredModule = null, requiredActi
     return <Outlet />;
   }
 
+  // Business Development is an independent department with no Quotation
+  // access. This mirrors the backend 403 so a direct URL cannot render the
+  // quotation workspace even though the sidebar never links to it.
+  if (
+    blockBd &&
+    (user.bd_access === true || ['BD_EXECUTIVE', 'BD', 'BD_MANAGER'].includes((user.role || '').toUpperCase()))
+  ) {
+    return (
+      <div className="unauthorized-container" style={{ padding: '60px 20px', textAlign: 'center' }}>
+        <h2 style={{ color: 'var(--danger)', marginBottom: '12px' }}>Access Denied (403 Forbidden)</h2>
+        <p style={{ color: 'var(--text-muted)', fontSize: '1rem' }}>
+          The Quotation module is not available to the Business Development department.
+          Use the Document Sign module instead.
+        </p>
+      </div>
+    );
+  }
+
   // The Meta App Review account has no dashboard. Send it straight to the
   // only data surface it is allowed to use.
   if (user.role === 'META_REVIEWER' && requiredModule === 'dashboard') {
@@ -144,14 +162,18 @@ const ProtectedRoute = ({ allowedRoles = [], requiredModule = null, requiredActi
     const isSalesRole = isSalesManager || isSalesExec;
     const isSupportRole = ['SUPPORT_MANAGER', 'SUPPORT_EXECUTIVE', 'SUPPORT'].includes(normRole);
     const isFinance = normRole === 'FINANCE' || (user?.department || '').toUpperCase() === 'FINANCE';
+    // Business Development is an independent department. Its only data surface
+    // is the Document Sign module; it has no access to quotations.
+    const isBdRole = ['BD_EXECUTIVE', 'BD', 'BD_MANAGER'].includes(normRole) || user?.bd_access === true;
 
     const isCoreSalesModule = isSalesRole && ['dashboard', 'leads', 'brochure_downloads', 'customers', 'contacts', 'quotations', 'calls', 'whatsapp', 'followups', 'activities'].includes(requiredModule);
     const isSalesManagerModule = isSalesManager && ['invoices', 'reports', 'analytics', 'employees'].includes(requiredModule);
     const isCoreSupportModule = isSupportRole && ['dashboard', 'customers', 'contacts', 'support_tickets', 'calls', 'whatsapp', 'activities'].includes(requiredModule);
     const isFinanceModule = isFinance && ['dashboard', 'finance', 'payments', 'invoices', 'customers', 'subscriptions', 'refunds', 'reports'].includes(requiredModule);
+    const isBdModule = isBdRole && requiredModule === 'document_sign';
 
     const modPerm = user.permissions?.[requiredModule];
-    const hasAccess = modPerm?.has_access === true || isCoreSalesModule || isSalesManagerModule || isCoreSupportModule || isFinanceModule;
+    const hasAccess = modPerm?.has_access === true || isCoreSalesModule || isSalesManagerModule || isCoreSupportModule || isFinanceModule || isBdModule;
 
     if (!hasAccess) {
       return (

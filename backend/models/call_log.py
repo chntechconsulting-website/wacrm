@@ -2,9 +2,10 @@ from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Inde
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 from utils.timezone import get_ist_now
 
-class CallLog(Base):
+class CallLog(TenantMixin, Base):
     __tablename__ = "call_logs"
     __table_args__ = (
         Index("ix_call_logs_lead_created", "lead_id", "created_at"),

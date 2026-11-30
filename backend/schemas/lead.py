@@ -235,6 +235,11 @@ class LeadOut(LeadBase):
     converted_to_support_by_name: Optional[str] = None
     support_handoff_id: Optional[int] = None
 
+    # Business Development ownership. NULL/False for every normal Sales or
+    # Support lead; BD leads are never returned to non-BD users.
+    department_id: Optional[str] = None
+    is_bd: bool = False
+
     # Lead Received Time Fields (Strictly backend/database generated)
     lead_received_at: Optional[datetime] = None
     lead_received_formatted: Optional[str] = None

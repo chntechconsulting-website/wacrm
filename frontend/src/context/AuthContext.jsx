@@ -114,8 +114,30 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  // Business Development flags come from the authenticated backend identity.
+  // They are never inferred from role labels or display names on the client.
+  const bdAccess = Boolean(user?.bd_access);
+  const bdSpecialAdmin = Boolean(user?.bd_special_admin);
+  const isBd = Boolean(user?.is_bd);
+  const isBdManager = Boolean(user?.is_bd_manager);
+
   return (
-    <AuthContext.Provider value={{ user, token, loading, authError, retryAuth: verifyToken, refreshUser, login, logout }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        token,
+        loading,
+        authError,
+        retryAuth: verifyToken,
+        refreshUser,
+        login,
+        logout,
+        bdAccess,
+        bdSpecialAdmin,
+        isBd,
+        isBdManager
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

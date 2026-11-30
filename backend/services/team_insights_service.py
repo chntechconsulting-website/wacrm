@@ -36,7 +36,14 @@ from models.employee import Employee
 from models.followup import Followup
 from models.lead import Lead, LeadAssignment, LeadStatusHistory
 from models.user import User
+from services.business_development_service import (
+    get_bd_employee_ids,
+    get_bd_scope_employee_ids,
+    is_bd_special_admin,
+    user_is_bd,
+)
 from services.hierarchy_service import (
+    DEPT_BUSINESS_DEVELOPMENT,
     get_authorized_performance_employee_ids,
     normalize_department,
 )
@@ -443,6 +450,49 @@ class Scope:
     authorized_ids: Optional[List[int]]
     employee_by_id: Dict[int, Employee]
     db: Session
+    user: User
+
+
+def _bd_lead_id_subquery(db: Session):
+    return db.query(Lead.id).filter(
+        Lead.department_id == DEPT_BUSINESS_DEVELOPMENT
+    )
+
+
+def _is_bd_only_scope(user: User, db: Session) -> bool:
+    """True for BD employees/managers, false for Admins (including special)."""
+    return user_is_bd(user, db) and not is_bd_special_admin(user, db)
+
+
+def _apply_lead_department_condition(conditions: List[Any], scope: "Scope") -> None:
+    if is_bd_special_admin(scope.user, scope.db):
+        return
+    if _is_bd_only_scope(scope.user, scope.db):
+        conditions.append(Lead.department_id == DEPT_BUSINESS_DEVELOPMENT)
+        return
+    conditions.append(
+        or_(
+            Lead.department_id.is_(None),
+            Lead.department_id != DEPT_BUSINESS_DEVELOPMENT,
+        )
+    )
+
+
+def _apply_related_lead_department_condition(
+    conditions: List[Any], scope: "Scope", lead_column
+) -> None:
+    if is_bd_special_admin(scope.user, scope.db):
+        return
+    bd_lead_ids = _bd_lead_id_subquery(scope.db)
+    if _is_bd_only_scope(scope.user, scope.db):
+        conditions.append(lead_column.in_(bd_lead_ids))
+        return
+    conditions.append(
+        or_(
+            lead_column.is_(None),
+            ~lead_column.in_(bd_lead_ids),
+        )
+    )
 
 
 def _department_values(value: Optional[str]) -> List[str]:
@@ -465,6 +515,18 @@ def _load_scope(db: Session, user: User, filters: InsightsFilters) -> Scope:
         .outerjoin(User, User.id == Employee.user_id)
         .filter(~_employee_test_clause())
     )
+
+    # Department isolation: BD users only see their own BD scope, normal users
+    # (including ordinary Admins) never see BD employees, and the BD special
+    # admin keeps full access.
+    if _is_bd_only_scope(user, db):
+        bd_scope_ids = get_bd_scope_employee_ids(user, db) or [-1]
+        q = q.filter(Employee.id.in_(bd_scope_ids))
+    elif not is_bd_special_admin(user, db):
+        bd_employee_ids = get_bd_employee_ids(db)
+        if bd_employee_ids:
+            q = q.filter(~Employee.id.in_(bd_employee_ids))
+
     if authorized_ids is not None:
         q = q.filter(Employee.id.in_(authorized_ids))
     if filters.employee_id:
@@ -485,7 +547,12 @@ def _load_scope(db: Session, user: User, filters: InsightsFilters) -> Scope:
         if not employees:
             raise ValueError("Employee not found in your performance scope.")
 
-    restrict = bool(filters.employee_id or filters.department or authorized_ids is not None)
+    restrict = bool(
+        filters.employee_id
+        or filters.department
+        or authorized_ids is not None
+        or _is_bd_only_scope(user, db)
+    )
     employee_ids = [e.id for e in employees] if restrict else None
     include_unassigned = not restrict
 
@@ -498,6 +565,7 @@ def _load_scope(db: Session, user: User, filters: InsightsFilters) -> Scope:
         authorized_ids=authorized_ids,
         employee_by_id={e.id: e for e in employees},
         db=db,
+        user=user,
     )
 
 
@@ -545,6 +613,12 @@ def _call_source_lead_subquery(db: Session, scope: Scope, period: Period):
         ),
         CallLog.provider.in_(providers),
     )
+    if not is_bd_special_admin(scope.user, scope.db):
+        bd_lead_ids = _bd_lead_id_subquery(db)
+        if _is_bd_only_scope(scope.user, scope.db):
+            q = q.filter(CallLog.lead_id.in_(bd_lead_ids))
+        else:
+            q = q.filter(~CallLog.lead_id.in_(bd_lead_ids))
     if scope.restrict_to_employees:
         q = q.filter(CallLog.employee_id.in_(scope.employee_ids or [-1]))
     if period.start and period.end:
@@ -554,6 +628,7 @@ def _call_source_lead_subquery(db: Session, scope: Scope, period: Period):
 
 def _lead_conditions(db: Session, scope: Scope, period: Period) -> List[Any]:
     conditions: List[Any] = [~Lead.id.in_(_test_lead_subquery(db))]
+    _apply_lead_department_condition(conditions, scope)
     if scope.restrict_to_employees:
         conditions.append(Lead.assigned_to.in_(scope.employee_ids or [-1]))
     if scope.filters.lead_source:
@@ -577,6 +652,7 @@ def _call_conditions(db: Session, scope: Scope, period: Period) -> List[Any]:
             ~CallLog.lead_id.in_(_test_lead_subquery(db)),
         ),
     ]
+    _apply_related_lead_department_condition(conditions, scope, CallLog.lead_id)
     if scope.restrict_to_employees:
         conditions.append(CallLog.employee_id.in_(scope.employee_ids or [-1]))
     providers = _call_source_providers(scope.filters.call_source)
@@ -598,6 +674,7 @@ def _followup_conditions(db: Session, scope: Scope) -> List[Any]:
         ~Followup.assigned_to.in_(_test_employee_subquery(db)),
         ~Followup.lead_id.in_(_test_lead_subquery(db)),
     ]
+    _apply_related_lead_department_condition(conditions, scope, Followup.lead_id)
     if scope.restrict_to_employees:
         conditions.append(Followup.assigned_to.in_(scope.employee_ids or [-1]))
     if scope.filters.lead_source:

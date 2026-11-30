@@ -55,7 +55,7 @@ class LeadsPaginationTest(unittest.TestCase):
 
         app.dependency_overrides[get_db] = override_db
         app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
-            id=1, role="ADMIN", username="admin", employee_id=1
+            id=1, role="ADMIN", username="admin", employee_id=1, tenant_id=None
         )
         cls.client = TestClient(app)
 

@@ -15,10 +15,15 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from database import get_db
+from config import settings
+from services.business_development_service import (
+    DEPT_BD,
+    lead_belongs_to_bd,
+)
 from integrations.wahrms_channel_partner.client import (
     ChannelPartnerAPIError,
     ChannelPartnerClient,
@@ -79,11 +84,38 @@ from services.channel_partner_sync import (
     validate_channel_partner_transition,
 )
 from services.permission_service import user_has_permission
+from services.tenant_context import get_session_tenant
 from utils.timezone import get_ist_now
 
 router = APIRouter(prefix="/channel-partners", tags=["Channel Partners"])
 
 SYNC_SCOPES = {"full", "summary", "partners", "applications", "leads", "payouts", "events"}
+
+
+def require_channel_partner_integration_access(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    """Fail closed for tenants without their own WA HRMS credentials.
+
+    The Channel Partner integration is still the legacy singleton (config,
+    webhook secret and event checkpoint). Per-tenant credentials land in
+    Phase 6, so another tenant must not read or trigger this mirror.
+    """
+    tenant = get_session_tenant(db) or getattr(current_user, "tenant_id", None)
+    if tenant and tenant != settings.LEGACY_TENANT_ID:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Channel Partner integration is centrally managed for the "
+                "legacy tenant until per-tenant integrations are enabled."
+            ),
+        )
+
+
+router.dependencies.append(
+    Depends(require_channel_partner_integration_access)
+)
 
 
 def require_channel_partner_view(
@@ -922,6 +954,18 @@ def list_leads(
     _: User = Depends(require_channel_partner_view),
 ):
     query = db.query(ChannelPartnerLead)
+    # A partner lead whose CRM mirror belongs to the independent BD department
+    # must not appear in the normal Channel Partner console.
+    bd_linked_external_ids = select(Lead.channel_partner_lead_id).where(
+        Lead.department_id == DEPT_BD,
+        Lead.channel_partner_lead_id.is_not(None),
+    )
+    query = query.filter(
+        or_(
+            ChannelPartnerLead.external_id.is_(None),
+            ~ChannelPartnerLead.external_id.in_(bd_linked_external_ids),
+        )
+    )
     if partner_id:
         query = query.filter(ChannelPartnerLead.partner_external_id == partner_id)
     if status:
@@ -981,6 +1025,8 @@ def get_lead(
         .filter(Lead.channel_partner_lead_id == lead_id)
         .first()
     )
+    if crm_lead and lead_belongs_to_bd(crm_lead):
+        raise HTTPException(status_code=404, detail="Partner lead not found.")
     return _lead_payload(row, include_raw=True, crm_lead=crm_lead)
 
 
@@ -1009,6 +1055,8 @@ def _partner_crm_lead(
             status_code=404,
             detail="This partner lead is not linked to a CRM lead yet.",
         )
+    if lead_belongs_to_bd(crm_lead):
+        raise HTTPException(status_code=404, detail="Partner lead not found.")
     return mirror, crm_lead
 
 

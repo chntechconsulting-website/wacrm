@@ -91,7 +91,11 @@ class SalesSupportPurchaseHandoverTests(unittest.TestCase):
             "handover_sales_mgr", "SALES_MANAGER", "SALES"
         )
         self.sales_user, self.sales_emp = self._make_person(
-            "handover_sales", "SALES_EXECUTIVE", "SALES"
+            "handover_sales",
+            "SALES_EXECUTIVE",
+            "SALES",
+            manager_user=self.sales_manager_user,
+            manager_emp=self.sales_manager_emp,
         )
         self.support_manager_user, self.support_manager_emp = self._make_person(
             "handover_support_mgr", "SUPPORT_MANAGER", "SUPPORT"
@@ -282,7 +286,28 @@ class SalesSupportPurchaseHandoverTests(unittest.TestCase):
         self.db.refresh(self.lead)
         return result
 
+    def _confirm_payment(self):
+        handoff = (
+            self.db.query(FinanceHandoff)
+            .filter(FinanceHandoff.lead_id == self.lead.id)
+            .order_by(FinanceHandoff.id.desc())
+            .first()
+        )
+        self.assertIsNotNone(handoff)
+        now = datetime.utcnow()
+        handoff.status = "PAID"
+        handoff.payment_status = "PAID"
+        handoff.final_amount = float(handoff.final_amount or 215000)
+        handoff.paid_amount = float(handoff.final_amount)
+        handoff.finance_verification_status = "VERIFIED"
+        handoff.finance_verified_at = now
+        handoff.payment_date = now
+        handoff.support_conversion_status = "READY"
+        self.db.commit()
+        return handoff
+
     def _convert(self, note=None):
+        self._confirm_payment()
         result = WorkflowService.convert_to_support(
             db=self.db,
             lead_id=self.lead.id,
@@ -302,12 +327,21 @@ class SalesSupportPurchaseHandoverTests(unittest.TestCase):
     # ------------------------------------------------------------------
     # Scenarios 1-4, 6-7
     # ------------------------------------------------------------------
-    def test_01_won_triggers_support_handover_and_preserves_purchase(self):
+    def test_01_won_defers_handover_until_sales_converts(self):
         result = self._run_won()
         self.assertTrue(result["success"])
 
-        # Scenario 1: Sales status is WON and Support handover exists.
+        # Scenario 1: Won alone must not create a Support handoff. The handoff
+        # is created by the explicit Sales conversion after Finance confirms
+        # the payment.
         self.assertEqual(self.lead.status, "WON")
+        self.assertEqual(
+            self.db.query(SupportHandoff)
+            .filter(SupportHandoff.lead_id == self.lead.id)
+            .count(),
+            0,
+        )
+        self._convert()
         handoff = self._handoff()
         self.assertEqual(handoff.customer_id, result["customer_id"])
         self.assertIsNone(handoff.support_manager_id)
@@ -374,6 +408,7 @@ class SalesSupportPurchaseHandoverTests(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_02_purchase_snapshot_not_rewritten_by_later_document_changes(self):
         self._run_won()
+        self._convert()
         handoff = self._handoff()
         original = build_support_purchase_details(self.db, handoff)
 
@@ -795,6 +830,11 @@ class SalesSupportPurchaseHandoverTests(unittest.TestCase):
                 current_user=self.sales_user,
             )
             self.assertTrue(result["success"])
+            WorkflowService.convert_to_support(
+                db=self.db,
+                lead_id=lead.id,
+                current_user=self.admin_user,
+            )
 
             handoff = (
                 self.db.query(SupportHandoff)

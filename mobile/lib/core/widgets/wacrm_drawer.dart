@@ -10,6 +10,7 @@ import '../../features/calls/presentation/call_logs_screen.dart';
 import '../../features/calls/presentation/dialer_screen.dart';
 import '../../features/customers/presentation/customers_list_screen.dart';
 import '../../features/deals/presentation/deals_list_screen.dart';
+import '../../features/document_sign/presentation/bd_document_sign_screen.dart';
 import '../../features/field_visits/presentation/field_visits_list_screen.dart';
 import '../../features/followups/presentation/followups_list_screen.dart';
 import '../../features/navigation/main_navigation_shell.dart';
@@ -278,6 +279,23 @@ class WacrmDrawer extends StatelessWidget {
                   ),
                 ],
 
+                // Business Development works only with the standalone
+                // Document Sign entity. Business Development never sees the
+                // Quotation module (enforced again by the backend).
+                if (user?.canAccessDocumentSign == true) ...[
+                  const SizedBox(height: 12),
+                  _buildSectionLabel('BUSINESS DEVELOPMENT'),
+                  _buildDrawerTile(
+                    icon: Icons.draw_rounded,
+                    label: 'Document Sign',
+                    color: const Color(0xFF0D9488),
+                    onTap: () => _navigateToScreen(
+                      context,
+                      const BdDocumentSignScreen(),
+                    ),
+                  ),
+                ],
+
                 const SizedBox(height: 12),
                 _buildSectionLabel(
                   isSupport
@@ -386,7 +404,9 @@ class WacrmDrawer extends StatelessWidget {
                       onTap: () =>
                           _navigateToScreen(context, const ActivitiesScreen()),
                     ),
-                  if (user?.hasPermission('quotations', 'view') == true) ...[
+                  // Business Development never sees Quotations or the Deals
+                  // handoff; those belong to the Sales workflow only.
+                  if (user?.canAccessQuotations == true) ...[
                     _buildDrawerTile(
                       icon: Icons.description_outlined,
                       label: 'Quotations',

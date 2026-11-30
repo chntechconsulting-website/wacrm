@@ -21,6 +21,10 @@ from services.hierarchy_service import (
 )
 from services.permission_service import is_support_lead_authorized
 from services.purchase_details_service import build_support_purchase_details
+from services.business_development_service import (
+    apply_customer_department_scope,
+    ensure_customer_department_access,
+)
 
 router = APIRouter(prefix="/customers", tags=["Customers"])
 
@@ -42,7 +46,9 @@ def list_customers(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    query = db.query(Customer)
+    query = apply_customer_department_scope(
+        db.query(Customer), current_user, db
+    )
 
     if search:
         search_fmt = f"%{search}%"
@@ -81,6 +87,7 @@ def get_customer(
     c = db.query(Customer).filter(Customer.id == customer_id).first()
     if not c:
         raise HTTPException(status_code=404, detail="Customer not found")
+    ensure_customer_department_access(c, current_user, db)
 
     lead_data = None
     if c.converted_from_lead:
@@ -157,6 +164,7 @@ def get_customer_purchase_details(
     customer = db.query(Customer).filter(Customer.id == customer_id).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
+    ensure_customer_department_access(customer, current_user, db)
 
     handoff = (
         db.query(SupportHandoff)
@@ -198,6 +206,7 @@ def delete_customer(
     c = db.query(Customer).filter(Customer.id == customer_id).first()
     if not c:
         raise HTTPException(status_code=404, detail="Customer not found")
+    ensure_customer_department_access(c, current_user, db)
 
     def do_delete():
         db.delete(c)

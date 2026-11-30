@@ -2,8 +2,9 @@ from sqlalchemy import Column, Integer, String, Text, Date, DateTime, Boolean, F
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
-class Followup(Base):
+class Followup(TenantMixin, Base):
     __tablename__ = "followups"
     __table_args__ = (
         Index("ix_followups_lead_status_date", "lead_id", "status", "followup_date"),

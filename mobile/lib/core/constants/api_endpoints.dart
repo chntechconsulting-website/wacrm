@@ -162,6 +162,22 @@ class ApiEndpoints {
   static String downloadWaquoteInvoicePdf(dynamic id) =>
       '$apiPrefix/integrations/waquote/invoices/$id/download';
 
+  // Business Development - Document Sign (separate from quotation workflow)
+  static String get bdDocuments => '$apiPrefix/bd/documents';
+  static String get bdDocumentSummary => '$apiPrefix/bd/documents/summary';
+  static String get bdDocumentEmployees => '$apiPrefix/bd/documents/employees';
+  static String bdDocumentById(dynamic id) => '$apiPrefix/bd/documents/$id';
+  static String bdDocumentHistory(dynamic id) =>
+      '$apiPrefix/bd/documents/$id/history';
+  static String bdDocumentSend(dynamic id) =>
+      '$apiPrefix/bd/documents/$id/send';
+  static String bdDocumentSign(dynamic id) =>
+      '$apiPrefix/bd/documents/$id/sign';
+  static String bdDocumentReject(dynamic id) =>
+      '$apiPrefix/bd/documents/$id/reject';
+  static String bdDocumentUpload(dynamic id) =>
+      '$apiPrefix/bd/documents/$id/upload';
+
   // IVR & Call Logs
   static String get ivrCalls => '$apiPrefix/ivr/calls';
   static String get initiateCall => '$apiPrefix/ivr/call';

@@ -9,6 +9,7 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
 from database import get_db
+from services.tenant_context import ensure_tenant_scope
 
 from .config import WhatsAppAdConfig
 from .service import WhatsAppAdLeadService, verify_challenge, verify_signature
@@ -90,6 +91,7 @@ async def receive_whatsapp_ad_webhook(
         return {"status": "ignored"}
 
     try:
+        ensure_tenant_scope(db)
         summary = WhatsAppAdLeadService.process_payload(db, payload, raw_body)
         return {"status": "received", **summary}
     except Exception as exc:

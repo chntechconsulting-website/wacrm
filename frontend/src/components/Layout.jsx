@@ -7,6 +7,7 @@ import DooctiInAppDialer from './Dialer/DooctiInAppDialer';
 import CallCompletionDispositionModal from './Dialer/CallCompletionDispositionModal';
 import FollowupReminderCard from './FollowupReminder/FollowupReminderCard';
 import IncomingCallSupportPanel from './Support/IncomingCallSupportPanel';
+import PaymentConfirmedWonModal from './Sales/PaymentConfirmedWonModal';
 import { Menu, Building2, PhoneIncoming, X, ArrowRight, Bell } from 'lucide-react';
 import API from '../services/api';
 
@@ -524,6 +525,9 @@ const Layout = () => {
 
           {/* Global Automatic Follow-up Reminder Floating Notification Card */}
           <FollowupReminderCard />
+
+          {/* Persistent Sales action popup for a Finance-confirmed WON deal */}
+          <PaymentConfirmedWonModal />
 
           {/* Mandatory Product Classification & Call Completion Disposition Modal */}
           <CallCompletionDispositionModal

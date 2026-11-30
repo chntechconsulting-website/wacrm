@@ -11,6 +11,17 @@ from models.lead import Lead
 from models.employee import Employee
 from models.user import User
 from models.notification import Notification
+from services.business_development_service import (
+    can_access_bd,
+    employee_is_bd,
+    lead_belongs_to_bd,
+    user_is_bd,
+)
+from services.tenant_context import (
+    distinct_tenant_ids,
+    get_session_tenant,
+    tenant_scope,
+)
 
 logger = logging.getLogger("followup_reminder_service")
 
@@ -52,6 +63,18 @@ def check_and_trigger_followup_reminders(db: Session) -> int:
     Evaluates pending follow-ups and dispatches reminder notifications 1 hour before scheduled time.
     Guarantees no duplicate notifications even when called repeatedly or across app restarts.
     """
+    current_tenant = get_session_tenant(db)
+    if current_tenant:
+        return _check_and_trigger_for_tenant(db)
+
+    triggered_count = 0
+    for tenant_id in distinct_tenant_ids(db, Followup):
+        with tenant_scope(db, tenant_id):
+            triggered_count += _check_and_trigger_for_tenant(db)
+    return triggered_count
+
+
+def _check_and_trigger_for_tenant(db: Session) -> int:
     now = datetime.now()
     pending_followups = db.query(Followup).filter(
         Followup.status == "Pending",
@@ -77,6 +100,7 @@ def check_and_trigger_followup_reminders(db: Session) -> int:
             lead_name = lead.name if lead else f"Lead #{f.lead_id}"
             lead_phone = lead.phone if lead else "-"
             disp_time = format_display_time(f.followup_date, f.followup_time)
+            is_bd_followup = lead_belongs_to_bd(lead)
 
             title = f"Follow-up Reminder: {lead_name}"
             msg = f"Upcoming follow-up with {lead_name} ({lead_phone}) scheduled for {disp_time}. Priority: {f.priority}. Notes: {f.notes or 'None'}"
@@ -85,18 +109,41 @@ def check_and_trigger_followup_reminders(db: Session) -> int:
             target_user_ids = set()
             if f.assigned_to:
                 emp = db.query(Employee).filter(Employee.id == f.assigned_to).first()
+                if employee_is_bd(emp):
+                    is_bd_followup = True
                 if emp and emp.user_id:
-                    target_user_ids.add(emp.user_id)
+                    emp_user = (
+                        db.query(User).filter(User.id == emp.user_id).first()
+                    )
+                    if emp_user and (
+                        employee_is_bd(emp) == is_bd_followup
+                        or can_access_bd(emp_user, db)
+                    ):
+                        target_user_ids.add(emp.user_id)
                 if emp and emp.manager_id:
                     mgr_emp = db.query(Employee).filter(Employee.id == emp.manager_id).first()
                     if mgr_emp and mgr_emp.user_id:
-                        target_user_ids.add(mgr_emp.user_id)
+                        mgr_user = (
+                            db.query(User)
+                            .filter(User.id == mgr_emp.user_id)
+                            .first()
+                        )
+                        if mgr_user and (
+                            employee_is_bd(mgr_emp) == is_bd_followup
+                            or can_access_bd(mgr_user, db)
+                        ):
+                            target_user_ids.add(mgr_emp.user_id)
 
-            # Fallback if no employee user mapped: notify admins
+            # Fallback if no employee user mapped: notify only the admins who
+            # may see this follow-up's department.
             if not target_user_ids:
                 admins = db.query(User).filter(User.role == "ADMIN", User.is_active == True).all()
                 for a in admins:
-                    target_user_ids.add(a.id)
+                    if is_bd_followup:
+                        if can_access_bd(a, db):
+                            target_user_ids.add(a.id)
+                    elif not user_is_bd(a, db):
+                        target_user_ids.add(a.id)
 
             for u_id in target_user_ids:
                 # Prevent duplicate notification

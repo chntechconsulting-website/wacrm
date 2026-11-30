@@ -20,9 +20,10 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from database import Base
+from models.tenant import TenantMixin
 
 
-class WhatsAppCoexistenceConnection(Base):
+class WhatsAppCoexistenceConnection(TenantMixin, Base):
     __tablename__ = "whatsapp_coexistence_connections"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -87,7 +88,7 @@ class WhatsAppCoexistenceConnection(Base):
     )
 
 
-class WhatsAppCoexistenceEvent(Base):
+class WhatsAppCoexistenceEvent(TenantMixin, Base):
     """Idempotency + audit trail for session logs and webhook deliveries.
 
     Raw payloads are only stored for Embedded Signup session logs. Message
@@ -119,7 +120,7 @@ class WhatsAppCoexistenceEvent(Base):
     )
 
 
-class WhatsAppSmbContact(Base):
+class WhatsAppSmbContact(TenantMixin, Base):
     """Contacts synchronized from the business's WhatsApp Business App.
 
     Contacts are stored separately from CRM leads on purpose. Syncing a phone

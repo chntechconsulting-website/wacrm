@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, date, timedelta
 from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc, or_, and_
+from sqlalchemy import func, desc, or_, and_, select
 
 from models.finance import Payment, CustomerSubscription, SubscriptionHistory, RefundRequest
 from models.quotation import Quotation
@@ -24,6 +24,214 @@ from utils.payment_status import (
 )
 
 logger = logging.getLogger("finance_service")
+
+
+def _exclude_bd_quotations(query):
+    """Keep Business Development invoices out of the normal Finance module.
+
+    BD is a separate department. Its quotations and invoices are only handled
+    from the BD section, so Finance dashboards, invoice lists, PDFs and payment
+    lookups can never expose BD financial data.
+    """
+    bd_lead_ids = select(Lead.id).where(
+        Lead.department_id == "BUSINESS_DEVELOPMENT"
+    )
+    return query.filter(
+        or_(
+            Quotation.lead_id.is_(None),
+            ~Quotation.lead_id.in_(bd_lead_ids),
+        )
+    )
+
+
+def _exclude_bd_handoffs(query):
+    """Keep Finance handoffs that belong to a BD lead out of normal Finance."""
+    bd_lead_ids = _bd_lead_ids()
+    return query.filter(
+        or_(
+            FinanceHandoff.lead_id.is_(None),
+            ~FinanceHandoff.lead_id.in_(bd_lead_ids),
+        )
+    )
+
+
+def _bd_lead_ids():
+    return select(Lead.id).where(Lead.department_id == "BUSINESS_DEVELOPMENT")
+
+
+def _exclude_bd_customers(query):
+    """Keep BD-converted customers out of normal Finance customer lists."""
+    bd_lead_ids = _bd_lead_ids()
+    return query.filter(
+        or_(
+            Customer.converted_from_lead.is_(None),
+            ~Customer.converted_from_lead.in_(bd_lead_ids),
+        )
+    )
+
+
+def _exclude_bd_payments(query):
+    """Keep every payment tied to a BD record out of normal Finance views."""
+    bd_lead_ids = _bd_lead_ids()
+    bd_invoice_ids = select(Quotation.id).where(Quotation.lead_id.in_(bd_lead_ids))
+    bd_handoff_ids = select(FinanceHandoff.id).where(
+        FinanceHandoff.lead_id.in_(bd_lead_ids)
+    )
+    bd_customer_ids = select(Customer.id).where(
+        Customer.converted_from_lead.in_(bd_lead_ids)
+    )
+    return query.filter(
+        or_(Payment.invoice_id.is_(None), ~Payment.invoice_id.in_(bd_invoice_ids)),
+        or_(Payment.lead_id.is_(None), ~Payment.lead_id.in_(bd_lead_ids)),
+        or_(
+            Payment.finance_handoff_id.is_(None),
+            ~Payment.finance_handoff_id.in_(bd_handoff_ids),
+        ),
+        or_(
+            Payment.customer_id.is_(None),
+            ~Payment.customer_id.in_(bd_customer_ids),
+        ),
+    )
+
+
+def _exclude_bd_refunds(query):
+    bd_lead_ids = _bd_lead_ids()
+    bd_customer_ids = select(Customer.id).where(
+        Customer.converted_from_lead.in_(bd_lead_ids)
+    )
+    bd_invoice_ids = select(Quotation.id).where(Quotation.lead_id.in_(bd_lead_ids))
+    bd_payment_ids = select(Payment.id).where(
+        or_(
+            Payment.lead_id.in_(bd_lead_ids),
+            Payment.invoice_id.in_(bd_invoice_ids),
+        )
+    )
+    return query.filter(
+        or_(
+            RefundRequest.customer_id.is_(None),
+            ~RefundRequest.customer_id.in_(bd_customer_ids),
+        ),
+        or_(
+            RefundRequest.invoice_id.is_(None),
+            ~RefundRequest.invoice_id.in_(bd_invoice_ids),
+        ),
+        or_(
+            RefundRequest.payment_id.is_(None),
+            ~RefundRequest.payment_id.in_(bd_payment_ids),
+        ),
+    )
+
+
+def _exclude_bd_subscriptions(query):
+    bd_customer_ids = select(Customer.id).where(
+        Customer.converted_from_lead.in_(_bd_lead_ids())
+    )
+    return query.filter(
+        or_(
+            CustomerSubscription.customer_id.is_(None),
+            ~CustomerSubscription.customer_id.in_(bd_customer_ids),
+        )
+    )
+
+
+def _is_bd_lead_id(db: Session, lead_id) -> bool:
+    if not lead_id:
+        return False
+    department = (
+        db.query(Lead.department_id).filter(Lead.id == lead_id).scalar()
+    )
+    return str(department or "").strip().upper() in (
+        "BUSINESS_DEVELOPMENT",
+        "BD",
+    )
+
+
+def _assert_not_bd_finance_refs(
+    db: Session,
+    *,
+    customer_id=None,
+    invoice_id=None,
+    handoff_id=None,
+    lead_id=None,
+    payment_id=None,
+) -> None:
+    """Block Finance from attaching or mutating BD financial records.
+
+    The BD section owns its quotations, invoices, handoffs and payments. A
+    guessed id from the normal Finance screens must not reach them.
+    """
+    message = "Business Development records are managed in the BD section."
+    if _is_bd_lead_id(db, lead_id):
+        raise ValueError(message)
+    if invoice_id:
+        invoice_lead = (
+            db.query(Quotation.lead_id)
+            .filter(Quotation.id == invoice_id)
+            .scalar()
+        )
+        if _is_bd_lead_id(db, invoice_lead):
+            raise ValueError(message)
+    if handoff_id:
+        handoff_lead = (
+            db.query(FinanceHandoff.lead_id)
+            .filter(FinanceHandoff.id == handoff_id)
+            .scalar()
+        )
+        if _is_bd_lead_id(db, handoff_lead):
+            raise ValueError(message)
+    if customer_id:
+        customer_lead = (
+            db.query(Customer.converted_from_lead)
+            .filter(Customer.id == customer_id)
+            .scalar()
+        )
+        if _is_bd_lead_id(db, customer_lead):
+            raise ValueError(message)
+    if payment_id:
+        payment = db.query(Payment).filter(Payment.id == payment_id).first()
+        if payment:
+            if _is_bd_lead_id(db, payment.lead_id):
+                raise ValueError(message)
+            if payment.invoice_id:
+                invoice_lead = (
+                    db.query(Quotation.lead_id)
+                    .filter(Quotation.id == payment.invoice_id)
+                    .scalar()
+                )
+                if _is_bd_lead_id(db, invoice_lead):
+                    raise ValueError(message)
+            if payment.finance_handoff_id:
+                handoff_lead = (
+                    db.query(FinanceHandoff.lead_id)
+                    .filter(FinanceHandoff.id == payment.finance_handoff_id)
+                    .scalar()
+                )
+                if _is_bd_lead_id(db, handoff_lead):
+                    raise ValueError(message)
+            if payment.customer_id:
+                customer_lead = (
+                    db.query(Customer.converted_from_lead)
+                    .filter(Customer.id == payment.customer_id)
+                    .scalar()
+                )
+                if _is_bd_lead_id(db, customer_lead):
+                    raise ValueError(message)
+
+
+def _require_scoped_row(db: Session, model, row_id, label: str):
+    """Resolve a tenant-owned reference inside the current tenant scope.
+
+    ORM scoping makes a foreign-tenant row invisible, so a caller cannot use a
+    guessed ID to attach a payment or refund to another tenant's invoice,
+    customer, handoff or lead.
+    """
+    if row_id in (None, ""):
+        return None
+    row = db.query(model).filter(model.id == row_id).first()
+    if row is None:
+        raise ValueError(f"{label} not found.")
+    return row
+
 
 class FinanceService:
 
@@ -103,7 +311,7 @@ class FinanceService:
         ).count()
 
         # 3. Invoice Metrics
-        invoices = db.query(Quotation).filter(
+        invoices = _exclude_bd_quotations(db.query(Quotation)).filter(
             Quotation.doc_type == "invoice",
             Quotation.status != "cancelled"
         ).all()
@@ -114,7 +322,9 @@ class FinanceService:
         }
         lead_ids_with_invoice = {inv.lead_id for inv in invoices if inv.lead_id}
 
-        finance_handoffs = db.query(FinanceHandoff).all()
+        finance_handoffs = _exclude_bd_handoffs(
+            db.query(FinanceHandoff)
+        ).all()
         handoff_by_invoice_number = {}
         for handoff in finance_handoffs:
             number = str(handoff.invoice_number or "").strip()
@@ -444,7 +654,9 @@ class FinanceService:
         page: int = 1
     ) -> Dict[str, Any]:
         """List invoices with server-side filters, search and pagination."""
-        q = db.query(Quotation).filter(Quotation.doc_type == "invoice")
+        q = _exclude_bd_quotations(db.query(Quotation)).filter(
+            Quotation.doc_type == "invoice"
+        )
 
         now = datetime.utcnow()
         if status_filter == "paid":
@@ -520,7 +732,7 @@ class FinanceService:
     @staticmethod
     def get_invoice_detail(db: Session, invoice_id: int) -> Optional[Dict[str, Any]]:
         """Retrieve full details of an invoice including line items and payment logs."""
-        inv = db.query(Quotation).filter(
+        inv = _exclude_bd_quotations(db.query(Quotation)).filter(
             Quotation.id == invoice_id,
             Quotation.doc_type == "invoice"
         ).first()
@@ -719,7 +931,7 @@ class FinanceService:
     @staticmethod
     def render_invoice_pdf(db: Session, invoice_id: int) -> bytes:
         """Renders statutory Tax Invoice PDF matching CHN standard layout."""
-        inv = db.query(Quotation).filter(
+        inv = _exclude_bd_quotations(db.query(Quotation)).filter(
             Quotation.id == invoice_id,
             Quotation.doc_type == "invoice"
         ).first()
@@ -768,7 +980,7 @@ class FinanceService:
         page: int = 1
     ) -> Dict[str, Any]:
         """List payments with filters and pagination."""
-        q = db.query(Payment)
+        q = _exclude_bd_payments(db.query(Payment))
 
         if status_filter and status_filter.upper() != "ALL":
             q = q.filter(Payment.status == status_filter.upper())
@@ -844,6 +1056,20 @@ class FinanceService:
         amount = float(data.get("amount") or 0.0)
         if amount <= 0:
             raise ValueError("Payment amount must be greater than zero.")
+
+        _require_scoped_row(db, Customer, data.get("customer_id"), "Customer")
+        _require_scoped_row(db, Quotation, data.get("invoice_id"), "Invoice")
+        _require_scoped_row(
+            db, FinanceHandoff, data.get("finance_handoff_id"), "Finance handoff"
+        )
+        _require_scoped_row(db, Lead, data.get("lead_id"), "Lead")
+        _assert_not_bd_finance_refs(
+            db,
+            customer_id=data.get("customer_id"),
+            invoice_id=data.get("invoice_id"),
+            handoff_id=data.get("finance_handoff_id"),
+            lead_id=data.get("lead_id"),
+        )
 
         # Payment sequence
         last_pay = db.query(Payment).order_by(desc(Payment.id)).first()
@@ -923,6 +1149,19 @@ class FinanceService:
         if not razorpay_payment_id:
             raise ValueError("Razorpay payment reference ID is required.")
 
+        _require_scoped_row(db, Customer, data.get("customer_id"), "Customer")
+        _require_scoped_row(db, Quotation, data.get("invoice_id"), "Invoice")
+        _require_scoped_row(
+            db, FinanceHandoff, data.get("finance_handoff_id"), "Finance handoff"
+        )
+        _assert_not_bd_finance_refs(
+            db,
+            customer_id=data.get("customer_id"),
+            invoice_id=data.get("invoice_id"),
+            handoff_id=data.get("finance_handoff_id"),
+            lead_id=data.get("lead_id"),
+        )
+
         last_pay = db.query(Payment).order_by(desc(Payment.id)).first()
         seq = (last_pay.id + 1) if last_pay else 1
         pay_number = f"PAY-2026-{seq:04d}"
@@ -998,7 +1237,7 @@ class FinanceService:
         - Payment status
         - Purchase date and renewal date
         """
-        q = db.query(Customer)
+        q = _exclude_bd_customers(db.query(Customer))
         if search and search.strip():
             term = f"%{search.strip()}%"
             q = q.filter(
@@ -1021,7 +1260,7 @@ class FinanceService:
             ).order_by(desc(CustomerSubscription.id)).first()
 
             # 2. Fetch Latest Invoice
-            inv = db.query(Quotation).filter(
+            inv = _exclude_bd_quotations(db.query(Quotation)).filter(
                 Quotation.customer_id == c.id,
                 Quotation.doc_type == "invoice"
             ).order_by(desc(Quotation.id)).first()
@@ -1094,7 +1333,7 @@ class FinanceService:
         page: int = 1
     ) -> Dict[str, Any]:
         """List subscriptions with status and renewal filters."""
-        q = db.query(CustomerSubscription)
+        q = _exclude_bd_subscriptions(db.query(CustomerSubscription))
         now = datetime.utcnow()
 
         if status_filter == "ACTIVE":
@@ -1174,6 +1413,9 @@ class FinanceService:
         sub = db.query(CustomerSubscription).filter(CustomerSubscription.id == subscription_id).first()
         if not sub:
             raise ValueError("Subscription not found")
+        _assert_not_bd_finance_refs(
+            db, customer_id=sub.customer_id, lead_id=sub.lead_id
+        )
 
         old_plan = sub.plan_name
         old_amt = sub.total_amount
@@ -1232,6 +1474,9 @@ class FinanceService:
         sub = db.query(CustomerSubscription).filter(CustomerSubscription.id == subscription_id).first()
         if not sub:
             raise ValueError("Subscription not found")
+        _assert_not_bd_finance_refs(
+            db, customer_id=sub.customer_id, lead_id=sub.lead_id
+        )
 
         current_addons = list(sub.addons_data or [])
         addon_total = float(addon_amount) * int(qty)
@@ -1278,6 +1523,9 @@ class FinanceService:
         sub = db.query(CustomerSubscription).filter(CustomerSubscription.id == subscription_id).first()
         if not sub:
             raise ValueError("Subscription not found")
+        _assert_not_bd_finance_refs(
+            db, customer_id=sub.customer_id, lead_id=sub.lead_id
+        )
 
         # Extend renewal date
         old_renewal = sub.renewal_date or datetime.utcnow()
@@ -1343,7 +1591,7 @@ class FinanceService:
         page: int = 1
     ) -> Dict[str, Any]:
         """List refund requests with status filter."""
-        q = db.query(RefundRequest)
+        q = _exclude_bd_refunds(db.query(RefundRequest))
         if status_filter and status_filter.upper() != "ALL":
             q = q.filter(RefundRequest.status == status_filter.upper())
 
@@ -1401,6 +1649,16 @@ class FinanceService:
         if amount <= 0:
             raise ValueError("Refund amount must be greater than zero.")
 
+        _require_scoped_row(db, Customer, customer_id, "Customer")
+        _require_scoped_row(db, Payment, payment_id, "Payment")
+        _require_scoped_row(db, Quotation, invoice_id, "Invoice")
+        _assert_not_bd_finance_refs(
+            db,
+            customer_id=customer_id,
+            invoice_id=invoice_id,
+            payment_id=payment_id,
+        )
+
         last_ref = db.query(RefundRequest).order_by(desc(RefundRequest.id)).first()
         seq = (last_ref.id + 1) if last_ref else 1
         ref_number = f"REF-2026-{seq:04d}"
@@ -1437,6 +1695,12 @@ class FinanceService:
         ref = db.query(RefundRequest).filter(RefundRequest.id == refund_id).first()
         if not ref:
             raise ValueError("Refund request not found")
+        _assert_not_bd_finance_refs(
+            db,
+            customer_id=ref.customer_id,
+            invoice_id=ref.invoice_id,
+            payment_id=ref.payment_id,
+        )
 
         norm_status = new_status.upper()
         ref.status = norm_status
@@ -1487,11 +1751,11 @@ class FinanceService:
 
         if report_type == "daily":
             # Last 30 days daily revenue
-            records = db.query(
+            records = _exclude_bd_payments(db.query(
                 func.date(Payment.payment_date).label("pay_day"),
                 func.count(Payment.id).label("count"),
                 func.coalesce(func.sum(Payment.amount), 0.0).label("revenue")
-            ).filter(
+            )).filter(
                 Payment.status == "PAID",
                 Payment.payment_date >= (now - timedelta(days=30))
             ).group_by(func.date(Payment.payment_date)).order_by(desc("pay_day")).all()
@@ -1508,11 +1772,11 @@ class FinanceService:
             return {"title": "Daily Revenue Report", "rows": rows, "total_revenue": total_rev}
 
         elif report_type == "monthly":
-            records = db.query(
+            records = _exclude_bd_payments(db.query(
                 func.date_format(Payment.payment_date, "%Y-%m").label("pay_month"),
                 func.count(Payment.id).label("count"),
                 func.coalesce(func.sum(Payment.amount), 0.0).label("revenue")
-            ).filter(
+            )).filter(
                 Payment.status == "PAID",
                 Payment.payment_date >= start_date,
                 Payment.payment_date <= end_date
@@ -1530,11 +1794,11 @@ class FinanceService:
             return {"title": "Monthly Revenue Report", "rows": rows, "total_revenue": total_rev}
 
         elif report_type == "yearly":
-            records = db.query(
+            records = _exclude_bd_payments(db.query(
                 func.date_format(Payment.payment_date, "%Y").label("pay_year"),
                 func.count(Payment.id).label("count"),
                 func.coalesce(func.sum(Payment.amount), 0.0).label("revenue")
-            ).filter(
+            )).filter(
                 Payment.status == "PAID"
             ).group_by("pay_year").order_by(desc("pay_year")).all()
 
@@ -1550,11 +1814,11 @@ class FinanceService:
             return {"title": "Yearly Revenue Report", "rows": rows, "total_revenue": total_rev}
 
         elif report_type == "collections":
-            records = db.query(
+            records = _exclude_bd_payments(db.query(
                 Payment.payment_method,
                 func.count(Payment.id).label("count"),
                 func.coalesce(func.sum(Payment.amount), 0.0).label("revenue")
-            ).filter(
+            )).filter(
                 Payment.status == "PAID",
                 Payment.payment_date >= start_date,
                 Payment.payment_date <= end_date
@@ -1573,7 +1837,7 @@ class FinanceService:
 
         elif report_type == "gst":
             # Statutory GST breakdown of issued invoices
-            invoices = db.query(Quotation).filter(
+            invoices = _exclude_bd_quotations(db.query(Quotation)).filter(
                 Quotation.doc_type == "invoice",
                 Quotation.status != "cancelled",
                 Quotation.issue_date >= start_date,
@@ -1616,7 +1880,7 @@ class FinanceService:
             }
 
         elif report_type == "refunds":
-            refunds = db.query(RefundRequest).filter(
+            refunds = _exclude_bd_refunds(db.query(RefundRequest)).filter(
                 RefundRequest.created_at >= start_date,
                 RefundRequest.created_at <= end_date
             ).order_by(desc(RefundRequest.created_at)).all()

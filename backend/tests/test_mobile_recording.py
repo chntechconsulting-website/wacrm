@@ -14,7 +14,9 @@ from config import settings
 from database import get_db
 from main import app
 from models.call_log import CallLog
+from models.employee import Employee
 from models.integration import IntegrationConfig
+from models.user import User
 from routers.ivr import (
     MAX_RECORDING_BYTES,
     RECORDING_STATUS_AVAILABLE,
@@ -107,6 +109,8 @@ class TestMobileRecordingUpload(unittest.TestCase):
             f"sqlite:///{db_path}",
             connect_args={"check_same_thread": False},
         )
+        User.__table__.create(cls.engine)
+        Employee.__table__.create(cls.engine)
         CallLog.__table__.create(cls.engine)
         IntegrationConfig.__table__.create(cls.engine)
         cls.Session = sessionmaker(bind=cls.engine)
@@ -120,7 +124,7 @@ class TestMobileRecordingUpload(unittest.TestCase):
 
         app.dependency_overrides[get_db] = override_db
         app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
-            id=1, role="ADMIN", username="admin"
+            id=1, role="ADMIN", username="admin", tenant_id=None
         )
         cls.client = TestClient(app)
 
@@ -154,13 +158,17 @@ class TestMobileRecordingUpload(unittest.TestCase):
         return b"ID3" + b"\x00" * 4096
 
     def test_upload_links_verified_audio(self):
+        from urllib.parse import urlparse
+
         response = self.client.post(
             f"/api/ivr/calls/{self.call_id}/recording",
             files={"file": ("call.mp3", self._audio_bytes(), "audio/mpeg")},
         )
         self.assertEqual(response.status_code, 200, response.text)
         data = response.json()
-        self.assertTrue(data["recording_url"].endswith(".mp3"))
+        parsed = urlparse(data["recording_url"])
+        self.assertTrue(parsed.path.endswith(".mp3"))
+        self.assertIn("sig=", parsed.query)
         self.assertEqual(data["recording_status"], "AVAILABLE")
         self.assertEqual(data["call_source"], "MOBILE")
         self.assertIsNone(data["native_call_reference"])
@@ -184,24 +192,83 @@ class TestMobileRecordingUpload(unittest.TestCase):
         path = urlparse(url).path
         self.assertIn(f"/api/ivr/media/recordings/{self.call_id}/", path)
 
-        media = self.client.get(path)
+        media = self.client.get(url)
         self.assertEqual(media.status_code, 200, media.text)
         self.assertEqual(media.headers["content-type"], "audio/mpeg")
         self.assertEqual(media.content, self._audio_bytes())
 
-        ranged = self.client.get(path, headers={"Range": "bytes=0-9"})
+        ranged = self.client.get(url, headers={"Range": "bytes=0-9"})
         self.assertEqual(ranged.status_code, 206, ranged.text)
         self.assertEqual(ranged.content, self._audio_bytes()[:10])
+
+    def test_public_uploads_path_cannot_serve_recordings(self):
+        """The public /uploads path must never bypass the signed media route.
+
+        The uploaded file exists under the upload root and is returned by the
+        signed API route, while the same stored path under /uploads fails
+        closed. There is no static mount left to serve it.
+        """
+        from urllib.parse import urlparse
+
+        response = self.client.post(
+            f"/api/ivr/calls/{self.call_id}/recording",
+            files={"file": ("mount-check.mp3", self._audio_bytes(), "audio/mpeg")},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        signed_url = response.json()["recording_url"]
+
+        db = self.Session()
+        try:
+            stored_path = urlparse(
+                db.query(CallLog)
+                .filter(CallLog.id == self.call_id)
+                .one()
+                .recording_url
+            ).path
+        finally:
+            db.close()
+        self.assertTrue(
+            stored_path.startswith(f"/uploads/recordings/{self.call_id}/"),
+            stored_path,
+        )
+
+        public = self.client.get(stored_path)
+        self.assertEqual(public.status_code, 404, public.text)
+        # The explicit fail-closed route handles the path; no static file
+        # response (which would be plain text) is produced.
+        self.assertIn("application/json", public.headers["content-type"])
+
+        signed = self.client.get(signed_url)
+        self.assertEqual(signed.status_code, 200, signed.text)
+        self.assertEqual(signed.content, self._audio_bytes())
+
+    def test_media_route_requires_a_tenant_bound_signature(self):
+        response = self.client.post(
+            f"/api/ivr/calls/{self.call_id}/recording",
+            files={"file": ("signed.mp3", self._audio_bytes(), "audio/mpeg")},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        signed_url = response.json()["recording_url"]
+
+        unsigned = self.client.get(
+            f"/api/ivr/media/recordings/{self.call_id}/signed.mp3"
+        )
+        self.assertEqual(unsigned.status_code, 403)
+
+        tampered = self.client.get(
+            signed_url.replace(f"/{self.call_id}/", "/999999/")
+        )
+        self.assertEqual(tampered.status_code, 403)
 
     def test_media_route_hides_unknown_and_unsafe_paths(self):
         missing = self.client.get(
             f"/api/ivr/media/recordings/{self.call_id}/missing.mp3"
         )
-        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.status_code, 403)
         unsafe = self.client.get(
             f"/api/ivr/media/recordings/{self.call_id}/..%2Fsecret.mp3"
         )
-        self.assertEqual(unsafe.status_code, 404)
+        self.assertIn(unsafe.status_code, (403, 404))
 
     def test_upload_rejects_non_audio(self):
         response = self.client.post(
@@ -268,6 +335,8 @@ class TestMobileRecordingUpload(unittest.TestCase):
         db.close()
 
     def test_reuploading_identical_bytes_is_idempotent(self):
+        from urllib.parse import urlparse
+
         first = self.client.post(
             f"/api/ivr/calls/{self.call_id}/recording",
             files={"file": ("call.mp3", self._audio_bytes(), "audio/mpeg")},
@@ -279,7 +348,8 @@ class TestMobileRecordingUpload(unittest.TestCase):
         )
         self.assertEqual(second.status_code, 200, second.text)
         self.assertEqual(
-            first.json()["recording_url"], second.json()["recording_url"]
+            urlparse(first.json()["recording_url"]).path,
+            urlparse(second.json()["recording_url"]).path,
         )
         self.assertEqual(second.json()["recording_status"], "AVAILABLE")
 

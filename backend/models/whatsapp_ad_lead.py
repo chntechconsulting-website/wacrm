@@ -17,10 +17,11 @@ from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
 
 from database import Base
+from models.tenant import TenantMixin
 from utils.timezone import get_ist_now
 
 
-class WhatsAppAdAttribution(Base):
+class WhatsAppAdAttribution(TenantMixin, Base):
     """One Click-to-WhatsApp ad enquiry, linked to exactly one lead enquiry."""
 
     __tablename__ = "whatsapp_ad_attributions"
@@ -87,7 +88,7 @@ class WhatsAppAdAttribution(Base):
     lead_enquiry = relationship("LeadEnquiry", foreign_keys=[lead_enquiry_id])
 
 
-class WhatsAppWebhookEvent(Base):
+class WhatsAppWebhookEvent(TenantMixin, Base):
     """Idempotency + audit log for every inbound WhatsApp webhook event."""
 
     __tablename__ = "whatsapp_webhook_events"

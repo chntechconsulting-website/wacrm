@@ -143,7 +143,14 @@ const Login = () => {
       if (!err.response) {
         setError('Network Error: Unable to connect to CRM API server. Please ensure the backend service is running.');
       } else {
-        setError(err.response?.data?.detail || 'Incorrect username/email or password.');
+        const detail = err.response?.data?.detail;
+        if (err.response.status === 401) {
+          setError(detail || 'Incorrect username/email or password.');
+        } else if (err.response.status === 403) {
+          setError(detail || 'Your account is disabled or access is denied. Please contact your administrator.');
+        } else {
+          setError(detail || `Login failed because the server returned an error (${err.response.status}). Please try again or contact your administrator.`);
+        }
       }
     } finally {
       setIsSubmitting(false);

@@ -23,6 +23,12 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
 
+# Register tenant filtering/stamping on every Session, including sessions
+# created directly by tests, scripts and background jobs.
+from services.tenant_scoping import install_tenant_scoping  # noqa: E402
+
+install_tenant_scoping()
+
 def get_db():
     db = SessionLocal()
     try:

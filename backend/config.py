@@ -11,7 +11,121 @@ class Settings(BaseSettings):
     ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "10080"))
 
+    # ------------------------------------------------------------------
+    # SaaS platform / Super Admin portal
+    # ------------------------------------------------------------------
+    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
+    # Separate signing key so a company CRM token can never authenticate a
+    # Super Admin request (and vice versa). When empty, a key is derived from
+    # SECRET_KEY; production deployments must set an independent value.
+    SUPERADMIN_SECRET_KEY: str = os.getenv("SUPERADMIN_SECRET_KEY", "")
+    SUPERADMIN_ACCESS_TOKEN_EXPIRE_MINUTES: int = int(
+        os.getenv("SUPERADMIN_ACCESS_TOKEN_EXPIRE_MINUTES", "480")
+    )
+    SUPERADMIN_2FA_CHALLENGE_EXPIRE_MINUTES: int = int(
+        os.getenv("SUPERADMIN_2FA_CHALLENGE_EXPIRE_MINUTES", "5")
+    )
+    SUPERADMIN_MAX_FAILED_LOGINS: int = int(
+        os.getenv("SUPERADMIN_MAX_FAILED_LOGINS", "5")
+    )
+    SUPERADMIN_LOCKOUT_MINUTES: int = int(
+        os.getenv("SUPERADMIN_LOCKOUT_MINUTES", "15")
+    )
+    SUPERADMIN_RESET_TOKEN_EXPIRE_MINUTES: int = int(
+        os.getenv("SUPERADMIN_RESET_TOKEN_EXPIRE_MINUTES", "30")
+    )
+    SUPERADMIN_2FA_ISSUER: str = os.getenv(
+        "SUPERADMIN_2FA_ISSUER", "WA!CRM Platform"
+    )
+    # Development convenience only. Keep false in production: the reset link
+    # is otherwise delivered only through the configured SMTP server (or log).
+    SUPERADMIN_EXPOSE_RESET_LINK_IN_RESPONSE: bool = (
+        os.getenv("SUPERADMIN_EXPOSE_RESET_LINK_IN_RESPONSE", "false").lower()
+        == "true"
+    )
+    SUPERADMIN_BOOTSTRAP_USERNAME: str = os.getenv(
+        "SUPERADMIN_BOOTSTRAP_USERNAME", "superadmin"
+    )
+    SUPERADMIN_BOOTSTRAP_EMAIL: str = os.getenv("SUPERADMIN_BOOTSTRAP_EMAIL", "")
+
+    ADMIN_APP_URL: str = os.getenv(
+        "ADMIN_APP_URL", "https://admin.wapluscrm.in"
+    )
+    CRM_APP_URL: str = os.getenv("CRM_APP_URL", "https://wapluscrm.in")
+    PLATFORM_BASE_DOMAIN: str = os.getenv(
+        "PLATFORM_BASE_DOMAIN", "wapluscrm.in"
+    )
+
+    # Password-reset email delivery. When SMTP is not configured the reset
+    # link is written to the backend log instead (never to the browser).
+    SUPERADMIN_SMTP_HOST: str = os.getenv("SUPERADMIN_SMTP_HOST", "")
+    SUPERADMIN_SMTP_PORT: int = int(os.getenv("SUPERADMIN_SMTP_PORT", "587"))
+    SUPERADMIN_SMTP_USERNAME: str = os.getenv("SUPERADMIN_SMTP_USERNAME", "")
+    SUPERADMIN_SMTP_PASSWORD: str = os.getenv("SUPERADMIN_SMTP_PASSWORD", "")
+    SUPERADMIN_SMTP_FROM_EMAIL: str = os.getenv(
+        "SUPERADMIN_SMTP_FROM_EMAIL", "no-reply@wapluscrm.in"
+    )
+    SUPERADMIN_SMTP_FROM_NAME: str = os.getenv(
+        "SUPERADMIN_SMTP_FROM_NAME", "WA!CRM Platform"
+    )
+    SUPERADMIN_SMTP_USE_TLS: bool = (
+        os.getenv("SUPERADMIN_SMTP_USE_TLS", "true").lower() == "true"
+    )
+    SUPERADMIN_SMTP_USE_SSL: bool = (
+        os.getenv("SUPERADMIN_SMTP_USE_SSL", "false").lower() == "true"
+    )
+
+    # Browser origins allowed to call the API. Comma-separated. The Super
+    # Admin portal origin must be listed explicitly; do not use a wildcard.
+    CORS_ALLOW_ORIGINS: str = os.getenv(
+        "CORS_ALLOW_ORIGINS",
+        (
+            "https://wapluscrm.in,https://www.wapluscrm.in,"
+            "https://admin.wapluscrm.in,"
+            "http://localhost:5173,http://127.0.0.1:5173,"
+            "http://localhost:3000,http://127.0.0.1:3000,"
+            "http://localhost,http://127.0.0.1"
+        ),
+    )
+    CORS_ALLOW_ORIGIN_REGEX: str = os.getenv(
+        "CORS_ALLOW_ORIGIN_REGEX",
+        r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    )
+
     DATABASE_URL: str = os.getenv("DATABASE_URL", "mysql+pymysql://root:root@localhost:3306/wa_crm")
+
+    # ------------------------------------------------------------------
+    # Business Development (BD) department
+    # ------------------------------------------------------------------
+    # One-time provisioning allow-list for the Admin account that also owns
+    # the independent BD department. Usernames are used only to create the
+    # numeric-ID grant row; every runtime check uses users.id.
+    # Defaults target the local BD owner account so Business Development works
+    # without an extra .env entry. Deployments with a different account can
+    # override either value through the environment.
+    BD_SPECIAL_ADMIN_USERNAMES: str = os.getenv(
+        "BD_SPECIAL_ADMIN_USERNAMES", "muthukumar,muthukumar@chnindia.com"
+    )
+    # Comma-separated numeric users.id values. This is the explicit
+    # deployment-safe fallback when the username is not known yet.
+    BD_SPECIAL_ADMIN_USER_IDS: str = os.getenv("BD_SPECIAL_ADMIN_USER_IDS", "202")
+
+    # SaaS tenancy. Read filtering stays off during the Phase 2 -> Phase 3
+    # transition; writes are still stamped with the session tenant. Turn
+    # TENANT_ENFORCEMENT on only after the Phase 3 deploy and isolation tests.
+    TENANT_ENFORCEMENT: bool = (
+        os.getenv("TENANT_ENFORCEMENT", "false").lower() == "true"
+    )
+    LEGACY_TENANT_ID: str = os.getenv("LEGACY_TENANT_ID", "tnt_chn")
+
+    # Tenant upload storage. Both values default to the current shared tree so
+    # Phase 3 deployment changes nothing until the upload migration is approved.
+    # TENANT_STORAGE_WRITE: "legacy" or "tenant".
+    # TENANT_STORAGE_DUAL_READ: read tenants/<id>/... first, then /uploads/...
+    TENANT_STORAGE_WRITE: str = os.getenv("TENANT_STORAGE_WRITE", "legacy")
+    TENANT_STORAGE_DUAL_READ: bool = (
+        os.getenv("TENANT_STORAGE_DUAL_READ", "false").lower() == "true"
+    )
 
     # Meta Lead Ads Integration
     META_APP_ID: str = os.getenv("META_APP_ID", "")

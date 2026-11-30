@@ -19,6 +19,7 @@ The ten scenarios map directly to the requested acceptance criteria:
 import os
 import sys
 import unittest
+from datetime import datetime
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BACKEND_DIR not in sys.path:
@@ -32,11 +33,12 @@ from sqlalchemy.pool import StaticPool
 import models  # noqa: F401 - registers every model on Base.metadata
 from database import Base
 from models.audit_log import AuditLog
+from models.customer import Customer
 from models.employee import Employee
 from models.lead import Lead, LeadAssignment, LeadStatusHistory
 from models.notification import Notification
 from models.user import User
-from models.workflow import SupportHandoff, WorkflowTimelineEvent
+from models.workflow import FinanceHandoff, SupportHandoff, WorkflowTimelineEvent
 from routers.leads import (
     assign_lead,
     assign_support_lead,
@@ -102,7 +104,10 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
             manager_emp=self.support_manager_emp,
         )
         self.legacy_support_user, self.legacy_support_emp = self._make_person(
-            "conv_legacy_support", "SUPPORT", "SUPPORT"
+            "conv_legacy_support",
+            "SUPPORT",
+            "SUPPORT",
+            manager_emp=self.support_manager_emp,
         )
 
     def tearDown(self):
@@ -157,6 +162,58 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
         self.db.refresh(lead)
         return lead
 
+    def _confirm_finance_payment(self, lead, amount=100000.0):
+        """Simulate the Finance confirmation that must precede conversion."""
+        handoff = (
+            self.db.query(FinanceHandoff)
+            .filter(FinanceHandoff.lead_id == lead.id)
+            .order_by(FinanceHandoff.id.desc())
+            .first()
+        )
+        if not handoff:
+            customer = (
+                self.db.query(Customer)
+                .filter(Customer.converted_from_lead == lead.id)
+                .first()
+            )
+            if not customer:
+                customer = Customer(
+                    company_name=lead.company or lead.name,
+                    contact_name=lead.name,
+                    phone=lead.phone,
+                    email=lead.email,
+                    converted_from_lead=lead.id,
+                )
+                self.db.add(customer)
+                self.db.commit()
+                self.db.refresh(customer)
+            handoff = FinanceHandoff(
+                lead_id=lead.id,
+                customer_id=customer.id,
+                customer_name=lead.name,
+                company_name=lead.company,
+                phone=lead.phone,
+                email=lead.email,
+                final_amount=amount,
+                paid_amount=0.0,
+                status="PAYMENT_PENDING",
+                payment_status="PAYMENT_PENDING",
+                support_conversion_status="PENDING",
+            )
+            self.db.add(handoff)
+            self.db.flush()
+        now = datetime.utcnow()
+        handoff.status = "PAID"
+        handoff.payment_status = "PAID"
+        handoff.final_amount = amount
+        handoff.paid_amount = amount
+        handoff.finance_verification_status = "VERIFIED"
+        handoff.finance_verified_at = now
+        handoff.payment_date = now
+        handoff.support_conversion_status = "READY"
+        self.db.commit()
+        return handoff
+
     def _mark_won(self, lead):
         result = WorkflowService.complete_deal_won_workflow(
             db=self.db,
@@ -169,6 +226,7 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
             current_user=self.sales_exec_user,
         )
         self.db.refresh(lead)
+        self._confirm_finance_payment(lead)
         return result
 
     def _handoff(self, lead):
@@ -349,9 +407,13 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
         self.assertFalse(result["converted_to_support"])
         self.assertEqual(lead.status, "WON")
 
-        handoff = self._handoff(lead)
-        self.assertIsNone(handoff.assigned_agent_id)
-        self.assertIsNone(handoff.support_manager_id)
+        # Finance confirmation must not create a Support handoff or assignment.
+        self.assertEqual(
+            self.db.query(SupportHandoff)
+            .filter(SupportHandoff.lead_id == lead.id)
+            .count(),
+            0,
+        )
         self.assertEqual(
             self.db.query(Notification)
             .filter(Notification.user_id == self.support_manager_user.id)
@@ -416,19 +478,15 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
             WorkflowService.convert_to_support(
                 db=self.db,
                 lead_id=lead.id,
-                current_user=self.sales_exec_user,
-            )
-        with self.assertRaises(PermissionError):
-            WorkflowService.convert_to_support(
-                db=self.db,
-                lead_id=lead.id,
                 current_user=self.support_manager_user,
             )
 
+        # The responsible Sales Executive is authorised to convert their own
+        # WON deal after Finance confirms the payment.
         converted = WorkflowService.convert_to_support(
             db=self.db,
             lead_id=lead.id,
-            current_user=self.sales_manager_user,
+            current_user=self.sales_exec_user,
             note="Sales handover complete",
         )
         self.assertTrue(converted["success"])
@@ -441,7 +499,7 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
             )
             .one()
         )
-        self.assertEqual(history.changed_by, self.sales_manager_emp.id)
+        self.assertEqual(history.changed_by, self.sales_exec_emp.id)
         self.assertEqual(
             self.db.query(AuditLog)
             .filter(AuditLog.action == "CONVERT_TO_SUPPORT")
@@ -519,7 +577,10 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
 
         reassigned = assign_support_lead(
             lead_id=lead.id,
-            payload={"assigned_agent_id": self.support_exec_b_emp.id},
+            payload={
+                "assigned_agent_id": self.support_exec_b_emp.id,
+                "reason": "Workload balancing",
+            },
             db=self.db,
             current_user=self.support_manager_user,
         )
@@ -574,6 +635,7 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
         # Legacy CONVERTED is still a won deal and can be explicitly converted.
         legacy = self._make_lead(status="CONVERTED", assigned_to=self.sales_exec_emp.id)
         self.assertEqual(normalize_lead_status("CONVERTED"), "CONVERTED")
+        self._confirm_finance_payment(legacy)
         converted = WorkflowService.convert_to_support(
             db=self.db,
             lead_id=legacy.id,

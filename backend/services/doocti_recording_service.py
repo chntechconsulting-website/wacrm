@@ -14,6 +14,7 @@ from sqlalchemy import or_, and_, desc, func
 
 from models.call_log import CallLog
 from models.integration import IntegrationConfig
+from services.tenant_context import distinct_tenant_ids, tenant_scope
 from utils.timezone import get_ist_now, IST_TIMEZONE
 
 logger = logging.getLogger("wacrm.doocti_recording")
@@ -1064,24 +1065,16 @@ class DooctiRecordingService:
             return None
 
         anchor = call.started_at or call.created_at
+        if isinstance(anchor, datetime.datetime) and anchor.tzinfo is not None:
+            anchor = anchor.astimezone(IST_TIMEZONE).replace(tzinfo=None)
         if not isinstance(anchor, datetime.datetime):
             return None
-        if anchor.tzinfo is not None:
-            anchors = [anchor.astimezone(IST_TIMEZONE).replace(tzinfo=None)]
-        else:
-            # IVRService creates the initial click-to-call row with
-            # ``utcnow()`` while webhook/CDR rows are stored in IST. Accept
-            # both interpretations so an in-app call is not missed by 5h30m.
-            anchors = [
-                anchor,
-                anchor + datetime.timedelta(hours=5, minutes=30),
-            ]
 
         phones = cls._customer_phone_candidates(call)
         if not phones:
             return None
 
-        cache_key = f"synthetic:{call.id}:{prov_id}:{anchors[0].isoformat()}"
+        cache_key = f"synthetic:{call.id}:{prov_id}:{anchor.isoformat()}"
         now = time.time()
         cached = _PROVIDER_RECORDING_CACHE.get(cache_key)
         if cached and (now - cached[0]) < SYNTHETIC_RECORDING_TTL_SECONDS:
@@ -1165,10 +1158,7 @@ class DooctiRecordingService:
             row_dt = cls._provider_row_datetime(row)
             if row_dt is None:
                 continue
-            delta = min(
-                ((row_dt - candidate_anchor).total_seconds() for candidate_anchor in anchors),
-                key=abs,
-            )
+            delta = (row_dt - anchor).total_seconds()
             if delta < -window_before_seconds or delta > window_after_seconds:
                 continue
 
@@ -1745,13 +1735,8 @@ class DooctiRecordingService:
             # Loopback paths written by the PBX (http://127.0.0.1/audio/...)
             # resolve to the configured bucket, exactly as the reader does.
             url = cls.canonical_storage_url(raw, base_url)
-            if not url or not url.startswith(("http://", "https://")):
+            if not url or not cls.is_configured_storage_url(url, base_url):
                 continue
-            # Validate links on every host, not only the configured bucket.
-            # DooCTI moved storage from DigitalOcean Spaces to Oracle Cloud, so
-            # legacy rows still hold sgp1.digitaloceanspaces.com URLs that now
-            # return 404. Those dead links must be released before the call can
-            # be resolved against the current provider host.
             if not cls.is_definitely_empty_recording(url):
                 continue
             logger.info(
@@ -1978,9 +1963,6 @@ class DooctiRecordingService:
                         "CONNECTED",
                     ):
                         call.call_status = "COMPLETED"
-                    # The initial in-app row uses a UTC naive start; replace it
-                    # with the provider's IST start so all timestamps agree.
-                    call.started_at = synthetic["started_at"]
                     if not call.answered_at:
                         call.answered_at = synthetic["started_at"]
                     if not call.ended_at:
@@ -2086,97 +2068,19 @@ class DooctiRecordingService:
         provider_clause,
     ) -> Dict[str, Any]:
         """
-        Aggregate counts that explain why a sync inspected zero calls, plus
-        per-employee health and the connected calls that could not be resolved.
-        Phone numbers and recording URLs are never returned.
+        Aggregate, non-sensitive counts that explain why a sync inspected zero
+        calls. No phone numbers, ids or URLs are returned.
         """
         try:
             base = db.query(CallLog).filter(
                 CallLog.created_at >= since_date,
                 provider_clause,
             )
-            connected_statuses = {
-                "COMPLETED",
-                "COMPLETE",
-                "ANSWERED",
-                "CONNECTED",
-                "ENDED",
-            }
-            rows = base.with_entities(
-                CallLog.id,
-                CallLog.employee_id,
-                CallLog.provider_call_id,
-                CallLog.call_direction,
-                CallLog.call_status,
-                CallLog.duration_seconds,
-                CallLog.recording_url,
-                CallLog.started_at,
-                CallLog.created_at,
-            ).all()
-
-            by_employee: Dict[Any, Dict[str, Any]] = {}
-            unresolved: List[Dict[str, Any]] = []
-            for row in rows:
-                (
-                    call_id,
-                    employee_id,
-                    provider_call_id,
-                    direction,
-                    status,
-                    duration,
-                    recording_url,
-                    started_at,
-                    created_at,
-                ) = row
-                rec = str(recording_url or "").strip()
-                missing = (
-                    not rec
-                    or rec.lower() in {"null", "none", "undefined"}
-                    or "127.0.0.1" in rec
-                    or "localhost" in rec
-                )
-                connected = int(duration or 0) > 0 or (
-                    status or ""
-                ).upper() in connected_statuses
-
-                info = by_employee.setdefault(
-                    employee_id,
-                    {
-                        "employee_id": employee_id,
-                        "recent_calls": 0,
-                        "missing_recording": 0,
-                        "connected_missing_recording": 0,
-                    },
-                )
-                info["recent_calls"] += 1
-                if missing:
-                    info["missing_recording"] += 1
-                if missing and connected:
-                    info["connected_missing_recording"] += 1
-                    if len(unresolved) < 20:
-                        anchor = started_at or created_at
-                        unresolved.append(
-                            {
-                                "call_id": call_id,
-                                "employee_id": employee_id,
-                                "provider_call_id": provider_call_id,
-                                "is_synthetic": not cls.is_authoritative_call_id(
-                                    provider_call_id
-                                ),
-                                "direction": direction,
-                                "status": status,
-                                "duration": int(duration or 0),
-                                "started_at": (
-                                    anchor.isoformat()
-                                    if isinstance(anchor, datetime.datetime)
-                                    else None
-                                ),
-                            }
-                        )
-
             connected_clause = or_(
                 CallLog.duration_seconds > 0,
-                CallLog.call_status.in_(sorted(connected_statuses)),
+                CallLog.call_status.in_(
+                    ["COMPLETED", "COMPLETE", "ANSWERED", "CONNECTED", "ENDED"]
+                ),
             )
             return {
                 "window_days": None,  # filled by caller
@@ -2196,15 +2100,6 @@ class DooctiRecordingService:
                         func.trim(CallLog.recording_url) != "",
                     ).count()
                 ),
-                "employees": sorted(
-                    by_employee.values(),
-                    key=lambda item: (
-                        -item["connected_missing_recording"],
-                        -item["missing_recording"],
-                        item["employee_id"] if item["employee_id"] is not None else 0,
-                    ),
-                )[:20],
-                "unresolved_calls": unresolved,
             }
         except Exception as exc:
             logger.debug(f"[DooctiRecording] sync diagnostics failed: {exc}")
@@ -2349,14 +2244,21 @@ class DooctiRecordingService:
 
 
 def _run_recent_recording_sync(minutes_back: int) -> int:
-    """Runs one scheduler iteration with its own short-lived DB session."""
+    """Runs one scheduler iteration, scoped to one tenant at a time."""
     from database import SessionLocal
 
     db = SessionLocal()
     try:
-        return DooctiRecordingService.sync_recent_missing_recordings(
-            db, minutes_back=minutes_back
-        )
+        matched = 0
+        for tenant_id in distinct_tenant_ids(db, CallLog):
+            with tenant_scope(db, tenant_id):
+                matched += int(
+                    DooctiRecordingService.sync_recent_missing_recordings(
+                        db, minutes_back=minutes_back
+                    )
+                    or 0
+                )
+        return matched
     finally:
         db.close()
 
@@ -2374,10 +2276,14 @@ def _run_deep_recording_sync(days_back: int) -> int:
 
     db = SessionLocal()
     try:
-        result = DooctiRecordingService.sync_all_missing_recordings(
-            db, days_back=days_back, limit=200
-        )
-        return int(result.get("synced_count") or 0)
+        synced = 0
+        for tenant_id in distinct_tenant_ids(db, CallLog):
+            with tenant_scope(db, tenant_id):
+                result = DooctiRecordingService.sync_all_missing_recordings(
+                    db, days_back=days_back, limit=200
+                )
+            synced += int((result or {}).get("synced_count") or 0)
+        return synced
     finally:
         db.close()
 

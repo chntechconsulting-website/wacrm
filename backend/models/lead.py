@@ -2,10 +2,11 @@ from sqlalchemy import Column, Integer, String, Text, Date, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
 from utils.timezone import get_ist_now
 
-class Lead(Base):
+class Lead(TenantMixin, Base):
     __tablename__ = "leads"
     __table_args__ = (
         Index("ix_leads_status_created_at", "status", "created_at"),
@@ -66,6 +67,12 @@ class Lead(Base):
     landing_page = Column(String(255), nullable=True)
 
     source = Column(String(50), index=True, default="Manual", nullable=False)  # META, EXCEL, MANUAL, WEBSITE, REFERRAL
+
+    # Department ownership. NULL means a normal Sales/Support lead (all
+    # pre-existing rows). Business Development leads are stamped with the
+    # canonical BUSINESS_DEVELOPMENT key by the backend and are excluded from
+    # every non-BD list, dashboard, report, export and search.
+    department_id = Column(String(50), nullable=True, index=True)
 
     # The Excel/CSV bulk-import batch that created this lead. Null for every
     # lead created through another source. It is intentionally independent of
@@ -146,7 +153,7 @@ class Lead(Base):
     customer = relationship("Customer", back_populates="lead", uselist=False)
     enquiries = relationship("LeadEnquiry", back_populates="lead", cascade="all, delete-orphan", order_by="LeadEnquiry.created_at.desc()")
 
-class LeadEnquiry(Base):
+class LeadEnquiry(TenantMixin, Base):
     __tablename__ = "lead_enquiries"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -162,7 +169,7 @@ class LeadEnquiry(Base):
 
     lead = relationship("Lead", back_populates="enquiries")
 
-class LeadAssignment(Base):
+class LeadAssignment(TenantMixin, Base):
     __tablename__ = "lead_assignments"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -177,7 +184,7 @@ class LeadAssignment(Base):
     assigned_to_employee = relationship("Employee", foreign_keys=[assigned_to])
     assigned_by_employee = relationship("Employee", foreign_keys=[assigned_by])
 
-class LeadStatusHistory(Base):
+class LeadStatusHistory(TenantMixin, Base):
     __tablename__ = "lead_status_history"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -190,7 +197,7 @@ class LeadStatusHistory(Base):
     lead = relationship("Lead", back_populates="status_history")
     changed_by_employee = relationship("Employee", foreign_keys=[changed_by])
 
-class AutoAssignConfig(Base):
+class AutoAssignConfig(TenantMixin, Base):
     __tablename__ = "auto_assign_configs"
 
     id = Column(Integer, primary_key=True, index=True)

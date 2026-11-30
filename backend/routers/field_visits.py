@@ -27,8 +27,20 @@ from models.followup import Followup
 from models.activity import LeadActivity
 from models.monitoring import FieldVisit, EmployeeActivityLog
 from services.auth import get_current_user
+from services.business_development_service import (
+    apply_field_visit_department_scope,
+    apply_related_lead_department_scope,
+    employee_is_bd,
+    ensure_customer_department_access,
+    ensure_lead_department_access,
+    user_is_bd,
+)
 from services.hierarchy_service import get_authorized_performance_employee_ids
+from services.media_signing import canonical_upload_path
 from services.reinquiry_service import ReInquiryService
+from services.tenant_context import tenant_of
+from services.tenant_storage import storage_directory_for_write
+from services.platform_usage import assert_storage_quota
 from routers.employee_monitoring import authorize_employee_access
 
 logger = logging.getLogger("field_visits_router")
@@ -79,6 +91,19 @@ def _clean_url(value: Any, field_label: str) -> Optional[str]:
     raw = str(value or "").strip()
     if not raw:
         return None
+
+    # The upload response is a short-lived signed URL. Store only the stable
+    # canonical path, never the expiring token or an /api/media wrapper.
+    canonical = canonical_upload_path(raw)
+    if canonical:
+        if canonical.startswith(_FIELD_VISIT_URL_PREFIX):
+            raw = canonical
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"{field_label} must be an uploaded field-visit image.",
+            )
+
     if raw.startswith(("file://", "content://")):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -147,10 +172,10 @@ async def upload_field_visit_image(
                 detail="Only JPG, PNG, WEBP or HEIC images can be uploaded.",
             )
 
-    target_dir = (
-        Path(settings.UPLOAD_DIR) / _FIELD_VISIT_UPLOAD_DIR / str(emp.id)
+    assert_storage_quota(db, tenant_of(emp))
+    target_dir = storage_directory_for_write(
+        _FIELD_VISIT_UPLOAD_DIR, emp.id, tenant_of(emp)
     )
-    target_dir.mkdir(parents=True, exist_ok=True)
     target_name = f"{kind_value}_{uuid.uuid4().hex}{extension}"
     target_path = target_dir / target_name
 
@@ -341,6 +366,7 @@ def handle_field_visit_submission(
             enquiry_data=lead_data,
             creator_emp_id=emp.id,
             creator_name=emp.name,
+            department_id="BUSINESS_DEVELOPMENT" if employee_is_bd(emp) else "SALES",
             commit=False,
         )
         lead_id = lead.id
@@ -358,14 +384,26 @@ def handle_field_visit_submission(
     else:
         if lead_id:
             lead = db.query(Lead).filter(Lead.id == lead_id).first()
-            if lead and not customer_name:
-                customer_name = lead.name or lead.company or f"Lead #{lead.id}"
+            if lead:
+                ensure_lead_department_access(lead, current_user, db)
+                if not customer_name:
+                    customer_name = lead.name or lead.company or f"Lead #{lead.id}"
 
     customer = None
     if customer_id:
         customer = db.query(Customer).filter(Customer.id == customer_id).first()
-        if customer and not customer_name:
-            customer_name = customer.company_name or customer.contact_name
+        if customer:
+            ensure_customer_department_access(customer, current_user, db)
+            if not customer_name:
+                customer_name = customer.company_name or customer.contact_name
+
+    # A supplied lead/customer id must belong to the current tenant. Without
+    # this guard the visit row and its activity could be stamped inside one
+    # tenant while referencing another tenant's records.
+    if lead_id and lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    if customer_id and customer is None:
+        raise HTTPException(status_code=404, detail="Customer not found")
 
     # Prevent rapid double-clicks (same employee, same customer/lead within 30 seconds)
     recent_dup = db.query(FieldVisit).filter(
@@ -567,6 +605,11 @@ def get_field_visits(
         return []
 
     query = db.query(FieldVisit)
+    query = apply_field_visit_department_scope(query, current_user, db)
+    if not user_is_bd(current_user, db):
+        query = apply_related_lead_department_scope(
+            query, FieldVisit, current_user, db
+        )
 
     if employee_id is not None and isinstance(employee_id, int):
         authorize_employee_access(current_user, employee_id, db)
@@ -575,6 +618,9 @@ def get_field_visits(
         query = query.filter(FieldVisit.employee_id.in_(authorized_emp_ids))
 
     if lead_id is not None and isinstance(lead_id, int):
+        lead = db.query(Lead).filter(Lead.id == lead_id).first()
+        if lead:
+            ensure_lead_department_access(lead, current_user, db)
         query = query.filter(FieldVisit.lead_id == lead_id)
 
     if customer_id is not None and isinstance(customer_id, int):
@@ -600,4 +646,12 @@ def get_field_visit_by_id(
         raise HTTPException(status_code=404, detail="Field visit not found")
 
     authorize_employee_access(current_user, visit.employee_id, db)
+    if visit.lead_id:
+        lead = db.query(Lead).filter(Lead.id == visit.lead_id).first()
+        if lead:
+            ensure_lead_department_access(lead, current_user, db)
+    if visit.customer_id:
+        customer = db.query(Customer).filter(Customer.id == visit.customer_id).first()
+        if customer:
+            ensure_customer_department_access(customer, current_user, db)
     return visit.to_dict()

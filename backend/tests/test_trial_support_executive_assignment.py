@@ -30,7 +30,7 @@ Scenarios map 1:1 to the acceptance checks:
 import os
 import sys
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -50,7 +50,7 @@ from models.lead import Lead, LeadAssignment
 from models.notification import Notification
 from models.support import SupportClientAssignment
 from models.user import User
-from models.workflow import SupportHandoff
+from models.workflow import FinanceHandoff, SupportHandoff
 from routers.leads import (
     assign_support_lead,
     build_lead_out,
@@ -204,6 +204,44 @@ class TrialSupportExecutiveAssignmentTests(unittest.TestCase):
         self.db.commit()
         self.db.refresh(lead)
         return lead
+
+    def _confirm_payment(self, lead, amount=100000.0):
+        """Finance confirmation required before a WON deal can convert."""
+        customer = (
+            self.db.query(Customer)
+            .filter(Customer.converted_from_lead == lead.id)
+            .first()
+        )
+        if not customer:
+            customer = Customer(
+                company_name=lead.company or lead.name,
+                contact_name=lead.name,
+                phone=lead.phone,
+                email=lead.email,
+                converted_from_lead=lead.id,
+            )
+            self.db.add(customer)
+            self.db.flush()
+        now = datetime.utcnow()
+        handoff = FinanceHandoff(
+            lead_id=lead.id,
+            customer_id=customer.id,
+            customer_name=lead.name,
+            company_name=lead.company,
+            phone=lead.phone,
+            email=lead.email,
+            final_amount=amount,
+            paid_amount=amount,
+            status="PAID",
+            payment_status="PAID",
+            finance_verification_status="VERIFIED",
+            finance_verified_at=now,
+            payment_date=now,
+            support_conversion_status="READY",
+        )
+        self.db.add(handoff)
+        self.db.commit()
+        return handoff
 
     def _assign(self, lead, employee, user=None, reason=None, remarks=None):
         payload = {"assigned_agent_id": employee.id}
@@ -728,6 +766,7 @@ class TrialSupportExecutiveAssignmentTests(unittest.TestCase):
         # Sales marks the trial commercial deal WON before Support conversion.
         lead.status = STATUS_WON
         self.db.commit()
+        self._confirm_payment(lead)
 
         converted = WorkflowService.convert_to_support(
             self.db,
@@ -807,6 +846,7 @@ class TrialSupportExecutiveAssignmentTests(unittest.TestCase):
         lead = self._make_trial_lead()
         lead.status = STATUS_WON
         self.db.commit()
+        self._confirm_payment(lead)
 
         converted = WorkflowService.convert_to_support(
             self.db, lead.id, self.sales_manager_user
@@ -840,19 +880,15 @@ class TrialSupportExecutiveAssignmentTests(unittest.TestCase):
 
         lead.status = STATUS_WON
         self.db.commit()
+        finance_handoff = self._confirm_payment(lead)
 
         # A handoff created after Won was explicitly assigned to another
         # Executive before conversion. That newer decision wins.
-        customer = Customer(
-            company_name=lead.company,
-            contact_name=lead.name,
-            phone=lead.phone,
-            email=lead.email,
-            converted_from_lead=lead.id,
+        customer = (
+            self.db.query(Customer)
+            .filter(Customer.id == finance_handoff.customer_id)
+            .one()
         )
-        self.db.add(customer)
-        self.db.commit()
-        self.db.refresh(customer)
         handoff = SupportHandoff(
             lead_id=lead.id,
             customer_id=customer.id,

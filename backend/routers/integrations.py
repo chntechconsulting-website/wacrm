@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
 from database import get_db
+from config import settings
 from models.user import User
 from models.integration import IntegrationConfig, IntegrationLog
 from schemas.integration import (
@@ -20,6 +21,11 @@ from schemas.integration import (
     WebsiteKeyGenerateRequest
 )
 from services.auth import require_roles, get_current_user
+from services.tenant_context import get_session_tenant
+from services.tenant_integrations import (
+    get_or_create_tenant_config,
+    get_tenant_config,
+)
 
 # Import integration configs & services
 from integrations.meta.config import MetaConfig
@@ -62,12 +68,17 @@ def mask_secret(value: str) -> str:
 
 def get_or_create_config(db: Session, integration_type: str) -> IntegrationConfig:
     itype = integration_type.upper()
-    cfg = db.query(IntegrationConfig).filter(IntegrationConfig.integration_type == itype).first()
-    if not cfg:
-        # Default initialization based on env fallback
-        initial_status = "NOT_CONNECTED"
-        initial_data = {}
+    # Phase 6: each tenant owns its provider credentials. The legacy CHN
+    # tenant may fall back to environment defaults and the historical NULL row;
+    # every other tenant starts empty and can never read CHN secrets.
+    tenant = get_session_tenant(db) or settings.LEGACY_TENANT_ID
+    cfg = get_tenant_config(db, tenant, itype)
+    if cfg:
+        return cfg
 
+    initial_status = "NOT_CONNECTED"
+    initial_data = {}
+    if tenant == settings.LEGACY_TENANT_ID:
         if itype == "META":
             if MetaConfig.is_configured():
                 initial_status = "CONNECTED"
@@ -106,15 +117,15 @@ def get_or_create_config(db: Session, integration_type: str) -> IntegrationConfi
                 "allowed_domains": ["http://localhost:5173", "http://127.0.0.1:5173", "https://company.com"]
             }
 
-        cfg = IntegrationConfig(
-            integration_type=itype,
-            status=initial_status,
-            config_data=json.dumps(initial_data),
-            created_at=datetime.utcnow()
-        )
-        db.add(cfg)
-        db.commit()
-        db.refresh(cfg)
+    cfg = get_or_create_tenant_config(
+        db,
+        tenant,
+        itype,
+        default_data=initial_data,
+        default_status=initial_status,
+    )
+    db.commit()
+    db.refresh(cfg)
     return cfg
 
 def log_integration_event(db: Session, integration_type: str, event_type: str, status_val: str, message: str):

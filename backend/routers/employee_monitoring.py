@@ -12,6 +12,19 @@ from models.call_log import CallLog
 from models.followup import Followup
 from models.monitoring import EmployeeActivityLog, EmployeePresence, FieldVisit, MonitoringSetting
 from services.auth import get_current_user
+from services.business_development_service import (
+    apply_call_log_department_scope,
+    apply_employee_activity_department_scope,
+    apply_employee_department_scope,
+    apply_field_visit_department_scope,
+    apply_followup_department_scope,
+    apply_lead_department_scope,
+    employee_is_bd,
+    ensure_lead_department_access,
+    get_bd_scope_employee_ids,
+    is_bd_special_admin,
+    user_is_bd,
+)
 from services.permission_service import get_authorized_call_employee_ids
 from services.hierarchy_service import (
     get_authorized_performance_employee_ids,
@@ -28,7 +41,49 @@ router = APIRouter(prefix="/employee-monitoring", tags=["Employee Monitoring"])
 def get_employee_for_user(db: Session, user: User) -> Optional[Employee]:
     return db.query(Employee).filter(Employee.user_id == user.id).first()
 
+
+def assert_employee_department_access(current_user: User, target: Employee, db: Session):
+    """Block cross-department employee monitoring.
+
+    Non-BD users (including normal Admins) can never inspect a BD employee.
+    BD users can only inspect BD employees inside their own BD scope, and never
+    a Sales/Support employee.
+    """
+    if not target:
+        return
+    target_is_bd = employee_is_bd(target)
+    if target_is_bd:
+        if is_bd_special_admin(current_user, db):
+            return
+        if not user_is_bd(current_user, db):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: this employee belongs to Business Development.",
+            )
+        if target.id not in set(get_bd_scope_employee_ids(current_user, db)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: this employee is outside your Business Development scope.",
+            )
+        return
+    if user_is_bd(current_user, db) and not is_bd_special_admin(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Business Development users cannot inspect other departments.",
+        )
+
+
 def authorize_employee_access(current_user: User, target_emp_id: int, db: Session):
+    # A foreign or nonexistent employee id must not fall through to an empty
+    # dashboard. The ORM tenant scope makes this lookup fail for another
+    # tenant's employee, so the response is a normal 404.
+    target = db.query(Employee).filter(Employee.id == target_emp_id).first()
+    if not target:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Employee not found.",
+        )
+    assert_employee_department_access(current_user, target, db)
     authorized_emp_ids = get_authorized_performance_employee_ids(current_user, db)
     if authorized_emp_ids is None:
         return True
@@ -38,6 +93,30 @@ def authorize_employee_access(current_user: User, target_emp_id: int, db: Sessio
             detail="Access denied: You do not have permission to view performance details for this employee."
         )
     return True
+
+def get_department_employee_ids(current_user: User, db: Session) -> List[int]:
+    """Employee IDs visible to this user's department in monitoring.
+
+    Normal Admins and Sales users get every non-BD employee; BD users get their
+    own BD scope; the BD special admin keeps full access.
+    """
+    return [
+        row[0]
+        for row in apply_employee_department_scope(
+            db.query(Employee.id), current_user, db
+        ).all()
+    ]
+
+
+def combine_employee_scopes(
+    authorized_emp_ids: Optional[List[int]],
+    department_emp_ids: List[int],
+) -> List[int]:
+    if authorized_emp_ids is None:
+        return list(department_emp_ids)
+    department_set = set(department_emp_ids)
+    return [emp_id for emp_id in authorized_emp_ids if emp_id in department_set]
+
 
 def get_date_range(date_filter: Optional[str] = None, start_date: Optional[str] = None, end_date: Optional[str] = None):
     now = datetime.utcnow()
@@ -79,7 +158,9 @@ def get_monitoring_overview(
     current_user: User = Depends(get_current_user)
 ):
     authorized_emp_ids = get_authorized_performance_employee_ids(current_user, db)
-    if authorized_emp_ids is not None and len(authorized_emp_ids) == 0:
+    department_emp_ids = get_department_employee_ids(current_user, db)
+    effective_emp_ids = combine_employee_scopes(authorized_emp_ids, department_emp_ids)
+    if len(effective_emp_ids) == 0:
         return {
             "total_employees": 0,
             "online_now": 0,
@@ -105,7 +186,7 @@ def get_monitoring_overview(
         db=db,
         start_date=start_dt,
         end_date=(end_dt + timedelta(seconds=1)) if end_dt else None,
-        employee_ids_filter=authorized_emp_ids,
+        employee_ids_filter=effective_emp_ids,
         include_unassigned=monitoring_include_unassigned,
     )
     monitoring_emp_converted = {}
@@ -117,8 +198,8 @@ def get_monitoring_overview(
             )
 
     emp_q = db.query(Employee).filter(Employee.status == "ACTIVE")
-    if authorized_emp_ids is not None:
-        emp_q = emp_q.filter(Employee.id.in_(authorized_emp_ids))
+    if effective_emp_ids is not None:
+        emp_q = emp_q.filter(Employee.id.in_(effective_emp_ids))
     total_employees = emp_q.count()
 
     # Online Now (Presence updated in last 5 minutes)
@@ -126,14 +207,16 @@ def get_monitoring_overview(
     presence_q = db.query(EmployeePresence).filter(
         EmployeePresence.last_seen >= five_mins_ago
     )
-    if authorized_emp_ids is not None:
-        presence_q = presence_q.filter(EmployeePresence.employee_id.in_(authorized_emp_ids))
+    if effective_emp_ids is not None:
+        presence_q = presence_q.filter(EmployeePresence.employee_id.in_(effective_emp_ids))
     online_count = presence_q.count()
 
     # Call Metrics
     call_query = db.query(CallLog)
-    if authorized_emp_ids is not None:
-        call_query = call_query.filter(CallLog.employee_id.in_(authorized_emp_ids))
+    if not is_bd_special_admin(current_user, db):
+        call_query = apply_call_log_department_scope(call_query, current_user, db)
+    if effective_emp_ids is not None:
+        call_query = call_query.filter(CallLog.employee_id.in_(effective_emp_ids))
     if start_dt:
         call_query = call_query.filter(CallLog.created_at >= start_dt, CallLog.created_at <= end_dt)
     
@@ -141,16 +224,20 @@ def get_monitoring_overview(
     answered_calls = call_query.filter(CallLog.call_status.in_(["ANSWERED", "COMPLETED", "CONNECTED"])).count()
 
     talk_time_q = db.query(func.coalesce(func.sum(CallLog.duration_seconds), 0))
-    if authorized_emp_ids is not None:
-        talk_time_q = talk_time_q.filter(CallLog.employee_id.in_(authorized_emp_ids))
+    if not is_bd_special_admin(current_user, db):
+        talk_time_q = apply_call_log_department_scope(talk_time_q, current_user, db)
+    if effective_emp_ids is not None:
+        talk_time_q = talk_time_q.filter(CallLog.employee_id.in_(effective_emp_ids))
     if start_dt:
         talk_time_q = talk_time_q.filter(CallLog.created_at >= start_dt, CallLog.created_at <= end_dt)
     total_talk_time = talk_time_q.scalar() or 0
 
     # Leads Metrics
     lead_query = db.query(Lead)
-    if authorized_emp_ids is not None:
-        lead_query = lead_query.filter(Lead.assigned_to.in_(authorized_emp_ids))
+    if not is_bd_special_admin(current_user, db):
+        lead_query = apply_lead_department_scope(lead_query, current_user, db)
+    if effective_emp_ids is not None:
+        lead_query = lead_query.filter(Lead.assigned_to.in_(effective_emp_ids))
     if start_dt:
         lead_query = lead_query.filter(Lead.created_at >= start_dt, Lead.created_at <= end_dt)
 
@@ -159,16 +246,20 @@ def get_monitoring_overview(
 
     # Follow-ups
     followup_query = db.query(Followup)
-    if authorized_emp_ids is not None:
-        followup_query = followup_query.filter(Followup.assigned_to.in_(authorized_emp_ids))
+    if not is_bd_special_admin(current_user, db):
+        followup_query = apply_followup_department_scope(followup_query, current_user, db)
+    if effective_emp_ids is not None:
+        followup_query = followup_query.filter(Followup.assigned_to.in_(effective_emp_ids))
     if start_dt:
         followup_query = followup_query.filter(Followup.created_at >= start_dt)
     total_followups = followup_query.count()
 
     # Field Visits
     field_query = db.query(FieldVisit)
-    if authorized_emp_ids is not None:
-        field_query = field_query.filter(FieldVisit.employee_id.in_(authorized_emp_ids))
+    if not is_bd_special_admin(current_user, db):
+        field_query = apply_field_visit_department_scope(field_query, current_user, db)
+    if effective_emp_ids is not None:
+        field_query = field_query.filter(FieldVisit.employee_id.in_(effective_emp_ids))
     if start_dt:
         field_query = field_query.filter(FieldVisit.checkin_time >= start_dt)
     total_field_visits = field_query.count()
@@ -195,12 +286,13 @@ def get_monitoring_employees_list(
     current_user: User = Depends(get_current_user)
 ):
     authorized_emp_ids = get_authorized_performance_employee_ids(current_user, db)
-    if authorized_emp_ids is not None and len(authorized_emp_ids) == 0:
+    department_emp_ids = get_department_employee_ids(current_user, db)
+    effective_emp_ids = combine_employee_scopes(authorized_emp_ids, department_emp_ids)
+    if len(effective_emp_ids) == 0:
         return []
 
     query = db.query(Employee).filter(Employee.status == "ACTIVE")
-    if authorized_emp_ids is not None:
-        query = query.filter(Employee.id.in_(authorized_emp_ids))
+    query = query.filter(Employee.id.in_(effective_emp_ids))
 
     employees = query.all()
     five_mins_ago = datetime.utcnow() - timedelta(minutes=5)
@@ -217,7 +309,7 @@ def get_monitoring_employees_list(
         db=db,
         start_date=start_dt,
         end_date=(end_dt + timedelta(seconds=1)) if end_dt else None,
-        employee_ids_filter=authorized_emp_ids,
+        employee_ids_filter=effective_emp_ids,
         include_unassigned=monitoring_include_unassigned,
     )
     monitoring_emp_converted = {}
@@ -304,22 +396,34 @@ def get_all_employee_call_records(
     (employee name, customer name, duration, status, date/time, audio recording URL, AI transcript, & AI summary).
     """
     authorized_emp_ids = get_authorized_performance_employee_ids(current_user, db)
-    if authorized_emp_ids is not None and len(authorized_emp_ids) == 0:
+    department_emp_ids = get_department_employee_ids(current_user, db)
+    effective_emp_ids = combine_employee_scopes(authorized_emp_ids, department_emp_ids)
+    if len(effective_emp_ids) == 0:
         return []
 
     query = db.query(CallLog)
-
-    if authorized_emp_ids is not None:
-        if employee_id:
-            if employee_id not in authorized_emp_ids:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Access denied: You are not authorized to view call logs for this employee."
-                )
-            query = query.filter(CallLog.employee_id == employee_id)
+    if not is_bd_special_admin(current_user, db):
+        query = apply_call_log_department_scope(query, current_user, db)
+        if user_is_bd(current_user, db):
+            query = query.filter(CallLog.employee_id.in_(effective_emp_ids))
         else:
-            query = query.filter(CallLog.employee_id.in_(authorized_emp_ids))
-    elif employee_id:
+            query = query.filter(
+                or_(
+                    CallLog.employee_id.is_(None),
+                    CallLog.employee_id.in_(effective_emp_ids),
+                )
+            )
+
+    if employee_id:
+        authorize_employee_access(current_user, employee_id, db)
+        if (
+            not is_bd_special_admin(current_user, db)
+            and employee_id not in effective_emp_ids
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: You are not authorized to view call logs for this employee."
+            )
         query = query.filter(CallLog.employee_id == employee_id)
 
     if call_status:
@@ -387,7 +491,13 @@ def get_employee_call_history(
     current_user: User = Depends(get_current_user)
 ):
     authorize_employee_access(current_user, employee_id, db)
-    query = db.query(CallLog).filter(CallLog.employee_id == employee_id)
+    target_emp = db.query(Employee).filter(Employee.id == employee_id).first()
+    query = apply_call_log_department_scope(
+        db.query(CallLog),
+        current_user,
+        db,
+        bd_only=employee_is_bd(target_emp),
+    ).filter(CallLog.employee_id == employee_id)
 
     if call_status:
         query = query.filter(CallLog.call_status == call_status)
@@ -439,7 +549,13 @@ def get_employee_leads_and_conversions(
     current_user: User = Depends(get_current_user)
 ):
     authorize_employee_access(current_user, employee_id, db)
-    query = db.query(Lead).filter(Lead.assigned_to == employee_id)
+    target_emp = db.query(Employee).filter(Employee.id == employee_id).first()
+    query = apply_lead_department_scope(
+        db.query(Lead),
+        current_user,
+        db,
+        bd_only=employee_is_bd(target_emp),
+    ).filter(Lead.assigned_to == employee_id)
     if status_filter:
         query = query.filter(Lead.status == status_filter)
 
@@ -469,15 +585,21 @@ def get_activity_timeline(
     current_user: User = Depends(get_current_user)
 ):
     authorized_emp_ids = get_authorized_performance_employee_ids(current_user, db)
-    if authorized_emp_ids is not None and len(authorized_emp_ids) == 0:
-        return []
+    department_emp_ids = get_department_employee_ids(current_user, db)
+    effective_emp_ids = combine_employee_scopes(authorized_emp_ids, department_emp_ids)
 
     query = db.query(EmployeeActivityLog)
-    if employee_id:
+    if not is_bd_special_admin(current_user, db):
+        query = apply_employee_activity_department_scope(query, current_user, db)
+    if employee_id is not None:
+        # Validate the requested employee before the empty-scope shortcut so a
+        # foreign or unauthorized id can never fall through to an empty 200.
         authorize_employee_access(current_user, employee_id, db)
         query = query.filter(EmployeeActivityLog.employee_id == employee_id)
-    elif authorized_emp_ids is not None:
-        query = query.filter(EmployeeActivityLog.employee_id.in_(authorized_emp_ids))
+    else:
+        if len(effective_emp_ids) == 0:
+            return []
+        query = query.filter(EmployeeActivityLog.employee_id.in_(effective_emp_ids))
 
     if activity_type:
         query = query.filter(EmployeeActivityLog.activity_type == activity_type)
@@ -556,9 +678,16 @@ def field_visit_check_in(
     if not emp:
         raise HTTPException(status_code=400, detail="Only registered employees can check-in for field visits.")
 
+    lead_id = data.get("lead_id")
+    if lead_id:
+        lead = db.query(Lead).filter(Lead.id == lead_id).first()
+        if not lead:
+            raise HTTPException(status_code=404, detail="Lead not found")
+        ensure_lead_department_access(lead, current_user, db)
+
     visit = FieldVisit(
         employee_id=emp.id,
-        lead_id=data.get("lead_id"),
+        lead_id=lead_id,
         customer_name=data.get("customer_name"),
         checkin_lat=str(data.get("checkin_lat", "")),
         checkin_lng=str(data.get("checkin_lng", "")),
@@ -593,6 +722,12 @@ def field_visit_check_out(
     if not visit:
         raise HTTPException(status_code=4404, detail="Field visit record not found.")
 
+    authorize_employee_access(current_user, visit.employee_id, db)
+    if visit.lead_id:
+        lead = db.query(Lead).filter(Lead.id == visit.lead_id).first()
+        if lead:
+            ensure_lead_department_access(lead, current_user, db)
+
     visit.checkout_lat = str(data.get("checkout_lat", ""))
     visit.checkout_lng = str(data.get("checkout_lng", ""))
     visit.checkout_time = datetime.utcnow()
@@ -608,15 +743,18 @@ def get_all_field_visits(
     current_user: User = Depends(get_current_user)
 ):
     authorized_emp_ids = get_authorized_performance_employee_ids(current_user, db)
-    if authorized_emp_ids is not None and len(authorized_emp_ids) == 0:
+    department_emp_ids = get_department_employee_ids(current_user, db)
+    effective_emp_ids = combine_employee_scopes(authorized_emp_ids, department_emp_ids)
+    if len(effective_emp_ids) == 0:
         return []
 
     query = db.query(FieldVisit)
+    if not is_bd_special_admin(current_user, db):
+        query = apply_field_visit_department_scope(query, current_user, db)
+        query = query.filter(FieldVisit.employee_id.in_(effective_emp_ids))
     if employee_id:
         authorize_employee_access(current_user, employee_id, db)
         query = query.filter(FieldVisit.employee_id == employee_id)
-    elif authorized_emp_ids is not None:
-        query = query.filter(FieldVisit.employee_id.in_(authorized_emp_ids))
     visits = query.order_by(desc(FieldVisit.checkin_time)).all()
     return [v.to_dict() for v in visits]
 
@@ -627,7 +765,18 @@ def get_employee_field_visits(
     current_user: User = Depends(get_current_user)
 ):
     authorize_employee_access(current_user, employee_id, db)
-    visits = db.query(FieldVisit).filter(FieldVisit.employee_id == employee_id).order_by(desc(FieldVisit.checkin_time)).all()
+    target_emp = db.query(Employee).filter(Employee.id == employee_id).first()
+    visits = (
+        apply_field_visit_department_scope(
+            db.query(FieldVisit),
+            current_user,
+            db,
+            bd_only=employee_is_bd(target_emp),
+        )
+        .filter(FieldVisit.employee_id == employee_id)
+        .order_by(desc(FieldVisit.checkin_time))
+        .all()
+    )
     return visits
 
 # ==========================================
@@ -686,9 +835,12 @@ def get_employee_detail(
         raise HTTPException(status_code=404, detail="Employee not found")
 
     start_dt, end_dt = get_date_range(date_filter, start_date, end_date)
+    target_is_bd = employee_is_bd(target_emp)
 
     # Lead Stats
-    lead_query = db.query(Lead).filter(Lead.assigned_to == employee_id)
+    lead_query = apply_lead_department_scope(
+        db.query(Lead), current_user, db, bd_only=target_is_bd
+    ).filter(Lead.assigned_to == employee_id)
     if start_dt:
         lead_query = lead_query.filter(Lead.created_at >= start_dt, Lead.created_at <= end_dt)
 
@@ -706,12 +858,20 @@ def get_employee_detail(
     )
     converted = employee_sales["converted_count"]
     lost = lead_query.filter(or_(Lead.status == "LOST", Lead.status == "NOT_INTERESTED", Lead.status == "LOST_LEAD")).count()
-    pending_followups = db.query(Followup).filter(Followup.assigned_to == employee_id, Followup.status == "PENDING").count()
+    pending_followups = (
+        apply_followup_department_scope(
+            db.query(Followup), current_user, db, bd_only=target_is_bd
+        )
+        .filter(Followup.assigned_to == employee_id, Followup.status == "PENDING")
+        .count()
+    )
 
     conversion_rate = round((converted / assigned * 100), 1) if assigned > 0 else 0.0
 
     # Call Stats
-    call_query = db.query(CallLog).filter(CallLog.employee_id == employee_id)
+    call_query = apply_call_log_department_scope(
+        db.query(CallLog), current_user, db, bd_only=target_is_bd
+    ).filter(CallLog.employee_id == employee_id)
     if start_dt:
         call_query = call_query.filter(CallLog.created_at >= start_dt, CallLog.created_at <= end_dt)
 

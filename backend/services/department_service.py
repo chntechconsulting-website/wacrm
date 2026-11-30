@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
-from sqlalchemy import and_, case, false, func, or_
+from sqlalchemy import and_, case, false, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -29,6 +29,7 @@ from models.lead import Lead
 from models.team import Team
 from models.workflow import SupportHandoff
 from services.hierarchy_service import (
+    DEPT_BUSINESS_DEVELOPMENT,
     DEPT_SALES,
     DEPT_SUPPORT,
     ROLE_SALES_MANAGER,
@@ -117,6 +118,38 @@ def get_department_employee_ids(db: Session, department: str) -> List[int]:
 
 def get_all_employee_ids(db: Session) -> List[int]:
     return [emp_id for (emp_id,) in db.query(Employee.id).all()]
+
+
+def get_non_bd_employee_ids(db: Session) -> List[int]:
+    """Every employee outside the independent Business Development department.
+
+    Admin company statistics intentionally keep Finance and other non-Sales
+    roles, but must never count or expose BD employees.
+    """
+    from services.business_development_service import get_bd_employee_ids
+
+    bd_ids = set(get_bd_employee_ids(db))
+    return [
+        emp_id
+        for (emp_id,) in db.query(Employee.id).all()
+        if emp_id not in bd_ids
+    ]
+
+
+def _bd_lead_id_subquery():
+    return select(Lead.id).where(
+        Lead.department_id == DEPT_BUSINESS_DEVELOPMENT
+    )
+
+
+def _exclude_bd_related_lead(query, lead_column):
+    """Exclude rows linked to a BD lead while keeping unattached legacy rows."""
+    return query.filter(
+        or_(
+            lead_column.is_(None),
+            ~lead_column.in_(_bd_lead_id_subquery()),
+        )
+    )
 
 
 def get_department_performance_employee_ids(
@@ -535,6 +568,7 @@ def _call_stats(
     employee_ids: Optional[Sequence[int]],
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
+    include_unassigned: bool = False,
 ) -> Dict[str, Any]:
     if employee_ids is not None and not employee_ids:
         return {
@@ -549,8 +583,20 @@ def _call_stats(
         }
 
     query = db.query(CallLog)
+    query = _exclude_bd_related_lead(query, CallLog.lead_id)
     if employee_ids is not None:
-        query = query.filter(CallLog.employee_id.in_(list(employee_ids)))
+        allowed_ids = list(employee_ids)
+        if include_unassigned:
+            # Company-wide statistics keep legacy calls that were never linked
+            # to an employee, while still excluding every BD-owned call.
+            query = query.filter(
+                or_(
+                    CallLog.employee_id.is_(None),
+                    CallLog.employee_id.in_(allowed_ids),
+                )
+            )
+        else:
+            query = query.filter(CallLog.employee_id.in_(allowed_ids))
     start, end = _date_bounds(date_from, date_to)
     if start:
         query = query.filter(CallLog.created_at >= start)
@@ -615,6 +661,7 @@ def _followup_stats(
         }
 
     query = db.query(Followup)
+    query = _exclude_bd_related_lead(query, Followup.lead_id)
     if departments is not None:
         from services.followup_visibility_service import (
             apply_followup_department_filters,
@@ -659,6 +706,12 @@ def _lead_stats(db: Session, employee_ids: Optional[Sequence[int]]) -> Dict[str,
         return {"total": 0, "converted": 0, "open": 0}
 
     query = db.query(Lead)
+    query = query.filter(
+        or_(
+            Lead.department_id.is_(None),
+            Lead.department_id != DEPT_BUSINESS_DEVELOPMENT,
+        )
+    )
     if employee_ids is not None:
         query = query.filter(Lead.assigned_to.in_(list(employee_ids)))
 
@@ -679,6 +732,7 @@ def _handover_query(
     employee_ids: Optional[Sequence[int]],
 ):
     query = db.query(SupportHandoff)
+    query = _exclude_bd_related_lead(query, SupportHandoff.lead_id)
     normalized = normalize_department(department) if department else None
     if normalized == DEPT_SALES and employee_ids is not None:
         ids = list(employee_ids)
@@ -778,6 +832,7 @@ def _build_statistics(
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
     handover_department: Optional[str] = None,
+    include_unassigned_calls: bool = False,
 ) -> Dict[str, Any]:
     if employee_ids is None:
         employees = db.query(Employee).all()
@@ -791,7 +846,13 @@ def _build_statistics(
         "label": label,
         "employees": _employee_stats(employees),
         "teams": _team_stats(db, departments),
-        "calls": _call_stats(db, employee_ids, date_from, date_to),
+        "calls": _call_stats(
+            db,
+            employee_ids,
+            date_from,
+            date_to,
+            include_unassigned=include_unassigned_calls,
+        ),
         "followups": _followup_stats(
             db, employee_ids, date_from, date_to, departments
         ),
@@ -833,11 +894,12 @@ def get_company_statistics(
         db,
         key="COMPANY",
         label=department_label("COMPANY"),
-        employee_ids=None,
+        employee_ids=get_non_bd_employee_ids(db),
         departments=None,
         date_from=date_from,
         date_to=date_to,
         handover_department=None,
+        include_unassigned_calls=True,
     )
 
 
@@ -1034,7 +1096,9 @@ def list_support_handovers(
     limit: int = 50,
 ) -> Dict[str, Any]:
     """Read-only Admin Sales -> Support handover monitoring."""
-    base_query = db.query(SupportHandoff)
+    base_query = _exclude_bd_related_lead(
+        db.query(SupportHandoff), SupportHandoff.lead_id
+    )
 
     search_clean = (search or "").strip()
     if search_clean:

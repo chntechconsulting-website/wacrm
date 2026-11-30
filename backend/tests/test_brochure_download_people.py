@@ -59,6 +59,7 @@ class BrochureDownloadPeopleTests(unittest.TestCase):
             role="ADMIN",
             username="admin",
             is_active=True,
+            tenant_id=None,
         )
 
         cls.app = FastAPI()
@@ -343,6 +344,7 @@ class BrochureDownloadPeopleTests(unittest.TestCase):
             role="SALES_EXECUTIVE",
             username="sales.executive",
             is_active=True,
+            tenant_id=None,
         )
         db = self.Session()
         try:

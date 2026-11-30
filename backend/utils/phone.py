@@ -70,7 +70,8 @@ def sql_strip_phone(column):
 def find_existing_lead_by_phone(
     db: Session,
     raw_phone: Optional[Any],
-    exclude_lead_ids: Optional[Any] = None
+    exclude_lead_ids: Optional[Any] = None,
+    department_id: Optional[Any] = None,
 ) -> Optional[Lead]:
     """
     Robust database search for an existing Lead using normalized phone numbers.
@@ -80,6 +81,11 @@ def find_existing_lead_by_phone(
     ``exclude_lead_ids`` lets a caller ignore leads that were created in the
     current batch (e.g. earlier rows of the same Excel import), so a file can
     never re-classify its own freshly-created rows as re-inquiries.
+
+    ``department_id`` keeps re-inquiry matching inside one department. When it
+    is ``BUSINESS_DEVELOPMENT`` only BD leads match; any other value restricts
+    matching to non-BD leads so a BD enquiry can never attach to a Sales lead
+    (or vice versa).
     """
     clean = normalize_phone(raw_phone)
     if not clean or len(clean) < 7:
@@ -97,6 +103,16 @@ def find_existing_lead_by_phone(
     )
     if exclude_lead_ids:
         query = query.filter(~Lead.id.in_(list(exclude_lead_ids)))
+    if department_id is not None:
+        if str(department_id).strip().upper() in ("BUSINESS_DEVELOPMENT", "BD"):
+            query = query.filter(Lead.department_id == "BUSINESS_DEVELOPMENT")
+        else:
+            query = query.filter(
+                or_(
+                    Lead.department_id.is_(None),
+                    Lead.department_id != "BUSINESS_DEVELOPMENT",
+                )
+            )
     candidates = query.order_by(desc(Lead.id)).all()
 
     # 2. Strict python verification to guarantee exact 10-digit match
@@ -115,9 +131,16 @@ def find_existing_lead_by_phone(
 
     return None
 
-def find_existing_customer_by_phone(db: Session, raw_phone: Optional[Any]) -> Optional[Customer]:
+def find_existing_customer_by_phone(
+    db: Session,
+    raw_phone: Optional[Any],
+    department_id: Optional[Any] = None,
+) -> Optional[Customer]:
     """
     Robust database search for an existing Customer using normalized phone numbers.
+
+    ``department_id`` optionally restricts the customer to one department by
+    checking the lead it was converted from.
     """
     clean = normalize_phone(raw_phone)
     if not clean or len(clean) < 7:
@@ -128,15 +151,39 @@ def find_existing_customer_by_phone(db: Session, raw_phone: Optional[Any]) -> Op
         clean_cust_phone.like(f"%{clean}%")
     ).order_by(desc(Customer.id)).all()
 
+    bd_scope = None
+    if department_id is not None:
+        bd_scope = str(department_id).strip().upper() in (
+            "BUSINESS_DEVELOPMENT",
+            "BD",
+        )
+
+    def _matches_department(customer: Customer) -> bool:
+        if bd_scope is None or not customer.converted_from_lead:
+            return True
+        lead_department = (
+            db.query(Lead.department_id)
+            .filter(Lead.id == customer.converted_from_lead)
+            .scalar()
+        )
+        is_bd_lead = (
+            str(lead_department or "").strip().upper()
+            in ("BUSINESS_DEVELOPMENT", "BD")
+        )
+        return is_bd_lead == bd_scope
+
     for cust in candidates:
-        if normalize_phone(cust.phone) == clean:
+        if normalize_phone(cust.phone) == clean and _matches_department(cust):
             return cust
 
     if len(clean) >= 10:
         ten_digit = clean[-10:]
         for cust in candidates:
             cp = normalize_phone(cust.phone)
-            if cp and cp[-10:] == ten_digit:
+            if (
+                cp and cp[-10:] == ten_digit
+                and _matches_department(cust)
+            ):
                 return cust
 
     return None

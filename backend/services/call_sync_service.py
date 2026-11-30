@@ -27,6 +27,7 @@ from sqlalchemy import and_, asc, desc, or_
 
 from models.call_log import CallLog
 from services.doocti_recording_service import DooctiRecordingService
+from services.tenant_context import distinct_tenant_ids, tenant_scope
 from utils.timezone import get_ist_now
 
 logger = logging.getLogger("wacrm.call_sync")
@@ -512,12 +513,20 @@ def reconcile_unanswered_calls_with_cdr(
 
 
 def _run_cdr_reconciler(days_back: int) -> Dict[str, Any]:
-    """Runs one CDR reconciliation pass with its own short-lived DB session."""
+    """Runs one CDR reconciliation pass, scoped to one tenant at a time."""
     from database import SessionLocal
 
     db = SessionLocal()
     try:
-        return reconcile_unanswered_calls_with_cdr(db, days_back=days_back)
+        totals: Dict[str, Any] = {"updated": 0, "inspected": 0}
+        for tenant_id in distinct_tenant_ids(db, CallLog):
+            with tenant_scope(db, tenant_id):
+                result = reconcile_unanswered_calls_with_cdr(
+                    db, days_back=days_back
+                )
+            totals["updated"] += int((result or {}).get("updated") or 0)
+            totals["inspected"] += int((result or {}).get("inspected") or 0)
+        return totals
     finally:
         db.close()
 
@@ -553,14 +562,23 @@ async def start_cdr_reconcile_scheduler(
 
 
 def _run_reconciler(stale_after_minutes: int) -> Dict[str, Any]:
-    """Runs one scheduler iteration with its own short-lived DB session."""
+    """Runs one scheduler iteration, scoped to one tenant at a time."""
     from database import SessionLocal
 
     db = SessionLocal()
     try:
-        stale = finalize_stale_calls(db, stale_after_minutes=stale_after_minutes)
-        recovered = recover_terminal_calls_with_recordings(db, lookback_hours=12)
-        return {"stale": stale, "recovered": recovered}
+        totals = {"stale": 0, "recovered": 0}
+        for tenant_id in distinct_tenant_ids(db, CallLog):
+            with tenant_scope(db, tenant_id):
+                stale = finalize_stale_calls(
+                    db, stale_after_minutes=stale_after_minutes
+                )
+                recovered = recover_terminal_calls_with_recordings(
+                    db, lookback_hours=12
+                )
+            totals["stale"] += int((stale or {}).get("updated", 0))
+            totals["recovered"] += int((recovered or {}).get("recovered", 0))
+        return totals
     finally:
         db.close()
 

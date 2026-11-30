@@ -3,13 +3,14 @@ import logging
 import re
 from typing import Any, Dict, Optional, Tuple
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models.brochure_enquiry import BrochureEnquiry
 from models.customer import Customer
 from models.lead import Lead
+from services.business_development_service import lead_belongs_to_bd
 from utils.phone import (
     find_existing_customer_by_phone,
     find_existing_lead_by_phone,
@@ -274,13 +275,21 @@ class BrochureEnquiryService:
 
     @staticmethod
     def _find_existing_links(db: Session, phone: Optional[str], email: Optional[str]) -> Dict[str, Any]:
-        lead = find_existing_lead_by_phone(db, phone)
-        customer = find_existing_customer_by_phone(db, phone)
+        # The public brochure/website flow is a normal Sales channel. Never
+        # attach its enquiries to a BD lead or BD-converted customer.
+        lead = find_existing_lead_by_phone(db, phone, department_id="SALES")
+        customer = find_existing_customer_by_phone(db, phone, department_id="SALES")
 
         if not lead and email:
             lead = (
                 db.query(Lead)
-                .filter(func.lower(Lead.email) == email.strip().lower())
+                .filter(
+                    func.lower(Lead.email) == email.strip().lower(),
+                    or_(
+                        Lead.department_id.is_(None),
+                        Lead.department_id != "BUSINESS_DEVELOPMENT",
+                    ),
+                )
                 .order_by(Lead.id.desc())
                 .first()
             )
@@ -291,6 +300,14 @@ class BrochureEnquiryService:
                 .order_by(Customer.id.desc())
                 .first()
             )
+        if customer and customer.converted_from_lead:
+            customer_lead = (
+                db.query(Lead)
+                .filter(Lead.id == customer.converted_from_lead)
+                .first()
+            )
+            if lead_belongs_to_bd(customer_lead):
+                customer = None
 
         links: Dict[str, Any] = {}
         if lead:

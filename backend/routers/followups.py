@@ -35,6 +35,7 @@ from services.followup_visibility_service import (
     apply_followup_visibility_filter,
     build_followup_ownership,
 )
+from services.business_development_service import ensure_lead_department_access
 from services.hierarchy_service import (
     normalize_role,
     ROLE_ADMIN,
@@ -375,6 +376,7 @@ def create_followup(
     lead = db.query(Lead).filter(Lead.id == f_in.lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     current_emp = get_employee_for_user(current_user, db)
     creator_id = current_emp.id if current_emp else None

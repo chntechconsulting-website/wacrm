@@ -11,10 +11,11 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from database import Base
+from models.tenant import TenantMixin
 from utils.timezone import get_ist_now
 
 
-class TrialReminderDelivery(Base):
+class TrialReminderDelivery(TenantMixin, Base):
     """Idempotency record for a single Trial reminder delivery.
 
     One row exists per lead, recipient user, reminder milestone and trial end

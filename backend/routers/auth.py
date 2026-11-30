@@ -9,6 +9,8 @@ from pydantic import BaseModel
 from schemas.auth import LoginRequest, TokenResponse, UserOut
 from services.auth import verify_password, hash_password, create_access_token, get_current_user, build_user_out
 from services.audit import log_audit
+from services.tenant_context import resolve_user_tenant, set_session_tenant
+from services.tenant_entitlements import assert_company_active
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -42,6 +44,11 @@ def login(request_data: LoginRequest, request: Request, db: Session = Depends(ge
             detail="Account disabled. Please contact system administrator."
         )
 
+    tenant_id = resolve_user_tenant(user)
+    set_session_tenant(db, tenant_id)
+    request.state.tenant_id = tenant_id
+    assert_company_active(db, tenant_id)
+
     # Update last_login
     user.last_login = datetime.utcnow()
     db.commit()
@@ -71,12 +78,13 @@ def login(request_data: LoginRequest, request: Request, db: Session = Depends(ge
         except Exception:
             db.rollback()
 
-    # Include user_id, employee_id, role in JWT token
+    # Include user_id, employee_id, role and tenant_id in JWT token
     access_token = create_access_token(data={
         "sub": user.username,
         "user_id": user.id,
         "employee_id": emp_id,
-        "role": user.role
+        "role": user.role,
+        "tenant_id": tenant_id
     })
 
     log_audit(
@@ -115,6 +123,11 @@ def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), req
             detail="Account disabled. Please contact system administrator."
         )
 
+    tenant_id = resolve_user_tenant(user)
+    set_session_tenant(db, tenant_id)
+    if request is not None:
+        request.state.tenant_id = tenant_id
+
     user.last_login = datetime.utcnow()
     db.commit()
 
@@ -125,7 +138,8 @@ def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), req
         "sub": user.username,
         "user_id": user.id,
         "employee_id": emp_id,
-        "role": user.role
+        "role": user.role,
+        "tenant_id": tenant_id
     })
 
     log_audit(

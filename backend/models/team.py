@@ -11,9 +11,10 @@ from sqlalchemy.orm import relationship
 from datetime import datetime
 
 from database import Base
+from models.tenant import TenantMixin
 
 
-class Team(Base):
+class Team(TenantMixin, Base):
     """
     Admin-registered department team.
 

@@ -297,12 +297,14 @@ class ProformaPaymentWonTests(unittest.TestCase):
         self.assertEqual(handoff.payment_status, "PAID")
         self.assertEqual(float(handoff.paid_amount), 100000.0)
 
-        support = self.db.query(SupportHandoff).filter(
-            SupportHandoff.lead_id == lead.id
-        ).one()
-        self.assertEqual(support.finance_handoff_id, handoff.id)
-        self.assertEqual(support.payment_status, "PAID")
-        self.assertEqual(support.onboarding_status, "NEW")
+        # A verified gateway payment makes the deal WON but does not create a
+        # Support handoff; Sales must explicitly convert it first.
+        self.assertEqual(
+            self.db.query(SupportHandoff)
+            .filter(SupportHandoff.lead_id == lead.id)
+            .count(),
+            0,
+        )
 
         activity = self.db.query(LeadActivity).filter(
             LeadActivity.lead_id == lead.id,
@@ -312,13 +314,25 @@ class ProformaPaymentWonTests(unittest.TestCase):
         self.assertIn("TXN-1001", activity.description)
         self.assertEqual(activity.department, "SALES")
 
-        notification_users = {
-            row.user_id
-            for row in self.db.query(Notification).all()
-        }
-        self.assertIn(self.sales_user.id, notification_users)
-        self.assertIn(self.finance_user.id, notification_users)
-        self.assertIn(self.support_user.id, notification_users)
+        sales_notifications = (
+            self.db.query(Notification)
+            .filter(
+                Notification.user_id == self.sales_user.id,
+                Notification.notification_type == "PAYMENT_CONFIRMED_WON",
+            )
+            .all()
+        )
+        self.assertTrue(sales_notifications)
+        self.assertEqual(
+            sales_notifications[0].title, "Payment Confirmed – Lead Won!"
+        )
+        self.assertEqual(
+            self.db.query(Notification)
+            .filter(Notification.user_id == self.support_user.id)
+            .count(),
+            0,
+            "Support must not be notified before Sales converts the WON deal.",
+        )
 
     def test_3_partial_payment_marks_won_and_updates_balance(self):
         response = self._post(
@@ -345,11 +359,12 @@ class ProformaPaymentWonTests(unittest.TestCase):
         self.assertEqual(handoff.payment_status, "PARTIALLY_PAID")
         self.assertEqual(float(handoff.paid_amount), 40000.0)
 
-        support = self.db.query(SupportHandoff).filter(
-            SupportHandoff.lead_id == lead.id
-        ).one()
-        self.assertEqual(support.payment_status, "PARTIALLY_PAID")
-        self.assertEqual(float(support.paid_amount), 40000.0)
+        self.assertEqual(
+            self.db.query(SupportHandoff)
+            .filter(SupportHandoff.lead_id == lead.id)
+            .count(),
+            0,
+        )
 
     def test_4_duplicate_webhook_does_not_duplicate_payment(self):
         payload = self._payment_payload(txn="TXN-DUP")

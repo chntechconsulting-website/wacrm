@@ -28,6 +28,9 @@ import PingoMascot from '../../components/Common/PingoMascot';
 import PingoEmptyState from '../../components/Common/PingoEmptyState';
 import SupportDashboard from './SupportDashboard';
 import FinanceDashboard from './FinanceDashboard';
+import BdDashboard from '../BusinessDevelopment/BdDashboard';
+import ConvertToSupportDialog from '../../components/Sales/ConvertToSupportDialog';
+import PingoPopupService from '../../services/pingoPopupService';
 
 const Dashboard = () => {
   const { user } = useAuth();
@@ -39,6 +42,9 @@ const Dashboard = () => {
   const [activeDashboard, setActiveDashboard] = useState('sales');
   const [dashboardError, setDashboardError] = useState(null);
   const [targetRefreshKey, setTargetRefreshKey] = useState(0);
+  const [pendingConversions, setPendingConversions] = useState([]);
+  const [pendingConversionsLoading, setPendingConversionsLoading] = useState(false);
+  const [convertToSupportTarget, setConvertToSupportTarget] = useState(null);
 
   // Time filters
   const [overviewFilter, setOverviewFilter] = useState('This Month');
@@ -91,7 +97,7 @@ const Dashboard = () => {
 
       // The backend is the single source of truth for which dashboard this
       // employee may see. Frontend role labels are never used for this decision.
-      const backendType = ['sales', 'support', 'finance', 'both'].includes(dashboardData.dashboard_type)
+      const backendType = ['sales', 'support', 'finance', 'bd', 'both'].includes(dashboardData.dashboard_type)
         ? dashboardData.dashboard_type
         : 'sales';
       setDashboardType(backendType);
@@ -123,8 +129,62 @@ const Dashboard = () => {
     }
   };
 
+  const normalizedRole = String(user?.role || '').toUpperCase();
+  const canViewPendingConversions = [
+    'ADMIN',
+    'SALES_MANAGER',
+    'MANAGER',
+    'SALES_EXECUTIVE',
+    'SALES',
+    'EMPLOYEE'
+  ].includes(normalizedRole);
+
+  const fetchPendingConversions = async () => {
+    if (!canViewPendingConversions) {
+      setPendingConversions([]);
+      return;
+    }
+    setPendingConversionsLoading(true);
+    try {
+      const res = await API.get('/workflow/sales/pending-support-conversions');
+      setPendingConversions(res.data || []);
+    } catch (err) {
+      if (err.response?.status !== 403) {
+        console.error('Failed to load pending Support conversions:', err);
+      }
+      setPendingConversions([]);
+    } finally {
+      setPendingConversionsLoading(false);
+    }
+  };
+
+  const handleConvertPending = async (row) => {
+    const leadId = Number(row.lead_id || row.id);
+    await API.post(`/leads/${leadId}/convert-to-support`, {});
+
+    PingoPopupService.triggerStatusUpdate({
+      module: 'Lead',
+      status: 'CONVERTED TO SUPPORT',
+      reference: `Lead #${leadId}`
+    });
+
+    setPendingConversions((previous) =>
+      previous.filter((item) => Number(item.lead_id) !== leadId)
+    );
+    setConvertToSupportTarget(null);
+
+    window.dispatchEvent(
+      new CustomEvent('revenueUpdated', {
+        detail: { lead_id: leadId, status: 'CONVERTED_TO_SUPPORT' }
+      })
+    );
+    window.dispatchEvent(new Event('leadStatsUpdated'));
+    window.dispatchEvent(new Event('notificationUpdated'));
+  };
+
   useEffect(() => {
     fetchDashboardData();
+    fetchPendingConversions();
 
     let refreshTimer = null;
     const handleUpdates = () => {
@@ -133,6 +193,7 @@ const Dashboard = () => {
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
         fetchDashboardData(true);
+        fetchPendingConversions();
         setTargetRefreshKey((key) => key + 1);
       }, 500);
     };
@@ -150,6 +211,7 @@ const Dashboard = () => {
   const isSalesDashboard = dashboardType === 'sales' || (dashboardType === 'both' && activeDashboard === 'sales');
   const isSupportDashboard = dashboardType === 'support' || (dashboardType === 'both' && activeDashboard === 'support');
   const isFinanceDashboard = dashboardType === 'finance' || (dashboardType === 'both' && activeDashboard === 'finance');
+  const isBdDashboard = dashboardType === 'bd';
 
   useEffect(() => {
     if (isSalesDashboard) {
@@ -319,6 +381,8 @@ const Dashboard = () => {
                 ? "Here's what's happening with your finance and revenue overview today."
                 : isSupportDashboard
                 ? "Here's what's happening with your support queue today."
+                : isBdDashboard
+                ? "Here's what's happening with your Business Development pipeline today."
                 : "Here's what's happening with your CRM today."}
             </p>
           </div>
@@ -454,6 +518,8 @@ const Dashboard = () => {
             Retry
           </button>
         </div>
+      ) : isBdDashboard ? (
+        <BdDashboard data={stats?.bd} />
       ) : isSupportDashboard ? (
         <SupportDashboard data={stats?.support} />
       ) : isFinanceDashboard ? (
@@ -1085,6 +1151,135 @@ const Dashboard = () => {
         </div>
       </div>
 
+      {/* 3.5. WON – AWAITING SUPPORT CONVERSION (SALES ACTION QUEUE) */}
+      {isSalesDashboard && canViewPendingConversions && (
+        <div
+          className="content-card"
+          style={{
+            borderRadius: '18px',
+            padding: '22px 24px',
+            marginBottom: '20px',
+            border: '1px solid #fde68a',
+            background: 'linear-gradient(135deg, #fffbeb 0%, #ffffff 48%)'
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap', marginBottom: '14px' }}>
+            <div>
+              <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <Award size={20} style={{ color: '#d97706' }} />
+                WON – Awaiting Support Conversion
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  minWidth: '24px',
+                  height: '24px',
+                  padding: '0 8px',
+                  borderRadius: '9999px',
+                  backgroundColor: pendingConversions.length > 0 ? '#fef3c7' : '#f1f5f9',
+                  color: pendingConversions.length > 0 ? '#92400e' : '#475569',
+                  fontSize: '0.76rem',
+                  fontWeight: 800
+                }}>
+                  {pendingConversions.length}
+                </span>
+              </h3>
+              <p style={{ margin: '5px 0 0', fontSize: '0.8rem', color: '#64748b' }}>
+                Finance-confirmed WON deals stay under Sales until the responsible Sales user converts them to Support.
+              </p>
+            </div>
+            <Link
+              to="/leads?status=WON"
+              style={{ fontSize: '0.8rem', color: '#b45309', fontWeight: 700, textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '4px' }}
+            >
+              View WON Leads <ArrowUpRight size={15} />
+            </Link>
+          </div>
+
+          {pendingConversionsLoading && pendingConversions.length === 0 ? (
+            <div style={{ fontSize: '0.82rem', color: '#94a3b8', padding: '8px 0' }}>
+              Loading pending conversions…
+            </div>
+          ) : pendingConversions.length === 0 ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '11px' }}>
+              <CheckCircle size={19} style={{ color: '#059669', flexShrink: 0 }} />
+              <div>
+                <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0f172a' }}>No WON deals awaiting conversion</div>
+                <div style={{ fontSize: '0.76rem', color: '#64748b' }}>Every Finance-confirmed WON deal has already been handed to Support.</div>
+              </div>
+            </div>
+          ) : (
+            <div className="table-responsive">
+              <table className="custom-table" style={{ width: '100%', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid #e2e8f0', textAlign: 'left' }}>
+                    <th style={{ padding: '8px 10px' }}>Customer</th>
+                    <th style={{ padding: '8px 10px' }}>Company</th>
+                    <th style={{ padding: '8px 10px' }}>Payment Confirmed</th>
+                    <th style={{ padding: '8px 10px' }}>Amount</th>
+                    <th style={{ padding: '8px 10px' }}>Sales Owner</th>
+                    <th style={{ padding: '8px 10px' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pendingConversions.map((row) => (
+                    <tr
+                      key={row.lead_id}
+                      style={{ borderBottom: '1px solid #f1f5f9' }}
+                    >
+                      <td style={{ padding: '10px' }}>
+                        <button
+                          type="button"
+                          onClick={() => navigate(row.lead_url || `/leads?openLeadId=${row.lead_id}`)}
+                          style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#1e40af', fontWeight: 700, textAlign: 'left' }}
+                        >
+                          {row.customer_name || `Lead #${row.lead_id}`}
+                        </button>
+                      </td>
+                      <td style={{ padding: '10px' }}>{row.company_name || '—'}</td>
+                      <td style={{ padding: '10px', color: '#475569' }}>{formatLocalDateTime(row.payment_confirmed_at)}</td>
+                      <td style={{ padding: '10px', fontWeight: 800, color: '#047857' }}>
+                        ₹{Number(row.amount || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                      </td>
+                      <td style={{ padding: '10px' }}>{row.sales_employee_name || '—'}</td>
+                      <td style={{ padding: '10px' }}>
+                        <div style={{ display: 'flex', gap: '7px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => navigate(row.lead_url || `/leads?openLeadId=${row.lead_id}`)}
+                            style={{ fontSize: '0.75rem', fontWeight: 700, padding: '5px 9px' }}
+                          >
+                            View Lead
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => setConvertToSupportTarget(row)}
+                            style={{
+                              fontSize: '0.75rem',
+                              fontWeight: 800,
+                              padding: '5px 10px',
+                              backgroundColor: '#6d28d9',
+                              borderColor: '#6d28d9',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px'
+                            }}
+                          >
+                            Convert <ArrowUpRight size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 4. ROW 3: RECENT LEADS & FOLLOW-UP REMINDERS (2 COLUMNS GRID) */}
       <div className="dashboard-tables-grid">
         {/* CARD 1: RECENT LEADS TABLE */}
@@ -1336,6 +1531,13 @@ const Dashboard = () => {
       )}
         </>
       )}
+
+      <ConvertToSupportDialog
+        isOpen={Boolean(convertToSupportTarget)}
+        lead={convertToSupportTarget}
+        onClose={() => setConvertToSupportTarget(null)}
+        onConfirm={handleConvertPending}
+      />
 
     </div>
   );

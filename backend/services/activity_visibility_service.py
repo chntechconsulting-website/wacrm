@@ -44,8 +44,9 @@ from services.hierarchy_service import (
     normalize_department,
     normalize_role,
 )
+from services.tenant_scoping import tenant_clause
 
-ACTIVITY_DEPARTMENTS = (DEPT_SALES, DEPT_SUPPORT)
+ACTIVITY_DEPARTMENTS = (DEPT_SALES, DEPT_SUPPORT, "BUSINESS_DEVELOPMENT")
 
 _SUPPORT_ACTIVITY_PREFIXES = (
     "SUPPORT_",
@@ -119,6 +120,24 @@ def can_view_activity(
 ) -> bool:
     if not activity or not user:
         return False
+
+    # Business Development is an independent department. BD users only see BD
+    # activities on their own/team leads, every other user is excluded from BD,
+    # and only the explicitly granted BD special admin can audit both.
+    from services.business_development_service import (
+        can_access_activity_department,
+        is_bd_special_admin,
+        user_is_bd,
+    )
+
+    if db is not None:
+        if is_bd_special_admin(user, db):
+            return True
+        if not can_access_activity_department(activity, user, db):
+            return False
+        if user_is_bd(user, db):
+            return True
+
     if _is_admin(user):
         return True
     department = user_activity_department(user, db)
@@ -141,6 +160,19 @@ def apply_activity_visibility_filter(query, user: User, db: Session):
     """Apply department ownership in SQL for the shared activity stream."""
     if not user:
         return query.filter(false())
+
+    from services.business_development_service import (
+        apply_activity_department_scope,
+        is_bd_special_admin,
+        user_is_bd,
+    )
+
+    # Department split first: BD users are pinned to BD; everyone else is
+    # excluded from BD (including a normal Admin).
+    query = apply_activity_department_scope(query, user, db)
+    if user_is_bd(user, db) or is_bd_special_admin(user, db):
+        return query
+
     if _is_admin(user):
         return query
 
@@ -231,9 +263,17 @@ def _populate_activity_department(mapper, connection, target):
 
     employee_id = target.performed_by or target.employee_id
     if employee_id:
-        row = connection.execute(
-            select(Employee.department, Employee.role).where(Employee.id == employee_id)
-        ).first()
+        # This listener runs on the flush connection, which bypasses the ORM
+        # tenant hook. Resolve the creator only inside the activity's tenant so
+        # a forged employee id cannot copy another tenant's department snapshot.
+        statement = select(Employee.department, Employee.role).where(
+            Employee.id == employee_id
+        )
+        if getattr(target, "tenant_id", None):
+            statement = statement.where(
+                tenant_clause(Employee, target.tenant_id)
+            )
+        row = connection.execute(statement).first()
         if row:
             department = normalize_department(
                 row[0]

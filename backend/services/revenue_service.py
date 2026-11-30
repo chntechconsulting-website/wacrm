@@ -19,7 +19,7 @@ Enforces strict revenue recognition and deduplication business logic:
 from typing import List, Dict, Any, Optional, Tuple, Set
 from datetime import datetime, date, timedelta
 from sqlalchemy.orm import Session
-from sqlalchemy import or_, func, desc
+from sqlalchemy import or_, func, desc, select
 
 from models.lead import Lead
 from models.quotation import Quotation
@@ -74,24 +74,44 @@ class RevenueService:
         salesperson, so per-employee rankings stay accurate. Personal/own-scope
         reports must leave this False.
         """
+        # Business Development revenue is reported only from the BD dashboard.
+        # It must never inflate Sales invoices, won-lead totals or finance
+        # handoffs, including unattributed company-wide totals.
+        bd_lead_ids = select(Lead.id).where(
+            Lead.department_id == "BUSINESS_DEVELOPMENT"
+        )
+        non_bd_lead_filter = or_(
+            Lead.department_id.is_(None),
+            Lead.department_id != "BUSINESS_DEVELOPMENT",
+        )
+
         # 1. Fetch all confirmed invoices
         inv_query = db.query(Quotation).filter(
             Quotation.doc_type == "invoice",
             Quotation.status.in_(["issued", "paid"]),
             Quotation.payment_status.in_(["paid", "partial"]),
-            Quotation.status != "cancelled"
+            Quotation.status != "cancelled",
+            or_(
+                Quotation.lead_id.is_(None),
+                ~Quotation.lead_id.in_(bd_lead_ids),
+            ),
         )
         invoices = inv_query.all()
 
         # 2. Fetch all leads that are WON or CONVERTED
         won_leads = db.query(Lead).filter(
-            func.upper(Lead.status).in_(list(WON_LEAD_STATUSES))
+            func.upper(Lead.status).in_(list(WON_LEAD_STATUSES)),
+            non_bd_lead_filter,
         ).all()
 
         # 3. Fetch finance handoffs
         handoffs = db.query(FinanceHandoff).filter(
             FinanceHandoff.status != "CANCELLED",
-            FinanceHandoff.status != "REJECTED"
+            FinanceHandoff.status != "REJECTED",
+            or_(
+                FinanceHandoff.lead_id.is_(None),
+                ~FinanceHandoff.lead_id.in_(bd_lead_ids),
+            ),
         ).all()
 
         # Map active employees

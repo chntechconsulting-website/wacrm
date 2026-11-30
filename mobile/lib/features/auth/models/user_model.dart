@@ -14,6 +14,15 @@ class UserModel {
   final bool isActive;
   final int directReportsCount;
 
+  /// Business Development flags resolved by the backend `/auth/me` payload.
+  /// `bd_access` is true for a BD employee, a BD manager, and the special
+  /// Admin granted BD visibility; `is_bd` is the employee flag and
+  /// `is_bd_manager` the BD team flag.
+  final bool bdAccess;
+  final bool bdSpecialAdmin;
+  final bool isBdUser;
+  final bool isBdManager;
+
   /// Backend-resolved role permission matrix: `module -> {has_access,
   /// can_view, can_create, ... , view_scope}`. This is the same payload the
   /// web app uses, so mobile never has to hardcode role capabilities.
@@ -34,6 +43,10 @@ class UserModel {
     required this.status,
     required this.isActive,
     this.directReportsCount = 0,
+    this.bdAccess = false,
+    this.bdSpecialAdmin = false,
+    this.isBdUser = false,
+    this.isBdManager = false,
     this.permissions = const {},
   });
 
@@ -56,6 +69,10 @@ class UserModel {
           json['status'] ?? (json['is_active'] == true ? 'ACTIVE' : 'INACTIVE'),
       isActive: json['is_active'] ?? (json['status'] == 'ACTIVE'),
       directReportsCount: json['direct_reports_count'] ?? 0,
+      bdAccess: json['bd_access'] == true,
+      bdSpecialAdmin: json['bd_special_admin'] == true,
+      isBdUser: json['is_bd'] == true,
+      isBdManager: json['is_bd_manager'] == true,
       permissions: rawPermissions is Map
           ? Map<String, dynamic>.from(rawPermissions)
           : const {},
@@ -78,6 +95,10 @@ class UserModel {
       'status': status,
       'is_active': isActive,
       'direct_reports_count': directReportsCount,
+      'bd_access': bdAccess,
+      'bd_special_admin': bdSpecialAdmin,
+      'is_bd': isBdUser,
+      'is_bd_manager': isBdManager,
       'permissions': permissions,
     };
   }
@@ -95,6 +116,21 @@ class UserModel {
   bool get isSupportDepartment =>
       (department ?? '').trim().toUpperCase() == 'SUPPORT';
 
+  bool get isBdRole =>
+      role == 'BD_MANAGER' || role == 'BD_EXECUTIVE' || role == 'BD';
+
+  bool get isBdDepartment {
+    final d = (department ?? '').trim().toUpperCase();
+    return d == 'BUSINESS DEVELOPMENT' || d == 'BD';
+  }
+
+  /// A Business Development employee/manager works only inside the BD
+  /// workspace and the Document Sign module. Admins are never classified here
+  /// so they keep full access.
+  bool get isBdWorkspace =>
+      !isAdmin &&
+      (bdAccess || isBdUser || isBdManager || isBdRole || isBdDepartment);
+
   /// A legacy `MANAGER` account placed in the Support department is a Support
   /// manager on the backend, never a Sales manager.
   bool get isSupportManagerWorkspace =>
@@ -107,7 +143,9 @@ class UserModel {
       (isSupportManagerWorkspace || isSupportExecutive || isSupportDepartment);
 
   bool get isSalesWorkspace =>
-      !isSupportWorkspace && (isAdmin || isSalesManager || isSalesExecutive);
+      !isSupportWorkspace &&
+      !isBdWorkspace &&
+      (isAdmin || isSalesManager || isSalesExecutive);
 
   // Cross-team visibility permissions (strictly mirror backend rules)
   bool get canViewSales => isAdmin || isSalesManager || isSalesExecutive;
@@ -115,6 +153,21 @@ class UserModel {
   bool get canViewFinance => isAdmin || isFinance;
   bool get canManageUsers => isAdmin;
   bool get canDeleteLeads => isAdmin || isSalesManager;
+
+  /// Business Development never has quotation access on any platform. The
+  /// backend also returns 403 from every quotation endpoint for a BD user.
+  bool get canAccessQuotations =>
+      !isBdWorkspace && hasPermission('quotations', 'view');
+
+  /// Document Sign replaces quotations for Business Development. Admins and
+  /// BD users reach it; everyone else does not.
+  bool get canAccessDocumentSign =>
+      isAdmin ||
+      bdAccess ||
+      bdSpecialAdmin ||
+      isBdUser ||
+      isBdManager ||
+      hasPermission('document_sign', 'view');
 
   Map<String, dynamic>? permissionFor(String module) {
     final value = permissions[module.trim().toLowerCase()];
@@ -209,9 +262,11 @@ class UserModel {
     if (d == 'SALES') return 'Sales';
     if (d == 'SUPPORT') return 'Support';
     if (d == 'FINANCE') return 'Finance';
+    if (d == 'BUSINESS DEVELOPMENT' || d == 'BD') return 'Business Development';
     if (d.isNotEmpty) return d[0].toUpperCase() + d.substring(1).toLowerCase();
     if (isAdmin) return 'Administration';
     if (isSupportManager || isSupportExecutive) return 'Support';
+    if (isBdRole) return 'Business Development';
     if (isFinance) return 'Finance';
     return 'Sales';
   }

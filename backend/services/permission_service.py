@@ -4,10 +4,15 @@ import logging
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from config import settings
 from models.role import Role, RolePermission
 from models.user import User
 from models.employee import Employee
 from services.permission_catalog import SYSTEM_MODULES, MODULE_KEYS
+from services.tenant_entitlements import (
+    get_effective_modules,
+    is_module_enabled,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +92,57 @@ def get_default_role_permissions(role_name: str) -> Dict[str, Dict[str, Any]]:
                 "can_call": k in ["calls", "leads", "customers"],
                 "can_whatsapp": k in ["whatsapp", "leads", "brochure_downloads", "customers"],
                 "view_scope": "own" if has_acc else "none"
+            }
+        return res
+
+    # 3b. BD_MANAGER - independent Business Development team
+    if norm == "BD_MANAGER":
+        bd_mgr_mods = {
+            "dashboard", "leads", "customers", "contacts", "document_sign",
+            "calls", "whatsapp", "followups", "activities", "reports",
+            "analytics", "employees",
+        }
+        res = {}
+        for mod in SYSTEM_MODULES:
+            k = mod["key"]
+            has_acc = k in bd_mgr_mods
+            res[k] = {
+                "has_access": has_acc,
+                "can_view": has_acc,
+                "can_create": k in ["leads", "customers", "contacts", "calls", "whatsapp", "followups", "activities"],
+                "can_edit": k in ["leads", "customers", "contacts", "document_sign", "followups", "activities"],
+                "can_delete": k in ["leads"],
+                "can_export": k in ["leads", "reports"],
+                "can_approve": False,
+                "can_assign": k in ["leads"],
+                "can_call": k in ["calls", "leads", "customers"],
+                "can_whatsapp": k in ["whatsapp", "leads", "customers"],
+                "view_scope": "team" if has_acc else "none",
+            }
+        return res
+
+    # 3c. BD_EXECUTIVE / BD - own BD leads and own documents only
+    if norm in ["BD_EXECUTIVE", "BD"]:
+        bd_exec_mods = {
+            "dashboard", "leads", "customers", "contacts", "document_sign",
+            "calls", "whatsapp", "followups", "activities",
+        }
+        res = {}
+        for mod in SYSTEM_MODULES:
+            k = mod["key"]
+            has_acc = k in bd_exec_mods
+            res[k] = {
+                "has_access": has_acc,
+                "can_view": has_acc,
+                "can_create": k in ["leads", "customers", "contacts", "calls", "whatsapp", "followups", "activities"],
+                "can_edit": k in ["leads", "customers", "contacts", "document_sign", "followups", "activities"],
+                "can_delete": False,
+                "can_export": k in ["leads"],
+                "can_approve": False,
+                "can_assign": False,
+                "can_call": k in ["calls", "leads", "customers"],
+                "can_whatsapp": k in ["whatsapp", "leads", "customers"],
+                "view_scope": "own" if has_acc else "none",
             }
         return res
 
@@ -263,8 +319,35 @@ def get_role_permissions_map(role_name: str, db: Session) -> Dict[str, Dict[str,
 
 
 def get_user_permissions(user: User, db: Session) -> Dict[str, Dict[str, Any]]:
-    """Helper to fetch full permission set for a user based on their assigned role."""
-    return get_role_permissions_map(user.role, db)
+    """Helper to fetch full permission set for a user based on their assigned role.
+
+    Modules that the company's plan does not include are returned with no
+    access, so the CRM navigation hides them even for a company Admin. The
+    server-side gate in ``get_user_from_token``/``require_permission`` is the
+    real enforcement; this keeps the UI consistent with it.
+    """
+    permissions = get_role_permissions_map(user.role, db)
+    tenant_id = getattr(user, "tenant_id", None) or settings.LEGACY_TENANT_ID
+    enabled, _sources, _snapshot = get_effective_modules(db, tenant_id)
+    for module_key, module_permission in permissions.items():
+        if enabled.get(module_key, True):
+            continue
+        module_permission.update(
+            {
+                "has_access": False,
+                "can_view": False,
+                "can_create": False,
+                "can_edit": False,
+                "can_delete": False,
+                "can_export": False,
+                "can_approve": False,
+                "can_assign": False,
+                "can_call": False,
+                "can_whatsapp": False,
+                "view_scope": "none",
+            }
+        )
+    return permissions
 
 
 def user_has_permission(
@@ -274,6 +357,10 @@ def user_has_permission(
     db: Session
 ) -> bool:
     """Check if the user's role has permission for a specific module and action."""
+    tenant_id = getattr(user, "tenant_id", None) or settings.LEGACY_TENANT_ID
+    if not is_module_enabled(db, tenant_id, module):
+        return False
+
     if user.role.upper() == "ADMIN":
         return True
 
@@ -350,6 +437,18 @@ def seed_default_roles_if_needed(db: Session):
             "name": "SALES_EXECUTIVE",
             "display_name": "Sales Executive",
             "description": "Handles assigned sales leads, follow-ups, calls, WhatsApp, and quotations.",
+            "is_system": False
+        },
+        {
+            "name": "BD_MANAGER",
+            "display_name": "Business Development Manager",
+            "description": "Manages the independent Business Development team and its own BD leads.",
+            "is_system": False
+        },
+        {
+            "name": "BD_EXECUTIVE",
+            "display_name": "Business Development Executive",
+            "description": "Handles only their own Business Development leads and follow-ups.",
             "is_system": False
         },
         {
@@ -480,6 +579,37 @@ def seed_default_roles_if_needed(db: Session):
                     ", ".join(repaired_fields),
                 )
 
+    # 2c. Business Development is an independent department with no quotation
+    # access. Older installations still carry a quotations grant from the
+    # original BD role seed, so revoke it and enable the separate Document Sign
+    # module. This never touches Sales, Support, Finance or Admin roles.
+    for bd_role_name in ("BD_MANAGER", "BD_EXECUTIVE"):
+        bd_role = existing_roles_map.get(bd_role_name)
+        if not bd_role:
+            continue
+        changed = False
+        for perm in bd_role.permissions:
+            module_key = (perm.module or "").strip().lower()
+            if module_key in ("quotations", "invoices") and perm.has_access:
+                perm.has_access = False
+                perm.can_view = False
+                perm.can_create = False
+                perm.can_edit = False
+                perm.can_export = False
+                perm.can_approve = False
+                perm.view_scope = "none"
+                changed = True
+            elif module_key == "document_sign":
+                if not (perm.has_access and perm.can_view):
+                    perm.has_access = True
+                    perm.can_view = True
+                    changed = True
+                if not perm.can_edit:
+                    perm.can_edit = True
+                    changed = True
+        if changed:
+            db.commit()
+
     # 3. Seed Support Manager user 'Kumar' if not existing
     try:
         import bcrypt
@@ -549,6 +679,14 @@ def get_authorized_call_employee_ids(user: User, db: Session) -> Optional[List[i
     norm_role = (user.role or "").strip().upper()
     if norm_role == "ADMIN":
         return None
+
+    from services.business_development_service import (
+        get_bd_scope_employee_ids,
+        user_is_bd,
+    )
+
+    if user_is_bd(user, db):
+        return get_bd_scope_employee_ids(user, db)
 
     # Determine view_scope from database-driven role permission matrix
     scope = get_user_view_scope(user, "calls", db)
@@ -726,9 +864,11 @@ def get_authorized_followup_employee_ids(user: User, db: Session) -> Optional[Li
         get_department_employee_ids,
     )
     from services.hierarchy_service import (
+        DEPT_BUSINESS_DEVELOPMENT,
         get_team_employee_ids_from_user,
         normalize_role,
         ROLE_ADMIN,
+        ROLE_BD_MANAGER,
         ROLE_SALES_MANAGER,
         ROLE_SUPPORT_MANAGER,
     )
@@ -742,7 +882,7 @@ def get_authorized_followup_employee_ids(user: User, db: Session) -> Optional[Li
         return []
 
     department = employee_department(emp)
-    if department not in (DEPT_SALES, DEPT_SUPPORT):
+    if department not in (DEPT_SALES, DEPT_SUPPORT, DEPT_BUSINESS_DEVELOPMENT):
         return []
 
     canonical_role = normalize_role(emp.role or norm_role)
@@ -755,7 +895,7 @@ def get_authorized_followup_employee_ids(user: User, db: Session) -> Optional[Li
     department_employee_ids = get_department_employee_ids(db, department)
     allowed_ids = set(department_employee_ids)
 
-    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SUPPORT_MANAGER] or scope == "team":
+    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SUPPORT_MANAGER, ROLE_BD_MANAGER] or scope == "team":
         team_ids = get_team_employee_ids_from_user(user, db)
         if emp.id not in team_ids:
             team_ids.append(emp.id)
@@ -784,6 +924,16 @@ def apply_billing_scope_filter(query, user: User, db: Session):
     if not user:
         return query.filter(Quotation.id == -1)
 
+    from services.business_development_service import (
+        apply_quotation_department_scope,
+        is_bd_special_admin,
+    )
+
+    # Department isolation applies before every role shortcut. The BD special
+    # admin keeps full access because they hold both Admin and BD grants.
+    if not is_bd_special_admin(user, db):
+        query = apply_quotation_department_scope(query, user, db)
+
     norm_role = (user.role or "").strip().upper()
     if norm_role == "ADMIN":
         return query
@@ -797,6 +947,7 @@ def apply_billing_scope_filter(query, user: User, db: Session):
         get_team_employee_ids_from_user,
         get_team_user_ids,
         ROLE_ADMIN,
+        ROLE_BD_MANAGER,
         ROLE_SALES_MANAGER,
         ROLE_SALES_EXECUTIVE,
         ROLE_SUPPORT_MANAGER,
@@ -821,7 +972,7 @@ def apply_billing_scope_filter(query, user: User, db: Session):
     if not emp:
         return query.filter(Quotation.id == -1)
 
-    if canonical_role in [ROLE_SALES_MANAGER, "MANAGER"] or scope == "team":
+    if canonical_role in [ROLE_SALES_MANAGER, ROLE_BD_MANAGER, "MANAGER"] or scope == "team":
         team_emp_ids = get_team_employee_ids_from_user(user, db)
         if emp.id not in team_emp_ids:
             team_emp_ids.append(emp.id)
@@ -972,6 +1123,13 @@ def is_user_authorized_for_billing_doc(user: User, doc, db: Session, action: str
     Verifies if the authenticated user has permission to access (view, edit, download) a specific Quotation.
     """
     if not user or not doc:
+        return False
+
+    # Department isolation is checked before any role shortcut (including the
+    # Admin shortcut) so a normal Admin can never reach a BD quotation.
+    from services.business_development_service import can_access_quotation_document
+
+    if not can_access_quotation_document(user, doc, db):
         return False
 
     norm_role = (user.role or "").strip().upper()

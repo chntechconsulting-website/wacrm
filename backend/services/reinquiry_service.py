@@ -13,8 +13,41 @@ from models.activity import LeadActivity
 from utils.timezone import get_ist_now
 from utils.phone import normalize_email, normalize_phone
 from utils.lead_status import STATUS_NEW, canonical_new_status, normalize_lead_status
+from services.tenant_context import get_session_tenant
+from services.tenant_entitlements import assert_lead_quota
 
 logger = logging.getLogger("reinquiry_service")
+
+BD_DEPARTMENT = "BUSINESS_DEVELOPMENT"
+
+
+def _is_bd_department(department_id: Optional[Any]) -> bool:
+    return str(department_id or "").strip().upper() in (
+        "BUSINESS_DEVELOPMENT",
+        "BD",
+    )
+
+
+def _lead_department_matches(lead: Optional[Lead], department_id: Optional[Any]) -> bool:
+    """True when a matched lead belongs to the requested department scope."""
+    if lead is None or department_id is None:
+        return True
+    lead_is_bd = _is_bd_department(getattr(lead, "department_id", None))
+    return lead_is_bd == _is_bd_department(department_id)
+
+
+def _apply_lead_department_filter(query, department_id: Optional[Any]):
+    if department_id is None:
+        return query
+    if _is_bd_department(department_id):
+        return query.filter(Lead.department_id == BD_DEPARTMENT)
+    return query.filter(
+        or_(
+            Lead.department_id.is_(None),
+            Lead.department_id != BD_DEPARTMENT,
+        )
+    )
+
 
 class ReInquiryService:
     """
@@ -51,7 +84,8 @@ class ReInquiryService:
         phone: Optional[str] = None,
         email: Optional[str] = None,
         exclude_lead_ids: Optional[Any] = None,
-        lookup_cache: Optional["ReInquiryLookupCache"] = None
+        lookup_cache: Optional["ReInquiryLookupCache"] = None,
+        department_id: Optional[Any] = None,
     ) -> Optional[Lead]:
         """
         Searches for an existing lead or customer.
@@ -85,20 +119,35 @@ class ReInquiryService:
         # 1. Primary Match: Phone number
         if clean_phone and len(clean_phone) >= 7:
             from utils.phone import find_existing_lead_by_phone, find_existing_customer_by_phone
-            matched = find_existing_lead_by_phone(db, phone, exclude_lead_ids=excluded)
+            matched = find_existing_lead_by_phone(
+                db,
+                phone,
+                exclude_lead_ids=excluded,
+                department_id=department_id,
+            )
             if matched:
                 logger.info(f"Re-Inquiry match by PHONE: incoming '{phone}' matched Lead #{matched.id} ('{matched.phone}').")
                 return matched
 
             # Also check Customers table (converted customers who submit new inquiries)
-            matched_cust = find_existing_customer_by_phone(db, phone)
+            matched_cust = find_existing_customer_by_phone(
+                db, phone, department_id=department_id
+            )
             if matched_cust:
                 if matched_cust.converted_from_lead:
                     lead = db.query(Lead).filter(Lead.id == matched_cust.converted_from_lead).first()
-                    if lead and lead.id not in excluded:
+                    if (
+                        lead
+                        and lead.id not in excluded
+                        and _lead_department_matches(lead, department_id)
+                    ):
                         logger.info(f"Re-Inquiry match by CUSTOMER PHONE: Customer #{matched_cust.id} linked to Lead #{lead.id}.")
                         return lead
-                elif matched_cust.lead and matched_cust.lead.id not in excluded:
+                elif (
+                    matched_cust.lead
+                    and matched_cust.lead.id not in excluded
+                    and _lead_department_matches(matched_cust.lead, department_id)
+                ):
                     return matched_cust.lead
 
         # 2. Secondary Match: Email address (valid addresses only)
@@ -106,6 +155,7 @@ class ReInquiryService:
             email_query = db.query(Lead).filter(
                 func.lower(func.trim(Lead.email)) == clean_email
             )
+            email_query = _apply_lead_department_filter(email_query, department_id)
             if excluded:
                 email_query = email_query.filter(~Lead.id.in_(list(excluded)))
             email_lead = email_query.order_by(Lead.id.desc()).first()
@@ -121,10 +171,18 @@ class ReInquiryService:
             if cust:
                 if cust.converted_from_lead:
                     lead = db.query(Lead).filter(Lead.id == cust.converted_from_lead).first()
-                    if lead and lead.id not in excluded:
+                    if (
+                        lead
+                        and lead.id not in excluded
+                        and _lead_department_matches(lead, department_id)
+                    ):
                         logger.info(f"Re-Inquiry match by CUSTOMER EMAIL: Customer #{cust.id} linked to Lead #{lead.id}.")
                         return lead
-                elif cust.lead and cust.lead.id not in excluded:
+                elif (
+                    cust.lead
+                    and cust.lead.id not in excluded
+                    and _lead_department_matches(cust.lead, department_id)
+                ):
                     return cust.lead
 
         return None
@@ -137,7 +195,8 @@ class ReInquiryService:
         creator_name: Optional[str] = None,
         commit: bool = True,
         exclude_lead_ids: Optional[Any] = None,
-        lookup_cache: Optional["ReInquiryLookupCache"] = None
+        lookup_cache: Optional["ReInquiryLookupCache"] = None,
+        department_id: Optional[str] = None,
     ) -> Tuple[Lead, bool, LeadEnquiry]:
         """
         Processes an incoming enquiry.
@@ -157,12 +216,17 @@ class ReInquiryService:
 
         now = get_ist_now()
         assigned_to_id = enquiry_data.get("assigned_to")
+        # A missing department means "normal CRM" (Sales/Support/other legacy
+        # departments). It must never match an existing BD lead, otherwise a
+        # Meta/WhatsApp enquiry could be attached to a BD record.
+        match_department = department_id or "SALES"
         existing_lead = ReInquiryService.find_existing_lead(
             db,
             phone=raw_phone,
             email=raw_email,
             exclude_lead_ids=exclude_lead_ids,
-            lookup_cache=lookup_cache
+            lookup_cache=lookup_cache,
+            department_id=match_department,
         )
 
         if existing_lead:
@@ -218,6 +282,11 @@ class ReInquiryService:
                         lead_id=existing_lead.id,
                         performed_by=creator_emp_id,
                         activity_type="ASSIGNED",
+                        department=(
+                            BD_DEPARTMENT
+                            if _is_bd_department(existing_lead.department_id)
+                            else None
+                        ),
                         description=(
                             f"Lead assigned to {target_employee.name} "
                             "on re-inquiry"
@@ -298,6 +367,11 @@ class ReInquiryService:
                 lead_id=existing_lead.id,
                 performed_by=creator_emp_id,
                 activity_type="RE_INQUIRY",
+                department=(
+                    BD_DEPARTMENT
+                    if _is_bd_department(existing_lead.department_id)
+                    else None
+                ),
                 description=f"🔁 RE-INQUIRY #{existing_lead.reinquiry_count} received via {src}. Total Enquiries: {existing_lead.total_enquiries}{msg_snippet}",
                 created_at=now
             )
@@ -324,6 +398,8 @@ class ReInquiryService:
         req_notes = enquiry_data.get("requirement_notes") or enquiry_data.get("message")
 
         requested_status = canonical_new_status(enquiry_data.get("status"))
+
+        assert_lead_quota(db, get_session_tenant(db))
 
         new_lead = Lead(
             first_name=enquiry_data.get("first_name"),
@@ -367,6 +443,9 @@ class ReInquiryService:
             latest_enquiry_date=now,
             previous_sources=src,
             latest_source=src,
+            department_id=(
+                BD_DEPARTMENT if _is_bd_department(department_id) else None
+            ),
             created_at=now,
             updated_at=now
         )
@@ -392,6 +471,11 @@ class ReInquiryService:
             lead_id=new_lead.id,
             performed_by=creator_emp_id,
             activity_type="CREATED",
+            department=(
+                BD_DEPARTMENT
+                if _is_bd_department(new_lead.department_id)
+                else None
+            ),
             description=f"New enquiry created from {src}" + (f" by {creator_name}" if creator_name else "") + (f": {req_notes}" if req_notes else "."),
             created_at=now
         )
@@ -432,8 +516,9 @@ class ReInquiryLookupCache:
     SQL ``ORDER BY id DESC`` behaviour.
     """
 
-    def __init__(self, db: Session, phones=None, emails=None):
+    def __init__(self, db: Session, phones=None, emails=None, department_id=None):
         self.db = db
+        self.department_id = department_id
         self.wanted_phones = {
             normalize_phone(value) for value in (phones or []) if value
         }
@@ -459,6 +544,7 @@ class ReInquiryLookupCache:
         lead_query = self.db.query(
             Lead.id, Lead.phone, Lead.whatsapp_number, Lead.email
         ).order_by(Lead.id.asc())
+        lead_query = _apply_lead_department_filter(lead_query, self.department_id)
         for lead_id, phone, whatsapp, email in lead_query.yield_per(2000):
             if self.wanted_phones:
                 for raw in (phone, whatsapp):
@@ -475,7 +561,12 @@ class ReInquiryLookupCache:
             Customer.phone,
             Customer.email,
             Customer.converted_from_lead,
+        ).join(
+            Lead, Lead.id == Customer.converted_from_lead
         ).order_by(Customer.id.asc())
+        customer_query = _apply_lead_department_filter(
+            customer_query, self.department_id
+        )
         for _customer_id, phone, email, converted_from_lead in customer_query.yield_per(2000):
             if converted_from_lead is None:
                 continue

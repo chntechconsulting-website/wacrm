@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from fastapi import APIRouter, Depends, Query, UploadFile, File, HTTPException, status
 from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.orm import Session, selectinload
-from sqlalchemy import or_, desc, asc, func, select, case, text
+from sqlalchemy import and_, or_, desc, asc, func, select, case, text
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import DataError, IntegrityError
 from typing import List, Optional
@@ -73,9 +73,11 @@ from services.support_service import (
     serialize_poc,
 )
 from services.hierarchy_service import (
+    DEPT_BUSINESS_DEVELOPMENT,
     get_team_employee_ids_from_user,
     normalize_role,
     ROLE_ADMIN,
+    ROLE_BD_MANAGER,
     ROLE_SALES_MANAGER,
     ROLE_SALES_EXECUTIVE,
     ROLE_SUPPORT_MANAGER,
@@ -88,6 +90,19 @@ from services.excel_service import (
     generate_error_rows_excel
 )
 from services.activity_visibility_service import can_view_activity
+from services.business_development_service import (
+    apply_call_log_department_scope,
+    apply_followup_department_scope,
+    apply_lead_department_scope,
+    bd_lead_id_subquery,
+    can_access_lead_department,
+    employee_is_bd,
+    ensure_lead_department_access,
+    get_bd_scope_employee_ids,
+    is_bd_special_admin,
+    lead_belongs_to_bd,
+    user_is_bd,
+)
 from utils.support_status import (
     InvalidSupportStatusError,
     require_support_status,
@@ -136,6 +151,17 @@ def _employee_user_is_active(emp: Employee, db: Session) -> bool:
         return True
     user = db.query(User).filter(User.id == emp.user_id).first()
     return bool(user and user.is_active)
+
+
+def _query_bool(value, default: bool = False) -> bool:
+    """Normalize a FastAPI boolean query parameter for direct function calls.
+
+    FastAPI resolves ``Query(False)`` to a real bool for HTTP requests. Tests
+    and internal callers may invoke the function directly, where the default is
+    still the ``Query`` object; treating that as truthy would silently enable a
+    BD-only scope.
+    """
+    return value if isinstance(value, bool) else default
 
 
 def is_active_sales_manager(emp: Optional[Employee], db: Session) -> bool:
@@ -694,6 +720,9 @@ def build_lead_out(
             if conversion_event and conversion_event.changed_by_employee else None
         ),
         support_handoff_id=support_handoff_id,
+        department_id=getattr(lead, "department_id", None),
+        is_bd=(getattr(lead, "department_id", None) or "").strip().upper()
+        in ("BUSINESS_DEVELOPMENT", "BD"),
         activities=activities_out,
         assignments=assignments_out,
         enquiries=enquiries_out
@@ -767,9 +796,11 @@ def list_leads(
     limit: Optional[int] = Query(None, description="Legacy page size: used with `skip`, or as the page size when `page` is provided"),
     page: Optional[int] = Query(None, ge=1, description="1-based page number (server-side pagination)"),
     page_size: Optional[int] = Query(None, ge=1, le=1000, description="Records per page, used together with `page`"),
+    bd_only: Optional[bool] = Query(False, description="Return only Business Development leads (BD users and BD special admins only)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    bd_only = _query_bool(bd_only)
     query = db.query(Lead)
     current_emp = get_employee_for_user(current_user, db)
 
@@ -786,6 +817,13 @@ def list_leads(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: You do not have permission to view leads."
         )
+
+    # Department half of the scope. BD users can only ever see BD leads; every
+    # other user is excluded from BD leads unless they are the BD special admin
+    # explicitly asking for the BD section.
+    query = apply_lead_department_scope(
+        query, current_user, db, bd_only=bool(bd_only)
+    )
 
     eff_assigned_to = assigned_to_filter if assigned_to_filter is not None else assigned_to
 
@@ -966,14 +1004,26 @@ def list_leads(
 @router.get("/stats")
 def get_leads_stats(
     only_my: Optional[bool] = Query(False),
+    bd_only: Optional[bool] = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    bd_only = _query_bool(bd_only)
+    only_my = _query_bool(only_my)
     current_emp = get_employee_for_user(current_user, db)
     
-    base_query = db.query(Lead)
-    call_logs_query = db.query(CallLog)
-    followups_query = db.query(Followup).join(Lead, Followup.lead_id == Lead.id)
+    base_query = apply_lead_department_scope(
+        db.query(Lead), current_user, db, bd_only=bd_only
+    )
+    call_logs_query = apply_call_log_department_scope(
+        db.query(CallLog), current_user, db, bd_only=bd_only
+    )
+    followups_query = apply_followup_department_scope(
+        db.query(Followup).join(Lead, Followup.lead_id == Lead.id),
+        current_user,
+        db,
+        bd_only=bd_only,
+    )
 
     scope = get_user_view_scope(current_user, "leads", db)
 
@@ -1067,29 +1117,42 @@ def get_leads_stats(
     won_count = int(metrics.won_count or 0)
     my_count = int(metrics.my_count or 0)
 
-    # Calculate call logs count strictly scoped by user call permissions
+    # Calculate call logs count strictly scoped by user call permissions and
+    # by the BD/non-BD department split already applied above.
     authorized_call_emps = get_authorized_call_employee_ids(current_user, db)
     if authorized_call_emps is not None:
         if len(authorized_call_emps) == 0:
             call_logs_count = 0
         elif len(authorized_call_emps) == 1:
-            call_logs_count = db.query(CallLog).filter(CallLog.employee_id == authorized_call_emps[0]).count()
+            call_logs_count = call_logs_query.filter(
+                CallLog.employee_id == authorized_call_emps[0]
+            ).count()
         else:
-            call_logs_count = db.query(CallLog).filter(CallLog.employee_id.in_(authorized_call_emps)).count()
+            call_logs_count = call_logs_query.filter(
+                CallLog.employee_id.in_(authorized_call_emps)
+            ).count()
     else:
-        call_logs_count = db.query(CallLog).count()
+        call_logs_count = call_logs_query.count()
 
     followups_count = followups_query.filter(Followup.status == "Pending").count()
 
     support_count = 0
     norm_role = normalize_role(current_user.role)
     if norm_role in [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE, ROLE_ADMIN]:
+        from models.workflow import SupportHandoff
+
         support_lead_ids = get_support_authorized_lead_ids(current_user, db)
         if support_lead_ids is not None:
-            support_count = len(support_lead_ids)
+            support_query = db.query(Lead.id).filter(
+                Lead.id.in_(support_lead_ids)
+            )
         else:
-            from models.workflow import SupportHandoff
-            support_count = db.query(SupportHandoff.lead_id).distinct().count()
+            support_query = db.query(Lead.id).join(
+                SupportHandoff, SupportHandoff.lead_id == Lead.id
+            )
+        support_count = apply_lead_department_scope(
+            support_query, current_user, db
+        ).distinct().count()
 
     return {
         "allLeads": all_count,
@@ -1120,14 +1183,21 @@ def list_my_leads(
     limit: Optional[int] = Query(None, description="Legacy page size: used with `skip`, or as the page size when `page` is provided"),
     page: Optional[int] = Query(None, ge=1, description="1-based page number (server-side pagination)"),
     page_size: Optional[int] = Query(None, ge=1, le=1000, description="Records per page, used together with `page`"),
+    bd_only: Optional[bool] = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    bd_only = _query_bool(bd_only)
     current_emp = get_employee_for_user(current_user, db)
     if not current_emp:
         return empty_leads_response(page, page_size, skip, limit)
     
-    query = db.query(Lead).filter(Lead.assigned_to == current_emp.id)
+    query = apply_lead_department_scope(
+        db.query(Lead).filter(Lead.assigned_to == current_emp.id),
+        current_user,
+        db,
+        bd_only=bd_only,
+    )
 
     if search:
         clean_s = search.strip()
@@ -1223,7 +1293,13 @@ IMPORT_REVOKE_ALLOWED_CHILD_TABLES = {
 
 
 def _lead_fk_blockers(db: Session, lead_ids: List[int], allowed_tables: set) -> List[str]:
-    """Return non-empty lead references outside the import-created child tables."""
+    """Return non-empty lead references outside the import-created child tables.
+
+    This is an integrity check, not a tenant-owned row read. The raw SQL stays
+    intentionally unscoped: a reference owned by any tenant must block the
+    delete so the database can never be left with a dangling foreign key. It
+    only returns table/column names and counts, never row contents.
+    """
     if not lead_ids:
         return []
 
@@ -1329,12 +1405,17 @@ def _parse_import_audit_counts(details: Optional[str]):
 @router.post("/import")
 async def import_leads_excel(
     file: UploadFile = File(...),
+    bd: Optional[bool] = Query(False, description="Import leads into the Business Development department"),
+    assigned_to: Optional[int] = Query(None, description="BD employee who owns new BD import leads (BD special admin only)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("leads", "create"))
 ):
     # Bulk import is a bulk lead-create operation, so it uses the same dynamic
     # permission as single lead creation instead of a hardcoded role list. Sales
     # executives (and any custom role granted leads:create) can therefore import.
+    bd = _query_bool(bd)
+    if not isinstance(assigned_to, int) or isinstance(assigned_to, bool):
+        assigned_to = None
     if not (file.filename.endswith('.xlsx') or file.filename.endswith('.xls')):
         raise HTTPException(status_code=400, detail="Invalid file type. Please upload an Excel (.xlsx) file.")
 
@@ -1355,6 +1436,34 @@ async def import_leads_excel(
     importer_id = importer.id
     importer_name = importer.name or current_user.username
 
+    is_bd_importer = user_is_bd(current_user, db)
+    is_special_admin = is_bd_special_admin(current_user, db)
+    import_as_bd = is_bd_importer or (bool(bd) and is_special_admin)
+    if bool(bd) and not import_as_bd:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: you cannot import Business Development leads.",
+        )
+
+    import_department = DEPT_BUSINESS_DEVELOPMENT if import_as_bd else None
+    owner_id = importer_id
+    owner_name = importer_name
+    if import_as_bd and not is_bd_importer:
+        # A BD special admin is not itself a BD employee. The new BD leads must
+        # be owned by an explicit BD employee in the BD scope.
+        bd_scope_ids = set(get_bd_scope_employee_ids(current_user, db))
+        if not assigned_to or assigned_to not in bd_scope_ids:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Select an active Business Development employee to own the "
+                    "imported BD leads."
+                ),
+            )
+        owner = db.query(Employee).filter(Employee.id == assigned_to).first()
+        owner_id = owner.id
+        owner_name = owner.name or current_user.username
+
     try:
         results = parse_and_validate_excel_leads(contents, db)
     except Exception as e:
@@ -1373,6 +1482,7 @@ async def import_leads_excel(
         db,
         phones=[lead_data.get("phone") for lead_data in valid_leads],
         emails=[lead_data.get("email") for lead_data in valid_leads],
+        department_id=import_department or "SALES",
     )
 
     # Every lead created by this import. They are excluded from duplicate
@@ -1391,6 +1501,7 @@ async def import_leads_excel(
             # owner is never changed by an import; new leads are assigned to
             # the importer immediately below.
             lead_data["assigned_to"] = None
+            lead_data["department_id"] = import_department
             lead, is_reinquiry, enq = ReInquiryService.register_enquiry(
                 db=db,
                 enquiry_data=lead_data,
@@ -1398,23 +1509,25 @@ async def import_leads_excel(
                 creator_name=importer_name,
                 commit=False,
                 exclude_lead_ids=created_lead_ids,
-                lookup_cache=lookup_cache
+                lookup_cache=lookup_cache,
+                department_id=import_department,
             )
             if is_reinquiry:
                 reinquiry_count += 1
             else:
-                # The importer is the only valid owner for a new imported lead.
+                # The importer (or the BD employee chosen by a BD special
+                # admin) is the only valid owner for a new imported lead.
                 # This assignment happens before commit, so no auto-assignment
                 # job or retry can ever see it as unassigned.
-                lead.assigned_to = importer_id
-                lead.assigned_by = importer_id
+                lead.assigned_to = owner_id
+                lead.assigned_by = owner_id
                 lead.assigned_at = now
                 if normalize_lead_status(lead.status) in {"", STATUS_NEW}:
                     lead.status = "ASSIGNED"
                 db.add(LeadAssignment(
                     lead_id=lead.id,
-                    assigned_to=importer_id,
-                    assigned_by=importer_id,
+                    assigned_to=owner_id,
+                    assigned_by=owner_id,
                     assigned_at=now,
                     assignment_method="EXCEL_IMPORT",
                     notes="Assigned to the importing employee during Excel import"
@@ -1431,8 +1544,9 @@ async def import_leads_excel(
                 filename=file.filename,
                 uploaded_by_id=current_user.id,
                 uploaded_by_username=current_user.username,
-                imported_by=importer_id,
-                imported_by_name=importer_name,
+                imported_by=owner_id,
+                imported_by_name=owner_name,
+                department_id=import_department,
                 total_rows=results["total_rows"],
                 imported_count=created_count,
                 reinquiry_count=reinquiry_count,
@@ -1477,8 +1591,9 @@ async def import_leads_excel(
     return {
         "filename": file.filename,
         "batch_id": import_batch.id if import_batch else None,
-        "imported_by": importer_id,
-        "imported_by_name": importer_name,
+        "imported_by": owner_id,
+        "imported_by_name": owner_name,
+        "department_id": import_department,
         "total_rows": results["total_rows"],
         "imported": created_count,
         "reinquiries": reinquiry_count,
@@ -1500,12 +1615,41 @@ def download_import_errors(invalid_rows: List[dict]):
 @router.get("/import/batches")
 def list_excel_import_batches(
     limit: int = Query(50, ge=1, le=200),
+    bd_only: Optional[bool] = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("leads", "view"))
 ):
     """Recent Excel/CSV import batches with live remaining-lead counts."""
+    bd_only = _query_bool(bd_only)
+    if not isinstance(limit, int):
+        limit = 50
+    batch_query = db.query(ExcelImportBatch)
+    if is_bd_special_admin(current_user, db):
+        if bd_only:
+            batch_query = batch_query.filter(
+                ExcelImportBatch.department_id == DEPT_BUSINESS_DEVELOPMENT
+            )
+        else:
+            batch_query = batch_query.filter(
+                or_(
+                    ExcelImportBatch.department_id.is_(None),
+                    ExcelImportBatch.department_id != DEPT_BUSINESS_DEVELOPMENT,
+                )
+            )
+    elif user_is_bd(current_user, db):
+        batch_query = batch_query.filter(
+            ExcelImportBatch.department_id == DEPT_BUSINESS_DEVELOPMENT
+        )
+    else:
+        batch_query = batch_query.filter(
+            or_(
+                ExcelImportBatch.department_id.is_(None),
+                ExcelImportBatch.department_id != DEPT_BUSINESS_DEVELOPMENT,
+            )
+        )
+
     batches = (
-        db.query(ExcelImportBatch)
+        batch_query
         .order_by(
             ExcelImportBatch.created_at.desc(),
             ExcelImportBatch.id.desc(),
@@ -1571,6 +1715,11 @@ def adopt_legacy_excel_import_batch(
                 "Only an administrator or a user with lead approval permission "
                 "can adopt a legacy Excel import."
             ),
+        )
+    if user_is_bd(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="BD users cannot adopt legacy non-BD import batches.",
         )
 
     filename = (payload.filename or "").strip()
@@ -1668,6 +1817,10 @@ def adopt_legacy_excel_import_batch(
             Lead.import_batch_id.is_(None),
             Lead.created_at >= created_from,
             Lead.created_at <= created_to,
+            or_(
+                Lead.department_id.is_(None),
+                Lead.department_id != DEPT_BUSINESS_DEVELOPMENT,
+            ),
             or_(Lead.is_reinquiry.is_(False), Lead.is_reinquiry.is_(None)),
         )
         .order_by(Lead.id.asc())
@@ -1799,6 +1952,21 @@ def revoke_excel_import_batch(
     )
     if not batch:
         raise HTTPException(status_code=404, detail="Excel import batch not found")
+
+    batch_is_bd = (
+        (batch.department_id or "").strip().upper()
+        == DEPT_BUSINESS_DEVELOPMENT
+    )
+    if batch_is_bd and not (user_is_bd(current_user, db) or is_bd_special_admin(current_user, db)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this batch belongs to Business Development.",
+        )
+    if not batch_is_bd and user_is_bd(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: BD users cannot revoke non-BD import batches.",
+        )
 
     batch_status = (batch.status or "ACTIVE").upper()
     if batch_status == "REVOKED":
@@ -2017,6 +2185,7 @@ def revoke_excel_import_batch(
 @router.post("/", response_model=LeadOut, status_code=status.HTTP_201_CREATED)
 def create_lead(
     lead_in: LeadCreate,
+    bd: Optional[bool] = Query(False, description="Create this lead in the Business Development department"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("leads", "create"))
 ):
@@ -2024,7 +2193,23 @@ def create_lead(
     creator_emp_id = current_emp.id if current_emp else None
     creator_name = current_emp.name if current_emp else current_user.username
 
+    bd = _query_bool(bd)
+    is_bd_creator = user_is_bd(current_user, db)
+    is_special_admin = is_bd_special_admin(current_user, db)
+    create_as_bd = is_bd_creator or (bool(bd) and is_special_admin)
+    if bool(bd) and not create_as_bd:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: you cannot create Business Development leads.",
+        )
+
     lead_data = lead_in.dict()
+    # Department ownership is always decided by the backend. A client-supplied
+    # value can never move a lead into or out of BD.
+    lead_data.pop("department_id", None)
+    lead_data["department_id"] = (
+        DEPT_BUSINESS_DEVELOPMENT if create_as_bd else None
+    )
     trial_start = lead_data.get("trial_start_date")
     trial_end = lead_data.get("trial_end_date")
     if trial_start and trial_end and trial_end < trial_start:
@@ -2035,50 +2220,86 @@ def create_lead(
     # Users without assign permission can only assign to themselves on creation
     has_assign_permission = user_has_permission(current_user, "leads", "assign", db)
     target_id = lead_data.get("assigned_to")
-    if not has_assign_permission:
-        lead_data["assigned_to"] = creator_emp_id
-    elif target_id:
-        # The logged-in creator is always a valid default owner for the lead
-        # they are creating. Any other manual Sales assignment remains
-        # Manager-only: Sales Executives, Support users, Admins and inactive
-        # employees are rejected explicitly.
-        target_emp = db.query(Employee).filter(Employee.id == target_id).first()
-        if not target_emp:
-            raise HTTPException(status_code=404, detail="Target employee not found")
-        is_creator_self_assignment = (
-            creator_emp_id is not None and target_emp.id == creator_emp_id
-        )
-        if not is_creator_self_assignment and not is_active_sales_manager(target_emp, db):
+    if create_as_bd:
+        bd_scope_ids = set(get_bd_scope_employee_ids(current_user, db))
+        if not has_assign_permission:
+            lead_data["assigned_to"] = creator_emp_id
+        elif target_id:
+            target_emp = db.query(Employee).filter(Employee.id == target_id).first()
+            if not target_emp:
+                raise HTTPException(status_code=404, detail="Target employee not found")
+            if target_emp.id not in bd_scope_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "A Business Development lead can only be assigned to a "
+                        "BD employee in your scope."
+                    ),
+                )
+        else:
+            lead_data["assigned_to"] = creator_emp_id
+
+        if not lead_data.get("assigned_to") or (
+            lead_data["assigned_to"] not in bd_scope_ids
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
-                    "Manual Sales assignment allows only the logged-in creator "
-                    "or an active Sales Manager. Other employees are not eligible."
-                )
+                    "Select an active Business Development employee for this "
+                    "BD lead."
+                ),
             )
     else:
-        # No assignee was sent by the browser. A lead created through this
-        # authenticated manual endpoint always belongs to its creator. This is
-        # the server-side guarantee that a manual lead is never left in the
-        # unassigned 1-hour timeout queue, even when the client omitted the
-        # field or the auth profile had not finished loading.
-        lead_data["assigned_to"] = creator_emp_id
-
-    if not lead_data.get("assigned_to"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "Your login is not linked to an employee record, so this lead "
-                "cannot be assigned. Please contact an administrator."
+        if not has_assign_permission:
+            lead_data["assigned_to"] = creator_emp_id
+        elif target_id:
+            # The logged-in creator is always a valid default owner for the lead
+            # they are creating. Any other manual Sales assignment remains
+            # Manager-only: Sales Executives, Support users, Admins and inactive
+            # employees are rejected explicitly.
+            target_emp = db.query(Employee).filter(Employee.id == target_id).first()
+            if not target_emp:
+                raise HTTPException(status_code=404, detail="Target employee not found")
+            if employee_is_bd(target_emp):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="A normal Sales lead cannot be assigned to a BD employee.",
+                )
+            is_creator_self_assignment = (
+                creator_emp_id is not None and target_emp.id == creator_emp_id
             )
-        )
+            if not is_creator_self_assignment and not is_active_sales_manager(target_emp, db):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "Manual Sales assignment allows only the logged-in creator "
+                        "or an active Sales Manager. Other employees are not eligible."
+                    )
+                )
+        else:
+            # No assignee was sent by the browser. A lead created through this
+            # authenticated manual endpoint always belongs to its creator. This is
+            # the server-side guarantee that a manual lead is never left in the
+            # unassigned 1-hour timeout queue, even when the client omitted the
+            # field or the auth profile had not finished loading.
+            lead_data["assigned_to"] = creator_emp_id
+
+        if not lead_data.get("assigned_to"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Your login is not linked to an employee record, so this lead "
+                    "cannot be assigned. Please contact an administrator."
+                )
+            )
 
     lead, is_reinquiry, enq = ReInquiryService.register_enquiry(
         db=db,
         enquiry_data=lead_data,
         creator_emp_id=creator_emp_id,
         creator_name=creator_name,
-        commit=True
+        commit=True,
+        department_id=lead_data.get("department_id"),
     )
 
     action_str = "RE_INQUIRY_CREATED" if is_reinquiry else "LEAD_CREATE"
@@ -2140,7 +2361,7 @@ def get_support_assigned_leads(
 
     authorized_lead_ids = get_support_authorized_lead_ids(current_user, db)
 
-    query = db.query(Lead)
+    query = apply_lead_department_scope(db.query(Lead), current_user, db)
 
     if authorized_lead_ids is not None:
         if not authorized_lead_ids:
@@ -2475,6 +2696,7 @@ def get_lead_purchase_details(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     if norm_role != ROLE_ADMIN and not is_support_lead_authorized(lead, current_user, db):
         raise HTTPException(
@@ -2650,15 +2872,51 @@ def get_sales_managers(
 
 @router.get("/assignees")
 def get_lead_assignees(
+    bd_only: Optional[bool] = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Return active Sales employees available for bulk lead assignment.
+    """Return active employees available for lead assignment.
 
-    The bulk-assignment modal distributes a batch across the Sales team, so
-    Sales Managers and Sales Executives are both valid owners. Support,
-    Finance, Admin and inactive employees are never returned.
+    Normal Sales assignment returns only Sales employees. The BD section
+    (``bd_only=true``) returns only BD employees in the authenticated user's
+    BD scope, so a BD lead can never be assigned to a Sales/Support employee.
     """
+    bd_only = _query_bool(bd_only)
+    wants_bd = bd_only or user_is_bd(current_user, db)
+    if bd_only and not (
+        user_is_bd(current_user, db) or is_bd_special_admin(current_user, db)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Business Development access is required.",
+        )
+
+    if wants_bd:
+        scope_ids = get_bd_scope_employee_ids(current_user, db)
+        if not scope_ids:
+            return []
+        employees = (
+            db.query(Employee)
+            .filter(
+                Employee.id.in_(scope_ids),
+                Employee.status == "ACTIVE",
+            )
+            .order_by(Employee.name.asc())
+            .all()
+        )
+        return [
+            {
+                "id": emp.id,
+                "name": emp.name,
+                "role": emp.role,
+                "department": emp.department,
+                "manager_id": emp.manager_id,
+                "status": emp.status,
+            }
+            for emp in employees
+        ]
+
     employees = (
         db.query(Employee)
         .filter(Employee.status == "ACTIVE")
@@ -2668,6 +2926,8 @@ def get_lead_assignees(
 
     result = []
     for emp in employees:
+        if employee_is_bd(emp):
+            continue
         if not is_active_sales_employee(emp, db):
             continue
         result.append({
@@ -2771,6 +3031,7 @@ def assign_support_lead(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     new_agent_id = payload.get("assigned_agent_id")
     if not new_agent_id:
@@ -2957,6 +3218,7 @@ def get_support_assignment(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     if norm_role != ROLE_ADMIN and not is_support_lead_authorized(lead, current_user, db):
         raise HTTPException(
@@ -3059,6 +3321,7 @@ def update_support_lead_status(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     from models.workflow import SupportHandoff
 
@@ -3113,6 +3376,7 @@ def get_lead(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     norm_role = normalize_role(current_user.role)
     if norm_role in [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE]:
@@ -3159,6 +3423,7 @@ def update_lead(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     norm_role = normalize_role(current_user.role)
     if norm_role in [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE]:
@@ -3515,15 +3780,6 @@ def bulk_assign_leads(
     target_emp = db.query(Employee).filter(Employee.id == assign_req.assigned_to).first()
     if not target_emp:
         raise HTTPException(status_code=404, detail="Target employee not found")
-    if not is_active_sales_employee(target_emp, db):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "Bulk assignment allows only active Sales Managers and Sales "
-                "Executives. Support, Finance, Admin and inactive employees "
-                "are not eligible."
-            )
-        )
 
     leads = (
         db.query(Lead)
@@ -3543,6 +3799,57 @@ def bulk_assign_leads(
                 "No leads were assigned."
             )
         )
+
+    # Department isolation for bulk mutation. Every selected lead must be
+    # accessible to the authenticated user, so a normal manager cannot assign
+    # a BD lead by guessing its id and a BD user cannot touch Sales/Support
+    # leads. Validation is still all-or-nothing.
+    for lead in leads:
+        ensure_lead_department_access(lead, current_user, db)
+
+    bd_lead_ids = {lead.id for lead in leads if lead_belongs_to_bd(lead)}
+    if bd_lead_ids and len(bd_lead_ids) != len(leads):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "A bulk assignment cannot mix Business Development and Sales "
+                "leads. No leads were assigned."
+            ),
+        )
+
+    if bd_lead_ids:
+        # BD leads only move inside the actor's BD team. The special admin can
+        # assign to any active BD employee; a BD Manager only to their team.
+        bd_scope_ids = set(get_bd_scope_employee_ids(current_user, db))
+        if (
+            not employee_is_bd(target_emp)
+            or target_emp.id not in bd_scope_ids
+            or not _employee_user_is_active(target_emp, db)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Business Development leads can only be bulk assigned to "
+                    "an active Business Development employee in your team."
+                ),
+            )
+    else:
+        if user_is_bd(current_user, db):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Access denied: this lead belongs to another department."
+                ),
+            )
+        if not is_active_sales_employee(target_emp, db):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Bulk assignment allows only active Sales Managers and Sales "
+                    "Executives. Support, Finance, Admin and inactive employees "
+                    "are not eligible."
+                )
+            )
 
     current_emp = get_employee_for_user(current_user, db)
     assigner_id = current_emp.id if current_emp else None
@@ -3610,6 +3917,7 @@ def assign_lead(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     target_emp = db.query(Employee).filter(Employee.id == assign_req.assigned_to).first()
     if not target_emp:
@@ -3680,6 +3988,7 @@ def change_lead_status(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     current_emp = get_employee_for_user(current_user, db)
     emp_id = current_emp.id if current_emp else None
@@ -3815,6 +4124,7 @@ def retry_channel_partner_sync(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
     if not lead.channel_partner_lead_id:
         raise HTTPException(
             status_code=400,
@@ -3854,6 +4164,11 @@ def get_lead_proformas_list(
     """
     Fetches proforma invoices for this lead/deal for the Proforma-Driven WON handoff workflow.
     """
+    lead = db.query(Lead).filter(Lead.id == lead_id).first()
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
+
     from services.workflow_service import WorkflowService
     try:
         return WorkflowService.get_lead_proforma_invoices(db=db, lead_id=lead_id)
@@ -3886,6 +4201,13 @@ def mark_deal_won_with_support_manager(
     can_edit = user_has_permission(current_user, "leads", "edit", db) or current_user.role in ["ADMIN", "MANAGER", "SALES"]
     if not can_edit:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to mark this deal as WON.")
+
+    # Enforce department isolation before the workflow mutates anything. A
+    # missing/out-of-scope lead is reported by the workflow service below,
+    # which keeps the existing 400 contract for callers.
+    lead = db.query(Lead).filter(Lead.id == lead_id).first()
+    if lead is not None:
+        ensure_lead_department_access(lead, current_user, db)
 
     try:
         from services.workflow_service import WorkflowService
@@ -3923,9 +4245,9 @@ def convert_deal_to_support(
     """
     Explicitly convert a WON deal to the Support onboarding queue.
 
-    Restricted to Admin and Sales Managers. The conversion records the
-    converter and timestamp but never assigns Support; a Support Manager/Admin
-    performs that as a separate step.
+    Finance payment confirmation is validated first. The responsible Sales
+    owner, their Sales Manager, or an Admin may perform the conversion. Support
+    is notified only after this action succeeds.
     """
     if _is_support_actor(current_user):
         raise HTTPException(
@@ -3934,6 +4256,13 @@ def convert_deal_to_support(
         )
 
     note = (payload or {}).get("note") if isinstance(payload, dict) else None
+    # Enforce department isolation before the workflow mutates anything. A
+    # missing/out-of-scope lead is reported by the workflow service below,
+    # which keeps the existing 400 contract for callers.
+    lead = db.query(Lead).filter(Lead.id == lead_id).first()
+    if lead is not None:
+        ensure_lead_department_access(lead, current_user, db)
+
     from services.workflow_service import WorkflowService
     try:
         result = WorkflowService.convert_to_support(
@@ -3977,6 +4306,7 @@ def update_won_deal_amount(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Deal / Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     new_amount = payload.get("amount")
     if new_amount is None:
@@ -4029,6 +4359,7 @@ def add_lead_note(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     current_emp = get_employee_for_user(current_user, db)
     emp_id = current_emp.id if current_emp else None
@@ -4069,6 +4400,7 @@ def delete_lead(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     norm_role = normalize_role(current_user.role)
     if norm_role in [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE]:
@@ -4105,6 +4437,7 @@ def get_lead_assignments(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
     
     assignments = db.query(LeadAssignment).filter(LeadAssignment.lead_id == lead_id).order_by(desc(LeadAssignment.assigned_at)).all()
     out = []
@@ -4196,13 +4529,35 @@ def get_lead_waquote_documents(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     from models.quotation import Quotation
     filters = [Quotation.lead_id == lead.id]
-    if lead.phone and len(lead.phone.strip()) >= 7:
-        filters.append(Quotation.phone.ilike(f"%{lead.phone.strip()[-10:]}%"))
-    if lead.email and "@" in lead.email:
-        filters.append(Quotation.email == lead.email.strip())
+    # Phone/email matching recovers quotations created before a lead link was
+    # stored. It must never cross the BD boundary, so unattached or
+    # other-department documents are excluded from these fallbacks.
+    if not lead_belongs_to_bd(lead):
+        bd_lead_ids = bd_lead_id_subquery(db)
+        if lead.phone and len(lead.phone.strip()) >= 7:
+            filters.append(
+                and_(
+                    Quotation.phone.ilike(f"%{lead.phone.strip()[-10:]}%"),
+                    or_(
+                        Quotation.lead_id.is_(None),
+                        ~Quotation.lead_id.in_(bd_lead_ids),
+                    ),
+                )
+            )
+        if lead.email and "@" in lead.email:
+            filters.append(
+                and_(
+                    Quotation.email == lead.email.strip(),
+                    or_(
+                        Quotation.lead_id.is_(None),
+                        ~Quotation.lead_id.in_(bd_lead_ids),
+                    ),
+                )
+            )
 
     records = db.query(Quotation).filter(or_(*filters)).order_by(desc(Quotation.created_at)).all()
     formatted = []
@@ -4237,6 +4592,7 @@ def sync_lead_waquote_status(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     from models.quotation import Quotation
     doc = None
@@ -4254,6 +4610,27 @@ def sync_lead_waquote_status(
         doc = db.query(Quotation).filter(Quotation.doc_number == lead.quotetask_quotation_number).first()
     if not doc:
         doc = db.query(Quotation).filter(Quotation.lead_id == lead.id).order_by(desc(Quotation.created_at)).first()
+
+    if doc:
+        # A caller-supplied document id must never bridge departments. BD leads
+        # may only sync their own BD documents; normal leads may not adopt a
+        # document that belongs to a BD lead.
+        doc_lead = (
+            db.query(Lead).filter(Lead.id == doc.lead_id).first()
+            if getattr(doc, "lead_id", None)
+            else None
+        )
+        if lead_belongs_to_bd(lead):
+            if not doc.lead_id or doc.lead_id != lead.id:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Quotation not found for this lead",
+                )
+        elif doc_lead is not None and lead_belongs_to_bd(doc_lead):
+            raise HTTPException(
+                status_code=404,
+                detail="Quotation not found for this lead",
+            )
 
     if doc:
         lead.quotetask_quotation_id = str(doc.id)
@@ -4274,6 +4651,17 @@ def create_lead_quotetask_quotation(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
+
+    # Business Development is a separate department with no quotation access.
+    if user_is_bd(current_user, db):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Access denied: the Quotation module is not available to the "
+                "Business Development department. Use Document Sign instead."
+            ),
+        )
     
     current_emp = get_employee_for_user(current_user, db)
     if current_user.role == "EMPLOYEE" and current_emp and lead.assigned_to != current_emp.id:
@@ -4299,6 +4687,17 @@ def download_lead_quotation(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
+
+    # Business Development is a separate department with no quotation access.
+    if user_is_bd(current_user, db):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Access denied: the Quotation module is not available to the "
+                "Business Development department. Use Document Sign instead."
+            ),
+        )
 
     current_emp = get_employee_for_user(current_user, db)
     norm_role = (current_user.role or "").strip().upper()
@@ -4386,6 +4785,7 @@ def download_lead_proforma(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     current_emp = get_employee_for_user(current_user, db)
     norm_role = (current_user.role or "").strip().upper()
@@ -4461,6 +4861,7 @@ def download_lead_tax_invoice(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    ensure_lead_department_access(lead, current_user, db)
 
     from models.quotation import Quotation
     doc = db.query(Quotation).filter(Quotation.lead_id == lead.id, Quotation.doc_type == "invoice").order_by(desc(Quotation.created_at)).first()

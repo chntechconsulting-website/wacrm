@@ -35,6 +35,12 @@ SYSTEM_MODULES = [
         "description": "Individual points of contact and stakeholders"
     },
     {
+        "key": "document_sign",
+        "label": "Document Sign",
+        "category": "Business Development",
+        "description": "Business Development document signing requests, previews, and signed copies"
+    },
+    {
         "key": "quotations",
         "label": "Quotations",
         "category": "Billing & Finance",

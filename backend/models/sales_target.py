@@ -2,8 +2,9 @@ from sqlalchemy import Column, Integer, Float, String, DateTime, ForeignKey, Uni
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
-class SalesTarget(Base):
+class SalesTarget(TenantMixin, Base):
     __tablename__ = "sales_targets"
 
     id = Column(Integer, primary_key=True, index=True)

@@ -15,6 +15,11 @@ from services.hierarchy_service import (
     ROLE_SALES_MANAGER,
     normalize_role,
 )
+from services.tenant_context import (
+    distinct_tenant_ids,
+    get_session_tenant,
+    tenant_scope,
+)
 from utils.lead_status import STATUS_NEW, normalize_lead_status
 from utils.timezone import get_ist_now
 
@@ -69,22 +74,31 @@ def normalize_eligible_roles(raw_roles: Optional[str]) -> List[str]:
         roles = [ROLE_SALES_EXECUTIVE, ROLE_SALES_MANAGER]
     return roles
 
+def _new_auto_assign_config(db: Session) -> AutoAssignConfig:
+    """Build a default config for the current tenant.
+
+    The row id is left to the database so tenant configs can coexist. Existing
+    installations keep their legacy id=1 CHN row, which the query still finds
+    first because ``id`` is ordered ascending.
+    """
+    return AutoAssignConfig(
+        enabled=True,
+        waiting_time_minutes=60,
+        assignment_method="LEAST_ASSIGNED",
+        eligible_roles=DEFAULT_ELIGIBLE_ROLES,
+        working_hours_enabled=False,
+        working_hours_start="09:00",
+        working_hours_end="18:00",
+    )
+
+
 def get_or_create_auto_assign_config(db: Session) -> AutoAssignConfig:
     """
     Retrieves or initializes the Auto Assignment Configuration from the database.
     """
-    cfg = db.query(AutoAssignConfig).filter(AutoAssignConfig.id == 1).first()
+    cfg = db.query(AutoAssignConfig).order_by(AutoAssignConfig.id.asc()).first()
     if not cfg:
-        cfg = AutoAssignConfig(
-            id=1,
-            enabled=True,
-            waiting_time_minutes=60,
-            assignment_method="LEAST_ASSIGNED",
-            eligible_roles=DEFAULT_ELIGIBLE_ROLES,
-            working_hours_enabled=False,
-            working_hours_start="09:00",
-            working_hours_end="18:00"
-        )
+        cfg = _new_auto_assign_config(db)
         db.add(cfg)
         db.commit()
         db.refresh(cfg)
@@ -207,19 +221,10 @@ def assign_lead_immediately(
         return None
 
     # Do not use get_or_create_auto_assign_config() here: it commits when the
-    # singleton row is missing, which would break the caller's transaction.
-    config = db.query(AutoAssignConfig).filter(AutoAssignConfig.id == 1).first()
+    # tenant config row is missing, which would break the caller's transaction.
+    config = db.query(AutoAssignConfig).order_by(AutoAssignConfig.id.asc()).first()
     if not config:
-        config = AutoAssignConfig(
-            id=1,
-            enabled=True,
-            waiting_time_minutes=60,
-            assignment_method="LEAST_ASSIGNED",
-            eligible_roles=DEFAULT_ELIGIBLE_ROLES,
-            working_hours_enabled=False,
-            working_hours_start="09:00",
-            working_hours_end="18:00",
-        )
+        config = _new_auto_assign_config(db)
         db.add(config)
         db.flush()
 
@@ -278,9 +283,34 @@ def assign_lead_immediately(
 
 def auto_assign_pending_leads(db: Session, override_timeout_minutes: Optional[int] = None) -> int:
     """
-    Dynamically fetches config from DB, checks if enabled and within working hours,
-    and assigns unassigned leads older than the configured waiting time.
+    Run auto-assignment for the current tenant, or for every tenant when called
+    by the system scheduler.
+
+    Per-tenant scoping is forced even while ``TENANT_ENFORCEMENT`` is rolling
+    out, so one tenant's scheduler pass can never assign another tenant's leads
+    or select another tenant's employees.
     """
+    current_tenant = get_session_tenant(db)
+    if current_tenant:
+        return _auto_assign_pending_leads_for_tenant(
+            db, override_timeout_minutes=override_timeout_minutes
+        )
+
+    assigned_count = 0
+    tenant_ids = distinct_tenant_ids(db, Lead, AutoAssignConfig)
+    for tenant_id in tenant_ids:
+        with tenant_scope(db, tenant_id):
+            assigned_count += _auto_assign_pending_leads_for_tenant(
+                db, override_timeout_minutes=override_timeout_minutes
+            )
+    return assigned_count
+
+
+def _auto_assign_pending_leads_for_tenant(
+    db: Session,
+    override_timeout_minutes: Optional[int] = None,
+) -> int:
+    """Assign pending leads belonging to the session's current tenant."""
     config = get_or_create_auto_assign_config(db)
 
     if not config.enabled:
@@ -301,6 +331,13 @@ def auto_assign_pending_leads(db: Session, override_timeout_minutes: Optional[in
         # Excel-imported leads belong to their importer for life. They must
         # never be auto-assigned, even if an old batch row lost its owner.
         Lead.import_batch_id == None,
+        # Business Development leads are owned by the BD department only. A
+        # Sales auto-assignment pass must never claim one, even if a legacy or
+        # manually inserted row is missing its owner.
+        or_(
+            Lead.department_id.is_(None),
+            Lead.department_id != "BUSINESS_DEVELOPMENT",
+        ),
         Lead.created_at <= cutoff,
         ~Lead.status.in_(TERMINAL_STATUSES)
     ).order_by(Lead.created_at.asc()).all()

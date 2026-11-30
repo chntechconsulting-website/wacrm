@@ -42,12 +42,19 @@ import {
   Minimize2,
   RotateCcw,
   History,
-  Layers
+  Layers,
+  CreditCard,
+  ShieldCheck,
+  Package,
+  Landmark,
+  BadgeCheck
 } from 'lucide-react';
 import WhatsAppChatPanel from '../../components/WhatsApp/WhatsAppChatPanel';
 import IVRCallModal from '../../components/IVR/IVRCallModal';
 const QuotationModal = React.lazy(() => import('../../components/Billing/QuotationModal'));
 import DealWonModal from './DealWonModal';import PingoEmptyState from '../../components/Common/PingoEmptyState';
+import ConvertToSupportDialog from '../../components/Sales/ConvertToSupportDialog';
+import ProformaPaymentModal from './ProformaPaymentModal';
 import { 
   formatDateDDMMYYYY, 
   formatTime12Hour,
@@ -120,6 +127,70 @@ const trialSupportAssigneeLabel = (lead) => {
   const role = String(lead.trial_support_employee_role || '').toUpperCase();
   return role === 'SUPPORT_MANAGER' ? 'Support Manager' : 'Support';
 };
+
+// Normalizes the Finance handoff / Proforma line items into a compact list for
+// the Support conversion card. Handles arrays, JSON strings and legacy
+// key/value maps without throwing on malformed payloads.
+const normalizeSupportProducts = (products) => {
+  if (!products) return [];
+  let list = products;
+  if (typeof list === 'string') {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      return [{ label: list }];
+    }
+  }
+  if (Array.isArray(list)) {
+    return list
+      .map((item, index) => {
+        if (item === null || item === undefined) return null;
+        if (typeof item === 'string') return { label: item };
+        const label =
+          item.description ||
+          item.name ||
+          item.productName ||
+          item.itemName ||
+          item.title ||
+          `Item ${index + 1}`;
+        const qty = item.qty ?? item.quantity ?? null;
+        const rate = item.rate ?? item.price ?? null;
+        const amount =
+          item.amount ??
+          item.total ??
+          (rate !== null && qty !== null ? Number(rate) * Number(qty) : rate);
+        return { label, qty, amount };
+      })
+      .filter(Boolean);
+  }
+  if (typeof list === 'object') {
+    return Object.entries(list).map(([key, value]) => ({
+      label: `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`
+    }));
+  }
+  return [];
+};
+
+const formatSupportAmount = (value) => {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return null;
+  return `₹${amount.toLocaleString('en-IN')}`;
+};
+
+const supportStatusTone = (status) => {
+  const key = String(status || '').toUpperCase();
+  if (['CONVERTED', 'PAID', 'VERIFIED'].includes(key)) {
+    return { bg: '#ecfdf5', border: '#a7f3d0', color: '#047857' };
+  }
+  if (['REJECTED', 'FAILED'].includes(key)) {
+    return { bg: '#fef2f2', border: '#fecaca', color: '#b91c1c' };
+  }
+  if (['READY', 'PENDING_VERIFICATION', 'CLARIFICATION_REQUESTED'].includes(key)) {
+    return { bg: '#fffbeb', border: '#fde68a', color: '#b45309' };
+  }
+  return { bg: '#eff6ff', border: '#bfdbfe', color: '#1d4ed8' };
+};
+
 
 const STATUS_OPTIONS = [
   'NEW LEAD',
@@ -196,7 +267,7 @@ const buildPageList = (current, totalPages) => {
   return pages;
 };
 
-const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSubtitle = '' }) => {
+const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSubtitle = '', bdMode = false }) => {
   const navigate = useNavigate();
   const { user: currentUser } = useAuth();
   const canDeleteLead = currentUser?.role === 'ADMIN' || Boolean(currentUser?.permissions?.leads?.can_delete);
@@ -205,7 +276,22 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   const canCallLead = currentUser?.role === 'ADMIN' || Boolean(currentUser?.permissions?.leads?.can_call);
   const canWhatsAppLead = currentUser?.role === 'ADMIN' || Boolean(currentUser?.permissions?.leads?.can_whatsapp);
   const normalizedRole = (currentUser?.role || '').toUpperCase();
-  const canConvertToSupport = ['ADMIN', 'SALES_MANAGER', 'MANAGER'].includes(normalizedRole);
+  const canConvertToSupport = !bdMode && [
+    'ADMIN',
+    'SALES_MANAGER',
+    'MANAGER',
+    'SALES_EXECUTIVE',
+    'SALES',
+    'EMPLOYEE'
+  ].includes(normalizedRole);
+  const canConvertLeadToSupport = (lead) => {
+    if (!canConvertToSupport) return false;
+    if (['ADMIN', 'SALES_MANAGER', 'MANAGER'].includes(normalizedRole)) return true;
+    const assignedTo = lead?.assigned_to ?? lead?.sales_employee_id;
+    const ownEmployeeId = currentUser?.employee_id;
+    if (assignedTo == null || ownEmployeeId == null) return true;
+    return Number(assignedTo) === Number(ownEmployeeId);
+  };
   const canAssignSupport = ['ADMIN', 'SUPPORT_MANAGER'].includes(normalizedRole);
   const [leads, setLeads] = useState([]);
   const [employees, setEmployees] = useState([]);
@@ -312,6 +398,9 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       if (defaultFilter === 'my-leads') {
         params.only_my = true;
       }
+      if (bdMode) {
+        params.bd_only = true;
+      }
       const res = await API.get('/leads/stats', { params });
       if (res.data) {
         setSourceCounts({
@@ -391,6 +480,21 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   // Deal WON & Support Manager Assignment State
   const [showDealWonModal, setShowDealWonModal] = useState(false);
   const [pendingDealWonLead, setPendingDealWonLead] = useState(null);
+  const [showConvertToSupportDialog, setShowConvertToSupportDialog] = useState(false);
+  const [convertToSupportTarget, setConvertToSupportTarget] = useState(null);
+
+  // Proforma Payment Mode modal (Online Payment Link vs Bank Transfer)
+  const [showProformaPaymentModal, setShowProformaPaymentModal] = useState(false);
+  const [proformaPaymentTarget, setProformaPaymentTarget] = useState(null);
+  // A Proforma issued from the Quotation Studio is queued here so the existing
+  // Payment Details modal opens immediately after the studio closes (the
+  // studio overlay sits above the payment modal in the stacking order).
+  const [pendingProformaPayment, setPendingProformaPayment] = useState(null);
+
+  // Support conversion card (shown automatically after WON / conversion).
+  const [supportConversionCard, setSupportConversionCard] = useState(null);
+  const [supportConversionLoading, setSupportConversionLoading] = useState(false);
+  const [supportConversionError, setSupportConversionError] = useState('');
 
   // Channel Partner two-way status sync state
   const [cpNotePrompt, setCpNotePrompt] = useState(null);
@@ -501,15 +605,24 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     setShowBillingModal(true);
   };
 
-  const handleBillingSuccess = (newDoc) => {
+  const handleBillingSuccess = (newDoc, meta = {}) => {
     const docStatus = String(newDoc?.status || '').toLowerCase();
     const docType = String(newDoc?.docType || 'quotation').toUpperCase();
     const isDraft = docStatus === 'draft';
     const amount = Number(newDoc?.grandTotal || 0);
+    const targetLeadId =
+      Number(
+        newDoc?.leadId ??
+          newDoc?.lead_id ??
+          billingInitialData?.leadId ??
+          selectedLead?.id
+      ) || null;
+    const targetLead =
+      selectedLead?.id === targetLeadId ? selectedLead : { id: targetLeadId };
 
     // Drafts must never overwrite the lead's official issued-quotation reference.
-    if (selectedLead && !isDraft && newDoc?.id) {
-      patchLeadRow(selectedLead.id, {
+    if (targetLeadId && !isDraft && newDoc?.id) {
+      patchLeadRow(targetLeadId, {
         quotetask_quotation_id: String(newDoc.id),
         quotetask_quotation_number: newDoc.number,
         quotetask_quotation_status: newDoc.status,
@@ -522,11 +635,50 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
         ? `Draft ${docType} #${newDoc?.number || ''} saved successfully!`
         : `Issued ${docType} #${newDoc?.number || ''} for Rs. ${amount.toLocaleString('en-IN')}!`
     );
-    if (selectedLead?.id) {
-      fetchLinkedQuotations(selectedLead.id);
+    if (targetLeadId) {
+      fetchLinkedQuotations(targetLeadId);
     }
+
+    // "Issue Proforma" hands the newly issued document straight to the existing
+    // Proforma Payment Details modal. The modal opens after the Quotation
+    // Studio closes and always uses the real Proforma ID/number/amount.
+    const justIssued = meta?.justIssued !== false;
+    if (docType === 'PROFORMA' && !isDraft && justIssued) {
+      const rawId =
+        newDoc?.rawId ??
+        (newDoc?.id ? String(newDoc.id).replace('local_', '') : null);
+      const numericId =
+        rawId !== null && rawId !== '' && !Number.isNaN(Number(rawId))
+          ? Number(rawId)
+          : null;
+      setPendingProformaPayment({
+        lead: targetLead,
+        proformaId: numericId,
+        proformaNumber: newDoc?.number || null,
+        proformaAmount: amount
+      });
+    }
+
     setTimeout(() => setQuotationMessage(''), 5000);
   };
+
+  // Open the Proforma Payment Details modal only once the Quotation Studio has
+  // actually closed, so the two overlays never compete for the same click.
+  useEffect(() => {
+    if (showBillingModal || !pendingProformaPayment) return;
+    const pending = pendingProformaPayment;
+    setPendingProformaPayment(null);
+    if (pending?.lead?.id) {
+      handleOpenProformaPayment(pending.lead, {
+        rawId: pending.proformaId,
+        number: pending.proformaNumber,
+        grandTotal: pending.proformaAmount
+      });
+    }
+    // handleOpenProformaPayment is defined below and is only used for this
+    // one-shot transition; re-running on every render would reopen the modal.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showBillingModal, pendingProformaPayment]);
 
   const handleDownloadLeadDoc = async (lead, type = 'quotation') => {
     if (!lead) return;
@@ -691,12 +843,60 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     setCpSyncMessage('');
   }, [selectedLead?.id]);
 
+  // Load the Support conversion card automatically for a WON deal and keep it
+  // in sync after the explicit CONVERTED_TO_SUPPORT transition. The endpoint is
+  // read-only, so opening the card never creates a Customer or a handoff.
+  useEffect(() => {
+    const leadStatus = String(selectedLead?.status || '').toUpperCase();
+    const shouldShow = Boolean(
+      selectedLead?.id &&
+      ['WON', 'CONVERTED', 'CONVERTED_TO_SUPPORT', 'CONVERTED TO SUPPORT'].includes(leadStatus)
+    );
+    if (!shouldShow) {
+      setSupportConversionCard(null);
+      setSupportConversionError('');
+      setSupportConversionLoading(false);
+      return undefined;
+    }
+
+    let active = true;
+    setSupportConversionLoading(true);
+    setSupportConversionError('');
+    API.get(`/workflow/leads/${selectedLead.id}/proforma-payment`)
+      .then((res) => {
+        if (!active) return;
+        setSupportConversionCard(res.data || null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setSupportConversionCard(null);
+        const detail = err.response?.data?.detail || '';
+        const isPermissionError =
+          err.response?.status === 403 || /permission/i.test(detail);
+        // A WON lead without a Proforma, or a role that cannot view payment
+        // details, simply has no conversion card. Other errors stay visible.
+        setSupportConversionError(
+          /no proforma/i.test(detail) || isPermissionError
+            ? ''
+            : detail || 'Unable to load the Support conversion details.'
+        );
+      })
+      .finally(() => {
+        if (active) setSupportConversionLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedLead?.id, selectedLead?.status]);
+
   const fetchLeads = async (silent = false) => {
     const reqId = ++latestLeadReqIdRef.current;
     try {
       if (!silent) setLoading(true);
       const cur = filtersRef.current || {};
       const params = {};
+      if (bdMode) params.bd_only = true;
       if (cur.search && cur.search.trim()) params.search = cur.search.trim();
       if (cur.statusFilter) params.status_filter = cur.statusFilter;
 
@@ -762,6 +962,11 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
 
   const fetchEmployees = async () => {
     try {
+      if (bdMode) {
+        const res = await API.get('/leads/assignees', { params: { bd_only: true } });
+        setEmployees(Array.isArray(res.data) ? res.data : []);
+        return;
+      }
       const res = await API.get('/leads/sales-managers');
       setEmployees(res.data);
     } catch (err) {
@@ -773,7 +978,9 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   // Keep this list separate from the manager-only single-assignment lookup.
   const fetchBulkAssignees = async () => {
     try {
-      const res = await API.get('/leads/assignees');
+      const res = await API.get('/leads/assignees', {
+        params: bdMode ? { bd_only: true } : undefined
+      });
       setBulkAssignees(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
       console.error(err);
@@ -1523,86 +1730,11 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       return;
     }
 
-    // Explicit Won -> Converted to Support transition (Admin / Sales Manager).
+    // Explicit Won -> Converted to Support transition. The confirmation
+    // dialog is mandatory; the backend re-validates Finance confirmation and
+    // Sales ownership before enabling Support onboarding.
     if (newStatus === 'CONVERTED_TO_SUPPORT') {
-      const targetLead = leads.find(l => l.id === leadId) || (selectedLead && selectedLead.id === leadId ? selectedLead : null);
-      if (!canConvertToSupport) {
-        setError('Only Admin and Sales Managers can convert a won deal to Support.');
-        return;
-      }
-      const currentStatus = (targetLead?.status || '').toUpperCase();
-      if (currentStatus !== 'WON' && currentStatus !== 'CONVERTED') {
-        setError('Only a WON deal can be converted to Support. Mark the deal WON first.');
-        return;
-      }
-      try {
-        const res = await API.post(`/leads/${leadId}/convert-to-support`, {});
-
-        // Ensure the assignment form always has the full lead projection even
-        // when the status was changed from a table row that is not open in
-        // the detail drawer.
-        let baseLead = targetLead;
-        if (!baseLead) {
-          try {
-            const detailRes = await API.get(`/leads/${leadId}`);
-            baseLead = detailRes.data;
-          } catch (detailErr) {
-            console.error('Failed to load converted lead details:', detailErr);
-          }
-        }
-
-        const convertedLead = {
-          ...(baseLead || { id: leadId, name: `Lead #${leadId}` }),
-          status: res.data?.status || 'CONVERTED_TO_SUPPORT',
-          is_converted_to_support: true,
-          converted_to_support_at:
-            res.data?.converted_to_support_at || new Date().toISOString(),
-          converted_to_support_by: res.data?.converted_by,
-          converted_to_support_by_name: res.data?.converted_by_name,
-          support_handoff_id:
-            res.data?.support_handoff_id || baseLead?.support_handoff_id,
-          support_assigned_to:
-            res.data?.support_assigned_to || baseLead?.support_assigned_to,
-          support_assigned_to_name:
-            res.data?.support_assigned_to_name || baseLead?.support_assigned_to_name,
-          support_assignment_status: res.data?.support_assigned
-            ? 'ASSIGNED'
-            : 'NOT_ASSIGNED'
-        };
-
-        PingoPopupService.triggerStatusUpdate({
-          module: 'Lead',
-          status: 'CONVERTED TO SUPPORT',
-          reference: `Lead #${leadId}`
-        });
-        setSuccess(
-          canAssignSupport
-            ? `Lead #${leadId} converted to Support. Complete the Support assignment below.`
-            : `Lead #${leadId} converted to Support. It is now Pending Support Assignment.`
-        );
-        patchLeadRow(leadId, {
-          status: convertedLead.status,
-          is_converted_to_support: true,
-          converted_to_support_at: convertedLead.converted_to_support_at,
-          converted_to_support_by: convertedLead.converted_to_support_by,
-          converted_to_support_by_name: convertedLead.converted_to_support_by_name,
-          support_handoff_id: convertedLead.support_handoff_id,
-          support_assigned_to: convertedLead.support_assigned_to,
-          support_assigned_to_name: convertedLead.support_assigned_to_name,
-          support_assignment_status: convertedLead.support_assignment_status
-        });
-
-        // Open the Support Assignment form immediately after the status save.
-        openSupportAssignModal(convertedLead);
-
-        window.dispatchEvent(new CustomEvent('revenueUpdated', {
-          detail: { lead_id: leadId, status: 'CONVERTED_TO_SUPPORT' }
-        }));
-        window.dispatchEvent(new Event('leadStatsUpdated'));
-      } catch (err) {
-        console.error(err);
-        setError(err.response?.data?.detail || 'Failed to convert the deal to Support.');
-      }
+      handleConvertToSupport(leadId);
       return;
     }
 
@@ -1954,8 +2086,124 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     setShowDealWonModal(true);
   };
 
+  const performConvertToSupport = async (targetLead) => {
+    const leadId = Number(targetLead?.lead_id || targetLead?.id);
+    if (!leadId) return null;
+
+    const res = await API.post(`/leads/${leadId}/convert-to-support`, {});
+
+    // Ensure the assignment form always has the full lead projection even
+    // when the status was changed from a table row that is not open in the
+    // detail drawer.
+    let baseLead = targetLead;
+    if (!baseLead) {
+      try {
+        const detailRes = await API.get(`/leads/${leadId}`);
+        baseLead = detailRes.data;
+      } catch (detailErr) {
+        console.error('Failed to load converted lead details:', detailErr);
+      }
+    }
+
+    const convertedLead = {
+      ...(baseLead || { id: leadId, name: `Lead #${leadId}` }),
+      status: res.data?.status || 'CONVERTED_TO_SUPPORT',
+      is_converted_to_support: true,
+      converted_to_support_at:
+        res.data?.converted_to_support_at || new Date().toISOString(),
+      converted_to_support_by: res.data?.converted_by,
+      converted_to_support_by_name: res.data?.converted_by_name,
+      support_handoff_id:
+        res.data?.support_handoff_id || baseLead?.support_handoff_id,
+      support_assigned_to:
+        res.data?.support_assigned_to || baseLead?.support_assigned_to,
+      support_assigned_to_name:
+        res.data?.support_assigned_to_name || baseLead?.support_assigned_to_name,
+      support_assignment_status: res.data?.support_assigned
+        ? 'ASSIGNED'
+        : 'NOT_ASSIGNED'
+    };
+
+    PingoPopupService.triggerStatusUpdate({
+      module: 'Lead',
+      status: 'CONVERTED TO SUPPORT',
+      reference: `Lead #${leadId}`
+    });
+    setSuccess(
+      canAssignSupport
+        ? `Lead #${leadId} converted to Support. Complete the Support assignment below.`
+        : `Lead #${leadId} converted to Support. It is now Pending Support Assignment.`
+    );
+    patchLeadRow(leadId, {
+      status: convertedLead.status,
+      is_converted_to_support: true,
+      converted_to_support_at: convertedLead.converted_to_support_at,
+      converted_to_support_by: convertedLead.converted_to_support_by,
+      converted_to_support_by_name: convertedLead.converted_to_support_by_name,
+      support_handoff_id: convertedLead.support_handoff_id,
+      support_assigned_to: convertedLead.support_assigned_to,
+      support_assigned_to_name: convertedLead.support_assigned_to_name,
+      support_assignment_status: convertedLead.support_assignment_status
+    });
+
+    // Only the roles allowed by the existing Support assignment rules get the
+    // assignment form; everyone else leaves the customer Pending Assignment.
+    if (canAssignSupport) {
+      openSupportAssignModal(convertedLead);
+    }
+
+    window.dispatchEvent(new CustomEvent('revenueUpdated', {
+      detail: { lead_id: leadId, status: 'CONVERTED_TO_SUPPORT' }
+    }));
+    window.dispatchEvent(new Event('leadStatsUpdated'));
+    window.dispatchEvent(new Event('notificationUpdated'));
+
+    return convertedLead;
+  };
+
   const handleConvertToSupport = (leadId) => {
-    handleStatusChange(leadId, 'CONVERTED_TO_SUPPORT');
+    const targetLead =
+      leads.find((lead) => lead.id === leadId) ||
+      (selectedLead && selectedLead.id === leadId ? selectedLead : null);
+
+    if (!canConvertLeadToSupport(targetLead)) {
+      setError(
+        'Only the responsible Sales owner, their Sales Manager, or an Admin can convert this WON deal to Support.'
+      );
+      return;
+    }
+
+    const currentStatus = (targetLead?.status || '').toUpperCase();
+    if (currentStatus !== 'WON' && currentStatus !== 'CONVERTED') {
+      setError('Only a WON deal can be converted to Support. Mark the deal WON first.');
+      return;
+    }
+
+    setError('');
+    setConvertToSupportTarget(
+      targetLead || { id: leadId, lead_id: leadId, name: `Lead #${leadId}` }
+    );
+    setShowConvertToSupportDialog(true);
+  };
+
+  const handleOpenProformaPayment = (lead, proformaDoc = null) => {
+    const targetLead = lead || selectedLead;
+    if (!targetLead?.id) return;
+    const rawId =
+      proformaDoc?.rawId ??
+      (proformaDoc?.id ? String(proformaDoc.id).replace('local_', '') : null);
+    setProformaPaymentTarget({
+      lead: targetLead,
+      proformaId: rawId && !Number.isNaN(Number(rawId)) ? Number(rawId) : null,
+    });
+    setShowProformaPaymentModal(true);
+  };
+
+  const handleProformaPaymentUpdated = (updated) => {
+    if (selectedLead?.id) {
+      fetchLinkedQuotations(selectedLead.id);
+      if (updated) setSupportConversionCard(updated);
+    }
   };
 
   const handleDealWonSuccess = (data) => {
@@ -2335,6 +2583,156 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     );
   };
 
+  // Professional Convert-to-Support card. It appears automatically for a WON
+  // deal and remains visible after the CONVERTED_TO_SUPPORT transition so the
+  // client, payment confirmation, products and Support assignment stay in one
+  // place for Sales, Finance and Support.
+  const renderSupportConversionCard = () => {
+    const leadStatus = String(selectedLead?.status || '').toUpperCase();
+    const visibleStatuses = [
+      'WON',
+      'CONVERTED',
+      'CONVERTED_TO_SUPPORT',
+      'CONVERTED TO SUPPORT'
+    ];
+    if (!visibleStatuses.includes(leadStatus)) return null;
+
+    if (supportConversionLoading && !supportConversionCard) {
+      return (
+        <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px', color: '#64748b', fontSize: '0.84rem' }}>
+          <RefreshCw size={15} className="spin" /> Loading Support conversion details…
+        </div>
+      );
+    }
+
+    if (!supportConversionCard) {
+      if (!supportConversionError) return null;
+      return (
+        <div style={{ background: '#ffffff', border: '1px solid #fecaca', borderRadius: '12px', padding: '14px 16px', marginBottom: '16px', color: '#b91c1c', fontSize: '0.82rem', fontWeight: 600 }}>
+          <AlertCircle size={14} style={{ display: 'inline', marginRight: '6px' }} />
+          {supportConversionError}
+        </div>
+      );
+    }
+
+    const card = supportConversionCard;
+    const isConverted = ['CONVERTED', 'CONVERTED_TO_SUPPORT', 'CONVERTED TO SUPPORT'].includes(leadStatus);
+    const conversionStatus = card.support_conversion_status || (isConverted ? 'CONVERTED' : 'PENDING');
+    const conversionTone = supportStatusTone(conversionStatus);
+    const paymentMode = card.payment_mode_label || card.payment_mode || 'Not selected';
+    const verification =
+      card.finance_verification_label || card.finance_verification_status || 'Awaiting Payment';
+    const productList = normalizeSupportProducts(card.products);
+    const verifiedAt = card.finance_verified_at
+      ? formatLeadReceivedFull(card.finance_verified_at)
+      : null;
+    const proformaAmount = formatSupportAmount(card.proforma_amount);
+    const paidAmount = Number(card.amount_paid || 0);
+
+    return (
+      <div style={{ background: '#ffffff', border: '1px solid #ddd6fe', borderRadius: '12px', padding: '16px', marginBottom: '16px', boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
+          <h4 style={{ fontSize: '0.94rem', fontWeight: 800, color: '#5b21b6', margin: 0, display: 'flex', alignItems: 'center', gap: '7px' }}>
+            <ShieldCheck size={17} /> Convert to Support
+          </h4>
+          <span style={{ fontSize: '0.72rem', padding: '3px 10px', borderRadius: '999px', backgroundColor: conversionTone.bg, border: `1px solid ${conversionTone.border}`, color: conversionTone.color, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+            {isConverted ? 'Converted to Support' : 'Awaiting Conversion'}
+          </span>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px 18px', fontSize: '0.83rem' }}>
+          <div><strong>Client:</strong> {card.client_name || '—'}</div>
+          <div><Building size={13} style={{ display: 'inline', marginRight: '5px', color: '#7c3aed' }} /><strong>Company:</strong> {card.company_name || '—'}</div>
+          <div><strong>Lead ID:</strong> #{card.lead_id}</div>
+          <div><FileText size={13} style={{ display: 'inline', marginRight: '5px', color: '#7c3aed' }} /><strong>Proforma:</strong> {card.proforma_number || '—'}</div>
+          <div><CreditCard size={13} style={{ display: 'inline', marginRight: '5px', color: '#7c3aed' }} /><strong>Proforma Amount:</strong> {proformaAmount || '—'}</div>
+          <div><strong>Amount Paid:</strong> {formatSupportAmount(paidAmount) || '₹0'}</div>
+          <div><strong>Payment Mode:</strong> {paymentMode}</div>
+          <div><strong>Payment Status:</strong> {String(card.payment_status || '—').replaceAll('_', ' ')}</div>
+          <div><BadgeCheck size={13} style={{ display: 'inline', marginRight: '5px', color: '#7c3aed' }} /><strong>Finance Verification:</strong> {verification}</div>
+          <div><strong>Verified By:</strong> {card.finance_verified_by_name || '—'}</div>
+          <div><strong>Verified At:</strong> {verifiedAt || '—'}</div>
+          <div><strong>Payment Reference:</strong> {card.payment_reference || card.bank_reference || '—'}</div>
+          <div><strong>Sales Employee:</strong> {card.sales_employee_name || 'Unassigned'}</div>
+          <div><strong>POC:</strong> {card.client_name || '—'}{card.phone ? ` • ${card.phone}` : ''}</div>
+          <div><strong>POC Email:</strong> {card.email || '—'}</div>
+          <div><strong>Support Assignment:</strong> {card.support_assigned_to_name || (isConverted ? 'Pending assignment' : 'Available after conversion')}</div>
+        </div>
+
+        <div style={{ marginTop: '12px', padding: '10px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
+          <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.03em', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '5px' }}>
+            <Package size={13} /> Products / Services
+          </div>
+          {productList.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.8rem', color: '#0f172a' }}>
+              {productList.slice(0, 6).map((product, index) => (
+                <div key={`${product.label}-${index}`} style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                  <span>{product.label}{product.qty !== null && product.qty !== undefined ? ` × ${product.qty}` : ''}</span>
+                  {formatSupportAmount(product.amount) && <span style={{ fontWeight: 700, color: '#475569' }}>{formatSupportAmount(product.amount)}</span>}
+                </div>
+              ))}
+              {productList.length > 6 && (
+                <span style={{ fontSize: '0.76rem', color: '#64748b', fontWeight: 600 }}>+{productList.length - 6} more item(s)</span>
+              )}
+            </div>
+          ) : (
+            <span style={{ fontSize: '0.8rem', color: '#64748b' }}>No product details captured.</span>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '14px' }}>
+          {!isConverted && canConvertLeadToSupport(selectedLead) && (
+            <button
+              type="button"
+              onClick={() => handleConvertToSupport(selectedLead.id)}
+              className="btn btn-primary"
+              style={{ fontSize: '0.8rem', fontWeight: 700, padding: '8px 14px', backgroundColor: '#6d28d9', borderColor: '#6d28d9', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              title="Create the Support handoff and move this client to the onboarding queue"
+            >
+              <UserCheck size={14} /> Convert to Support
+            </button>
+          )}
+          {isConverted && canAssignSupport && (
+            <button
+              type="button"
+              onClick={() => openSupportAssignModal(selectedLead)}
+              className="btn btn-outline"
+              style={{ fontSize: '0.8rem', fontWeight: 700, padding: '8px 14px', color: '#7c3aed', borderColor: '#ddd6fe', backgroundColor: '#f5f3ff', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              title="Assign or reassign the Support owner"
+            >
+              <UserCheck size={14} /> Manage Support Assignment
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => handleOpenProformaPayment(selectedLead)}
+            className="btn btn-outline"
+            style={{ fontSize: '0.8rem', fontWeight: 700, padding: '8px 14px', color: '#0f766e', borderColor: '#99f6e4', backgroundColor: '#f0fdfa', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+            title="View the payment mode, verification and gateway status"
+          >
+            <CreditCard size={14} /> View Payment Details
+          </button>
+          {card.proforma_url && (
+            <a
+              href={card.proforma_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn-outline"
+              style={{ fontSize: '0.8rem', fontWeight: 700, padding: '8px 14px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+            >
+              <ExternalLink size={14} /> Open Proforma
+            </a>
+          )}
+          {isConverted && !canAssignSupport && (
+            <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>
+              A Support Manager or Admin can complete the Support assignment.
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="page-container">
       <div className="page-header">
@@ -2343,10 +2741,16 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
           <p className="page-subtitle">{pageSubtitle || `Track, assign, update, and convert sales leads (${total} total leads).`}</p>
         </div>
         <div className="header-actions">
-          <button className="btn btn-secondary" onClick={() => navigate('/leads/create?tab=import')}>
+          <button
+            className="btn btn-secondary"
+            onClick={() => navigate(bdMode ? '/business-development/leads/create?tab=import' : '/leads/create?tab=import')}
+          >
             <Upload size={18} /> Import Leads
           </button>
-          <button className="btn btn-primary" onClick={() => navigate('/leads/create')}>
+          <button
+            className="btn btn-primary"
+            onClick={() => navigate(bdMode ? '/business-development/leads/create' : '/leads/create')}
+          >
             <Plus size={18} /> Create Lead
           </button>
         </div>
@@ -2478,39 +2882,41 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setSourceFilter('CHANNEL_PARTNER')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              padding: '8px 16px',
-              borderRadius: '20px',
-              border: '1px solid',
-              borderColor: sourceFilter === 'CHANNEL_PARTNER' ? '#0284c7' : 'var(--border-color)',
-              backgroundColor: sourceFilter === 'CHANNEL_PARTNER' ? 'rgba(14, 165, 233, 0.12)' : '#f8fafc',
-              color: sourceFilter === 'CHANNEL_PARTNER' ? '#0369a1' : 'var(--text-muted)',
-              fontWeight: '700',
-              fontSize: '0.85rem',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              boxShadow: sourceFilter === 'CHANNEL_PARTNER' ? '0 2px 8px rgba(14, 165, 233, 0.2)' : 'none',
-              transition: 'all 0.2s'
-            }}
-          >
-            Channel Partner
-            <span style={{
-              fontSize: '0.75rem',
-              padding: '2px 8px',
-              borderRadius: '12px',
-              backgroundColor: sourceFilter === 'CHANNEL_PARTNER' ? '#0284c7' : '#e2e8f0',
-              color: sourceFilter === 'CHANNEL_PARTNER' ? '#ffffff' : '#475569',
-              fontWeight: '700'
-            }}>
-              {sourceCounts.channelPartnerLeads}
-            </span>
-          </button>
+          {!bdMode && (
+            <button
+              type="button"
+              onClick={() => setSourceFilter('CHANNEL_PARTNER')}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '8px 16px',
+                borderRadius: '20px',
+                border: '1px solid',
+                borderColor: sourceFilter === 'CHANNEL_PARTNER' ? '#0284c7' : 'var(--border-color)',
+                backgroundColor: sourceFilter === 'CHANNEL_PARTNER' ? 'rgba(14, 165, 233, 0.12)' : '#f8fafc',
+                color: sourceFilter === 'CHANNEL_PARTNER' ? '#0369a1' : 'var(--text-muted)',
+                fontWeight: '700',
+                fontSize: '0.85rem',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                boxShadow: sourceFilter === 'CHANNEL_PARTNER' ? '0 2px 8px rgba(14, 165, 233, 0.2)' : 'none',
+                transition: 'all 0.2s'
+              }}
+            >
+              Channel Partner
+              <span style={{
+                fontSize: '0.75rem',
+                padding: '2px 8px',
+                borderRadius: '12px',
+                backgroundColor: sourceFilter === 'CHANNEL_PARTNER' ? '#0284c7' : '#e2e8f0',
+                color: sourceFilter === 'CHANNEL_PARTNER' ? '#ffffff' : '#475569',
+                fontWeight: '700'
+              }}>
+                {sourceCounts.channelPartnerLeads}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -3922,6 +4328,17 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                       >
                         <FileSpreadsheet size={13} /> + Proforma
                       </button>
+                      {!['CONVERTED', 'CONVERTED_TO_SUPPORT', 'CONVERTED TO SUPPORT'].includes((selectedLead.status || '').toUpperCase()) && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenProformaPayment(selectedLead)}
+                          className="btn btn-primary"
+                          style={{ gridColumn: '1 / -1', fontSize: '0.8rem', fontWeight: 700, padding: '8px 10px', backgroundColor: '#6d28d9', borderColor: '#6d28d9', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                          title="Open Proforma Payment Details: Online Payment Link or Bank Transfer"
+                        >
+                          <CreditCard size={14} /> Proforma Payment Details
+                        </button>
+                      )}
                     </div>
 
                     {/* Row 3: Conversion & Delete Actions */}
@@ -3943,7 +4360,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                         </button>
                       )}
 
-                      {canConvertToSupport && (selectedLead.status === 'WON' || selectedLead.status === 'CONVERTED') && (
+                      {canConvertLeadToSupport(selectedLead) && (selectedLead.status === 'WON' || selectedLead.status === 'CONVERTED') && (
                         <button
                           type="button"
                           onClick={() => handleConvertToSupport(selectedLead.id)}
@@ -4096,6 +4513,8 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                       </div>
 
                       {renderChannelPartnerDetails()}
+
+                      {renderSupportConversionCard()}
 
                       {/* Submitted Inquiry & Requirements Box */}
                       {selectedLead.requirement_notes && (
@@ -4275,6 +4694,8 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
 
                           {renderChannelPartnerDetails()}
 
+                          {renderSupportConversionCard()}
+
                           {selectedLead.requirement_notes && (
                             <div style={{
                               background: '#eff6ff',
@@ -4359,15 +4780,28 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                                           {doc.issueDateFormatted || '—'} • ₹{Number(docAmount).toLocaleString('en-IN')}
                                         </div>
                                       </div>
-                                      <button
-                                        type="button"
-                                        className="btn btn-outline"
-                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem', padding: '4px 9px', backgroundColor: '#ffffff' }}
-                                        onClick={() => navigate(`/waquotes?doc=${encodeURIComponent(docId)}`)}
-                                        title="Open this quotation"
-                                      >
-                                        <ExternalLink size={12} /> Open
-                                      </button>
+                                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                        {docType === 'proforma' && (
+                                          <button
+                                            type="button"
+                                            className="btn btn-outline"
+                                            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem', padding: '4px 9px', backgroundColor: '#f5f3ff', color: '#6d28d9', borderColor: '#ddd6fe', fontWeight: 700 }}
+                                            onClick={() => handleOpenProformaPayment(selectedLead, doc)}
+                                            title="Choose Online Payment Link or Bank Transfer"
+                                          >
+                                            <CreditCard size={12} /> Payment Details
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          className="btn btn-outline"
+                                          style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem', padding: '4px 9px', backgroundColor: '#ffffff' }}
+                                          onClick={() => navigate(`/waquotes?doc=${encodeURIComponent(docId)}`)}
+                                          title="Open this quotation"
+                                        >
+                                          <ExternalLink size={12} /> Open
+                                        </button>
+                                      </div>
                                     </div>
                                   );
                                 })}
@@ -4415,6 +4849,15 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                                 title="Download Proforma PDF"
                               >
                                 <Download size={13} /> Download Proforma
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenProformaPayment(selectedLead)}
+                                className="btn btn-primary"
+                                style={{ backgroundColor: '#6d28d9', borderColor: '#6d28d9', display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', fontWeight: 700, padding: '6px 12px' }}
+                                title="Choose Online Payment Link or Bank Transfer"
+                              >
+                                <CreditCard size={13} /> Proforma Payment
                               </button>
                             </div>
                             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -4493,6 +4936,15 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                                 title="Download Proforma PDF"
                               >
                                 <Download size={13} /> Download Proforma
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenProformaPayment(selectedLead)}
+                                className="btn btn-primary"
+                                style={{ backgroundColor: '#6d28d9', borderColor: '#6d28d9', display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', fontWeight: 700, padding: '6px 12px' }}
+                                title="Choose Online Payment Link or Bank Transfer"
+                              >
+                                <CreditCard size={13} /> Proforma Payment
                               </button>
                             </div>
 
@@ -5235,7 +5687,9 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                   ))}
                 </select>
                 <small style={{ color: '#64748b', fontSize: '0.74rem', marginTop: '4px', display: 'block' }}>
-                  Only active Sales Managers are eligible. Sales Executives, Support users and inactive employees are excluded.
+                  {bdMode
+                    ? 'Only active Business Development employees in your scope are eligible.'
+                    : 'Only active Sales Managers are eligible. Sales Executives, Support users and inactive employees are excluded.'}
                 </small>
               </div>
 
@@ -5643,6 +6097,29 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
           />
         </React.Suspense>
       )}
+
+      {/* Proforma Payment Details: Online Payment Link vs Bank Transfer */}
+      <ProformaPaymentModal
+        isOpen={showProformaPaymentModal}
+        onClose={() => {
+          setShowProformaPaymentModal(false);
+          setProformaPaymentTarget(null);
+        }}
+        lead={proformaPaymentTarget?.lead || selectedLead}
+        proformaId={proformaPaymentTarget?.proformaId || null}
+        onUpdated={handleProformaPaymentUpdated}
+      />
+
+      {/* Explicit Sales -> Support confirmation dialog */}
+      <ConvertToSupportDialog
+        isOpen={showConvertToSupportDialog}
+        lead={convertToSupportTarget}
+        onClose={() => {
+          setShowConvertToSupportDialog(false);
+          setConvertToSupportTarget(null);
+        }}
+        onConfirm={performConvertToSupport}
+      />
 
       {/* Deal WON & Support Manager Assignment Modal */}
       <DealWonModal

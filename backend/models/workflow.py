@@ -2,10 +2,11 @@ from sqlalchemy import Column, Integer, String, Text, Float, DateTime, ForeignKe
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 from utils.lead_status import canonical_new_status
 from utils.support_status import normalize_support_status, SUPPORT_STATUS_NEW
 
-class FinanceHandoff(Base):
+class FinanceHandoff(TenantMixin, Base):
     __tablename__ = "finance_handoffs"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -42,15 +43,35 @@ class FinanceHandoff(Base):
     # Finance Processing Status
     status = Column(String(50), default="PAYMENT_PENDING", nullable=False) # PAYMENT_PENDING, PAID, REJECTED, CANCELLED
     payment_status = Column(String(50), default="PAYMENT_PENDING", nullable=False) # PAYMENT_PENDING, PARTIALLY_PAID, PAID
-    payment_mode = Column(String(50), nullable=True) # Bank Transfer, UPI, Cheque, Card, Cash
+    payment_mode = Column(String(50), nullable=True) # ONLINE_LINK, BANK_TRANSFER, UPI, Cheque, Card, Cash
     invoice_number = Column(String(100), nullable=True)
     invoice_url = Column(String(500), nullable=True)
     payment_date = Column(DateTime, nullable=True)
     customer_requirements = Column(Text, nullable=True)
+
+    # Proforma payment-mode workflow. These columns are additive and keep the
+    # existing Finance handoff as the single source of truth.
+    finance_verification_status = Column(
+        String(50), default="AWAITING_PAYMENT", nullable=True
+    )  # AWAITING_PAYMENT, PENDING_VERIFICATION, VERIFIED, CLARIFICATION_REQUESTED, REJECTED
+    finance_verified_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    finance_verified_at = Column(DateTime, nullable=True)
+    payment_reference = Column(String(150), nullable=True)  # UTR / gateway payment id
+    payment_link = Column(String(500), nullable=True)
+    payment_link_status = Column(String(30), nullable=True)  # NOT_SENT, SENT, FAILED, PAID
+    payment_link_sent_at = Column(DateTime, nullable=True)
+    payment_link_error = Column(Text, nullable=True)
+    support_conversion_status = Column(
+        String(50), default="PENDING", nullable=True
+    )  # PENDING, READY, CONVERTED
+    clarification_reason = Column(Text, nullable=True)
+    rejection_reason = Column(Text, nullable=True)
+    submitted_at = Column(DateTime, nullable=True)
     
     # SENSITIVE Finance fields (Protected from Support and unauthorized roles)
     bank_reference = Column(String(150), nullable=True) # UTR / Transaction Ref / Cheque No
     bank_name = Column(String(100), nullable=True)
+    payment_proof_url = Column(String(500), nullable=True) # Finance-uploaded bank proof
     internal_finance_notes = Column(Text, nullable=True)
     payment_credentials = Column(Text, nullable=True) # Sensitive internal payment data
     
@@ -65,10 +86,11 @@ class FinanceHandoff(Base):
     customer = relationship("Customer", foreign_keys=[customer_id])
     sales_employee = relationship("Employee", foreign_keys=[sales_employee_id])
     confirmed_by_user = relationship("User", foreign_keys=[confirmed_by_user_id])
+    finance_verified_by = relationship("User", foreign_keys=[finance_verified_by_id])
     support_handoff = relationship("SupportHandoff", back_populates="finance_handoff", uselist=False, cascade="all, delete-orphan")
 
 
-class SupportHandoff(Base):
+class SupportHandoff(TenantMixin, Base):
     __tablename__ = "support_handoffs"
     __table_args__ = (
         Index("ix_support_handoffs_onboarding_status", "onboarding_status"),
@@ -162,7 +184,7 @@ class SupportHandoff(Base):
         return canonical_new_status(self.lead.status) if self.lead else None
 
 
-class WorkflowTimelineEvent(Base):
+class WorkflowTimelineEvent(TenantMixin, Base):
     __tablename__ = "workflow_timeline_events"
 
     id = Column(Integer, primary_key=True, index=True)

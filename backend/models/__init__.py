@@ -18,6 +18,8 @@ from models.meta_page import MetaPage
 from models.quotation import Quotation
 from models.workflow import FinanceHandoff, SupportHandoff, WorkflowTimelineEvent
 from models.role import Role, RolePermission
+from models.business_development import BdAccessGrant
+from models.document_sign import BdDocumentSign, BdDocumentSignEvent
 from models.sales_target import SalesTarget
 from models.office_sim import OfficeSimMapping
 from models.team import Team
@@ -57,6 +59,27 @@ from models.channel_partner import (
     ChannelPartnerWebhookEvent,
     ChannelPartnerWebhookRejection,
 )
+from models.platform import (
+    PlatformCompany,
+    PlatformCompanyModule,
+    PlatformInvoice,
+    PlatformModule,
+    PlatformNotification,
+    PlatformNotificationDelivery,
+    PlatformPayment,
+    PlatformPlan,
+    PlatformSetting,
+    PlatformSubscription,
+    PlatformSubscriptionHistory,
+    PlatformSupportAccess,
+    PlatformSupportMessage,
+    PlatformSupportRequest,
+    SuperAdmin,
+    SuperAdminAuditLog,
+    SuperAdminLoginAttempt,
+    SuperAdminPasswordReset,
+    SuperAdminSession,
+)
 
 __all__ = [
     "Base",
@@ -64,6 +87,9 @@ __all__ = [
     "Employee",
     "Role",
     "RolePermission",
+    "BdAccessGrant",
+    "BdDocumentSign",
+    "BdDocumentSignEvent",
     "Lead",
     "LeadEnquiry",
     "LeadAssignment",
@@ -121,4 +147,23 @@ __all__ = [
     "ChannelPartnerSyncRun",
     "ChannelPartnerWebhookEvent",
     "ChannelPartnerWebhookRejection",
+    "PlatformCompany",
+    "PlatformCompanyModule",
+    "PlatformInvoice",
+    "PlatformModule",
+    "PlatformNotification",
+    "PlatformNotificationDelivery",
+    "PlatformPayment",
+    "PlatformPlan",
+    "PlatformSetting",
+    "PlatformSubscription",
+    "PlatformSubscriptionHistory",
+    "PlatformSupportAccess",
+    "PlatformSupportMessage",
+    "PlatformSupportRequest",
+    "SuperAdmin",
+    "SuperAdminAuditLog",
+    "SuperAdminLoginAttempt",
+    "SuperAdminPasswordReset",
+    "SuperAdminSession",
 ]

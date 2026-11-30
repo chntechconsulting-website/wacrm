@@ -3,11 +3,15 @@ from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, Depends, Query, Response, HTTPException, status
 from sqlalchemy.orm import Session
 from database import get_db
+from config import settings
 from models.user import User
 from models.meta_page import MetaPage
 from models.lead import Lead
 from models.integration import IntegrationLog
 from services.auth import require_roles
+from services.business_development_service import non_bd_lead_clause
+from services.tenant_context import ensure_tenant_scope, tenant_scope
+from services.tenant_integrations import resolve_tenant_by_meta_page
 from .config import MetaConfig
 from .service import MetaLeadService
 from .crypto import decrypt_token, mask_token
@@ -97,32 +101,44 @@ async def receive_meta_leadgen_webhook(
     for entry in entries:
         entry_page_id = str(entry.get("id") or "")
         changes = entry.get("changes", [])
-        for change in changes:
-            val = change.get("value", {})
-            leadgen_id = str(val.get("leadgen_id") or "")
-            form_id = str(val.get("form_id") or "")
-            # Page ID can be inside change value or entry level
-            page_id = str(val.get("page_id") or entry_page_id or "")
+        page_id = str(
+            (changes[0].get("value", {}) if changes else {}).get("page_id")
+            or entry_page_id
+            or ""
+        )
+        tenant_id = resolve_tenant_by_meta_page(db, page_id) or settings.LEGACY_TENANT_ID
+        entry_leads = []
+        with tenant_scope(db, tenant_id, enforce=True):
+            for change in changes:
+                val = change.get("value", {})
+                leadgen_id = str(val.get("leadgen_id") or "")
+                form_id = str(val.get("form_id") or "")
+                # Page ID can be inside change value or entry level
+                page_id = str(val.get("page_id") or entry_page_id or "")
 
-            if leadgen_id:
-                lead = MetaLeadService.process_and_save_meta_lead(
-                    db=db,
-                    leadgen_id=leadgen_id,
-                    form_id=form_id,
-                    page_id=page_id
+                if leadgen_id:
+                    lead = MetaLeadService.process_and_save_meta_lead(
+                        db=db,
+                        leadgen_id=leadgen_id,
+                        form_id=form_id,
+                        page_id=page_id
+                    )
+                    entry_leads.append({
+                        "lead_id": lead.id,
+                        "meta_lead_id": leadgen_id,
+                        "page_id": page_id
+                    })
+                    processed_leads.append(entry_leads[-1])
+
+            _log_hub_event(
+                db=db,
+                event_type="WEBHOOK_RECEIVED",
+                status_val="SUCCESS" if entry_leads else "INFO",
+                message=(
+                    f"Meta webhook processed {len(entry_leads)} leads for "
+                    f"tenant {tenant_id}."
                 )
-                processed_leads.append({
-                    "lead_id": lead.id,
-                    "meta_lead_id": leadgen_id,
-                    "page_id": page_id
-                })
-
-    _log_hub_event(
-        db=db,
-        event_type="WEBHOOK_RECEIVED",
-        status_val="SUCCESS" if processed_leads else "INFO",
-        message=f"Meta webhook processed {len(processed_leads)} leads across connected pages."
-    )
+            )
 
     return {
         "status": "success",
@@ -314,12 +330,22 @@ def get_meta_integration_status(db: Session = Depends(get_db)):
     """
     Returns Meta Integration Status details, including connected pages summary.
     """
+    # Legacy global Meta credentials: never count or list another tenant's
+    # pages/leads through this public status feed.
+    ensure_tenant_scope(db)
     pages = MetaLeadService.get_all_pages(db)
     connected_pages = [p for p in pages if p.status == "CONNECTED"]
 
     app_id = MetaConfig.get_app_id()
     version = MetaConfig.get_api_version()
-    meta_leads_count = db.query(Lead).filter(Lead.source.in_(["META", "Meta Ads"])).count()
+    meta_leads_count = (
+        db.query(Lead)
+        .filter(
+            Lead.source.in_(["META", "Meta Ads"]),
+            non_bd_lead_clause(),
+        )
+        .count()
+    )
 
     last_wh = MetaLeadService.get_last_webhook_time()
     last_sync = MetaLeadService.get_last_sync_time()

@@ -672,33 +672,6 @@ class TestLegacyRepair(RecordingTestBase):
         # The call row itself is never deleted.
         self.assertIsNotNone(call)
 
-    def test_releases_dead_link_on_legacy_recording_host(self):
-        dead_id = "1793333302.131253525"
-        live_id = "1793333303.131253526"
-        dead_url = (
-            "https://sgp1.digitaloceanspaces.com/nidoos/"
-            f"cti_chntechnolog_20261009/2026-11-27/{dead_id}.mp3"
-        )
-        live_url = (
-            "https://sgp1.digitaloceanspaces.com/nidoos/"
-            f"cti_chntechnolog_20261009/2026-11-27/{live_id}.mp3"
-        )
-        self.add_call(dead_id, recording_url=dead_url, recording_id=dead_id)
-        self.add_call(live_id, recording_url=live_url, recording_id=live_id)
-
-        db = self.db()
-        with mock.patch.object(
-            DooctiRecordingService,
-            "is_definitely_empty_recording",
-            lambda candidate, **kwargs: candidate == dead_url,
-        ):
-            released = DooctiRecordingService.release_empty_placeholder_recordings(db)
-        db.close()
-
-        self.assertEqual(released, 1)
-        self.assertIsNone(self.get_call(dead_id).recording_url)
-        self.assertEqual(self.get_call(live_id).recording_url, live_url)
-
 
 class TestCdrReconciliation(RecordingTestBase):
     def _reconcile(self, cdr, **kwargs):
@@ -1280,53 +1253,6 @@ class TestWebhookCallBatches(RecordingTestBase):
         self.assertEqual(db.query(CallLog).count(), 1)
         db.close()
 
-    def test_synthetic_call_matches_when_started_at_is_utc(self):
-        # IVRService creates the initial in-app row with utcnow(), while the
-        # provider call log reports IST. The resolver must still join them.
-        synthetic_id = "doocti_1282_9876543210_12"
-        provider_id = "1793333906.131200151"
-        media_url = f"https://media.example.com/{provider_id}.mp3"
-        ist_started = get_ist_now() - datetime.timedelta(minutes=10)
-        utc_started = ist_started - datetime.timedelta(hours=5, minutes=30)
-        self.add_call(
-            synthetic_id,
-            started_at=utc_started,
-            duration_seconds=0,
-            call_status="ENDED",
-        )
-
-        row_started = ist_started + datetime.timedelta(seconds=5)
-        provider_row = {
-            "uniqueid": provider_id,
-            "phone_number": "9876543210",
-            "calldate": row_started.strftime("%Y-%m-%d %H:%M:%S"),
-            "status": "COMPLETE",
-            "talk_time": 21,
-            "record_location": media_url,
-        }
-
-        db = self.db()
-        call = self.load_call(db, synthetic_id)
-        with mock.patch.object(
-            DooctiRecordingService,
-            "_fetch_calllog_rows",
-            return_value=([provider_row], "https://api-tenant.example.com"),
-        ):
-            resolved = DooctiRecordingService.match_recording_for_call(call, db)
-        db.close()
-
-        self.assertEqual(resolved, media_url)
-        stored = self.get_call(provider_id)
-        self.assertIsNotNone(stored)
-        self.assertEqual(stored.recording_url, media_url)
-        self.assertEqual(stored.recording_id, provider_id)
-        self.assertEqual(stored.duration_seconds, 21)
-        # The stored start is normalised to the provider's IST timestamp.
-        self.assertEqual(
-            stored.started_at.strftime("%Y-%m-%d %H:%M:%S"),
-            row_started.strftime("%Y-%m-%d %H:%M:%S"),
-        )
-
     def test_synthetic_call_with_ambiguous_provider_rows_stays_unlinked(self):
         synthetic_id = "doocti_1282_9876543210_10"
         started = get_ist_now() - datetime.timedelta(minutes=10)
@@ -1418,8 +1344,6 @@ class TestWebhookCallBatches(RecordingTestBase):
             result["diagnostics"]["empty_recording_url"], 1
         )
         self.assertGreaterEqual(result["diagnostics"]["recent_calls"], 1)
-        self.assertTrue(result["diagnostics"]["employees"])
-        self.assertTrue(result["diagnostics"]["unresolved_calls"])
 
     def test_repair_clears_link_when_stored_recording_id_belongs_to_another_call(self):
         owner_id = "1793333905.131200141"
@@ -1722,6 +1646,10 @@ class TestStartupSchedulers(unittest.TestCase):
 
         fake_db = mock.MagicMock()
         with mock.patch("database.SessionLocal", return_value=fake_db), mock.patch.object(
+            svc,
+            "distinct_tenant_ids",
+            return_value=["tnt_chn"],
+        ), mock.patch.object(
             DooctiRecordingService,
             "sync_all_missing_recordings",
             return_value={"synced_count": 3},

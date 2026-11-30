@@ -21,8 +21,15 @@ const DataDeletionPage = lazyPage(() => import('./pages/Public/DataDeletionPage'
 // CRM Module Pages
 const DashboardPage = lazyPage(() => import('./pages/Dashboard/DashboardPage'));
 
+// BUSINESS DEVELOPMENT Pages
+const BdDashboardPage = lazyPage(() => import('./pages/BusinessDevelopment/BdDashboardPage'));
+const BdLeadsPage = lazyPage(() => import('./pages/BusinessDevelopment/BdLeadsPage'));
+const BdCreateLeadPage = lazyPage(() => import('./pages/BusinessDevelopment/BdCreateLeadPage'));
+const BdDocumentSignPage = lazyPage(() => import('./pages/BusinessDevelopment/BdDocumentSignPage'));
+
 // LEADS Pages
 const LeadsPage = lazyPage(() => import('./pages/Leads/LeadsPage'));
+const CustomersPage = lazyPage(() => import('./pages/Customers'));
 const CreateLeadPage = lazyPage(() => import('./pages/Leads/CreateLeadPage'));
 const ImportLeadsPage = lazyPage(() => import('./pages/Leads/ImportLeadsPage'));
 const MetaLeadsPage = lazyPage(() => import('./pages/Leads/MetaLeadsPage'));
@@ -143,6 +150,18 @@ function App() {
                 <Route path="/dashboard" element={<DashboardPage />} />
               </Route>
 
+              {/* BUSINESS DEVELOPMENT Section Routes */}
+              <Route path="/business-development" element={<BdDashboardPage />} />
+              <Route path="/business-development/dashboard" element={<BdDashboardPage />} />
+              <Route path="/business-development/leads" element={<BdLeadsPage />} />
+              <Route path="/business-development/leads/create" element={<BdCreateLeadPage />} />
+              <Route path="/business-development/leads/import" element={<BdCreateLeadPage />} />
+
+              {/* DOCUMENT SIGN (Business Development only; separate entity, never a quotation) */}
+              <Route element={<ProtectedRoute requiredModule="document_sign" />}>
+                <Route path="/business-development/document-sign" element={<BdDocumentSignPage />} />
+              </Route>
+
               {/* LEADS Section Routes */}
               <Route path="/leads" element={<LeadsPage />} />
               <Route path="/leads/create" element={<CreateLeadPage />} />
@@ -152,6 +171,7 @@ function App() {
               <Route path="/leads/website" element={<WebsiteLeadsPage />} />
               <Route path="/leads/manual" element={<ManualLeadsPage />} />
               <Route path="/leads/my" element={<MyLeadsPage />} />
+              <Route path="/customers" element={<ErrorBoundary><CustomersPage /></ErrorBoundary>} />
 
               {/* WEBSITE ENQUIRIES Section Routes */}
               <Route element={<ProtectedRoute requiredModule="brochure_downloads" />}>
@@ -174,7 +194,11 @@ function App() {
               <Route path="/employee-monitoring/:employeeId" element={<EmployeeDetailPage />} />
 
               {/* WA QUOTES & INVOICES Section Routes */}
-              <Route path="/waquotes" element={<ErrorBoundary><WAQuotesPage /></ErrorBoundary>} />
+              {/* blockBd keeps the Business Development department out of the
+                  Quotation module even when a URL is typed directly. */}
+              <Route element={<ProtectedRoute blockBd />}>
+                <Route path="/waquotes" element={<ErrorBoundary><WAQuotesPage /></ErrorBoundary>} />
+              </Route>
 
               {/* WORKFLOW (Sales -> Finance -> Support) Section Routes */}
               {/* FINANCE DEPARTMENT Section Routes */}

@@ -6,6 +6,9 @@ import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+import jwt
 from fastapi import (
     APIRouter,
     Depends,
@@ -32,6 +35,10 @@ from models.call_log import CallLog
 from models.support import CustomerPOC
 from models.integration import IntegrationConfig
 from services.auth import get_current_user, get_user_from_token
+from services.tenant_context import ensure_tenant_scope, set_session_tenant, tenant_of, tenant_scope
+from services.tenant_storage import read_candidates, resolve_stored_upload, storage_directory_for_write
+from services.platform_usage import assert_storage_quota
+from services.tenant_integrations import resolve_tenant_by_ivr_number
 from services.permission_service import (
     get_authorized_call_employee_ids,
     get_support_team_call_scope,
@@ -39,6 +46,12 @@ from services.permission_service import (
 from services.department_service import (
     apply_call_department_filter,
     parse_admin_department,
+)
+from services.business_development_service import (
+    apply_call_log_department_scope,
+    can_access_call_log,
+    is_bd_special_admin,
+    user_is_bd,
 )
 from utils.timezone import get_ist_now
 from config import settings
@@ -141,6 +154,45 @@ def _canonical_recording_status(raw: Optional[str]) -> Optional[str]:
         return RECORDING_STATUS_UNAVAILABLE
     return None
 
+
+
+_RECORDING_MEDIA_TOKEN_TTL_SECONDS = 24 * 60 * 60
+
+
+def _sign_managed_recording_url(
+    url: Optional[str],
+    call: CallLog,
+    ttl_seconds: int = _RECORDING_MEDIA_TOKEN_TTL_SECONDS,
+) -> Optional[str]:
+    """Attach a short-lived, tenant-bound signature to a managed media URL.
+
+    Web ``<audio>`` elements cannot send the CRM bearer token, so the signed
+    URL itself is the capability. The token binds the file to the call id and
+    tenant; the streaming route rejects unsigned URLs and signatures minted for
+    a different call or tenant.
+    """
+    if not url:
+        return url
+    parts = urlsplit(str(url))
+    managed_marker = f"/ivr/media/{_RECORDING_MANAGED_PREFIX}/"
+    if managed_marker not in parts.path:
+        return url
+    token = jwt.encode(
+        {
+            "scope": "call_recording",
+            "call_id": int(call.id),
+            "tenant_id": tenant_of(call),
+            "exp": datetime.utcnow()
+            + timedelta(seconds=ttl_seconds),
+        },
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query["sig"] = token
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
 
 
 def _absolute_media_url(raw_url: Optional[str]) -> Optional[str]:
@@ -424,6 +476,9 @@ def build_call_log_response(call: CallLog, db: Session) -> CallLogResponse:
     raw_rec = str(call.recording_url or "").strip()
     is_loopback = "127.0.0.1" in raw_rec or "localhost" in raw_rec
 
+    # Managed audio is only playable through a signed, tenant-bound URL.
+    resolved_rec = _sign_managed_recording_url(resolved_rec, call)
+
     if resolved_rec:
         rec_status = RECORDING_STATUS_AVAILABLE
     else:
@@ -544,6 +599,9 @@ def get_ivr_config_status(db: Session = Depends(get_db)):
     """
     Checks if IVR provider and API credentials are set in the database or environment.
     """
+    # Public status feed of the shared legacy IVR configuration. Bind it to CHN
+    # so it cannot report another tenant's telephony configuration.
+    ensure_tenant_scope(db)
     is_configured = IVRService.is_configured(db=db)
     if is_configured:
         msg = "IVR Telephony is configured and active."
@@ -574,6 +632,14 @@ def initiate_call(
     employee_phone = employee.phone if (employee and employee.phone) else None
 
     cust_phone = body.customer_phone or body.phone_number
+
+    # A guessed lead ID must not attach this call to another tenant's lead.
+    if body.lead_id:
+        if db.query(Lead).filter(Lead.id == body.lead_id).first() is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Lead not found.",
+            )
 
     # SECURITY ENFORCEMENT: Employees can only call leads assigned to them or their onboarding tickets
     if current_user.role in ["EMPLOYEE", "SUPPORT", "SUPPORT_MANAGER"] and employee:
@@ -663,6 +729,11 @@ def update_call_status_endpoint(
         )
 
     # Permission check: direct access to another employee's call-log ID returns 403 Forbidden
+    if not can_access_call_log(current_user, call, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this call log belongs to a department you cannot access."
+        )
     authorized_emp_ids = get_authorized_call_employee_ids(current_user, db)
     if authorized_emp_ids is not None:
         if call.employee_id is None or call.employee_id not in authorized_emp_ids:
@@ -707,6 +778,11 @@ def disconnect_call_endpoint(
     if not call:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Call log '{call_id}' not found.")
 
+    if not can_access_call_log(current_user, call, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this call log belongs to a department you cannot access."
+        )
     authorized_emp_ids = get_authorized_call_employee_ids(current_user, db)
     if authorized_emp_ids is not None:
         if call.employee_id is not None and call.employee_id not in authorized_emp_ids:
@@ -768,6 +844,15 @@ def log_manual_call_endpoint(
     employee = get_employee_for_user(current_user, db)
     employee_id = employee.id if employee else None
     employee_phone = employee.phone if (employee and employee.phone) else None
+
+    # A guessed lead ID must not attach a mobile/device call to another
+    # tenant's lead.
+    if body.lead_id:
+        if db.query(Lead).filter(Lead.id == body.lead_id).first() is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Lead not found.",
+            )
 
     # Fail closed: once an Office SIM is registered, a mobile call may only be
     # logged if its native SIM identity matches that exact mapping. Personal SIM
@@ -953,22 +1038,60 @@ def log_manual_call_endpoint(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to log call: {str(e)}")
 
 
+def _decode_recording_signature(sig: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not sig:
+        return None
+    try:
+        payload = jwt.decode(
+            sig,
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM],
+        )
+    except jwt.PyJWTError:
+        return None
+    if payload.get("scope") != "call_recording":
+        return None
+    return payload
+
+
 @router.get("/media/recordings/{call_id}/{filename}")
-def stream_managed_call_recording(call_id: str, filename: str):
+def stream_managed_call_recording(
+    call_id: str,
+    filename: str,
+    sig: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
     """
     Serves an uploaded mobile call recording to the mobile and web players.
 
-    This route exists because production reverse proxies forward only `/api/*`
-    to FastAPI, so the historic `/uploads/...` mount is not publicly playable.
-    The file name is a random UUID generated at upload time, and access is
-    therefore unguessable; the response is read-only and supports HTTP Range so
-    Android MediaPlayer can seek inside the file.
+    The URL must carry a short-lived signature minted for this call and the
+    call's tenant. Unsigned legacy links, signatures for another call and
+    signatures minted for another tenant are rejected. The response is read-only
+    and includes a private cache header for the player.
     """
+    payload = _decode_recording_signature(sig)
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Recording access denied.",
+        )
     if not call_id.isdigit():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Recording not found.",
         )
+    if payload.get("call_id") != int(call_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Recording access denied.",
+        )
+    tenant_id = payload.get("tenant_id")
+    if not tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Recording access denied.",
+        )
+
     safe_name = os.path.basename(filename)
     if (
         safe_name != filename
@@ -980,9 +1103,31 @@ def stream_managed_call_recording(call_id: str, filename: str):
             detail="Recording not found.",
         )
 
-    root = (Path(settings.UPLOAD_DIR) / _RECORDING_MANAGED_PREFIX).resolve()
-    target = (root / call_id / safe_name).resolve()
-    if root not in target.parents or not target.is_file():
+    # Confirm the signed call belongs to the signed tenant and its stored
+    # recording path points at this exact file. This blocks a valid signature
+    # for call A from streaming an arbitrary file under another call's folder.
+    set_session_tenant(db, tenant_id, enforce=True)
+    call = db.query(CallLog).filter(CallLog.id == int(call_id)).first()
+    if not call:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recording not found.",
+        )
+    stored_path = urlsplit(str(call.recording_url or "")).path
+    if (
+        tenant_of(call) != tenant_id
+        or Path(stored_path).name != safe_name
+        or f"/{_RECORDING_MANAGED_PREFIX}/{call_id}/" not in stored_path
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recording not found.",
+        )
+
+    target = resolve_stored_upload(
+        _RECORDING_MANAGED_PREFIX, call.id, safe_name, tenant_id
+    )
+    if target is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Recording not found.",
@@ -1030,6 +1175,11 @@ async def upload_mobile_call_recording(
             detail=f"Call log record '{call_id}' not found.",
         )
 
+    if not can_access_call_log(current_user, call, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this call log belongs to a department you cannot access.",
+        )
     authorized_emp_ids = get_authorized_call_employee_ids(current_user, db)
     if authorized_emp_ids is not None:
         if call.employee_id is None or call.employee_id not in authorized_emp_ids:
@@ -1110,11 +1260,10 @@ async def upload_mobile_call_recording(
             ),
         )
 
-    upload_root = (Path(settings.UPLOAD_DIR) / _RECORDING_MANAGED_PREFIX).resolve()
-    target_dir = (upload_root / str(call.id)).resolve()
-    if upload_root not in target_dir.parents:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid call id.")
-    target_dir.mkdir(parents=True, exist_ok=True)
+    assert_storage_quota(db, tenant_of(call))
+    target_dir = storage_directory_for_write(
+        _RECORDING_MANAGED_PREFIX, call.id, tenant_of(call)
+    )
     target = target_dir / f"{uuid.uuid4().hex}{ext}"
 
     total = 0
@@ -1212,13 +1361,23 @@ async def upload_mobile_call_recording(
     marker_index = old_url.find(marker)
     if marker_index >= 0:
         old_rel = old_url[marker_index + len(marker):]
-        old_path = (Path(settings.UPLOAD_DIR) / old_rel).resolve()
-        upload_root = (Path(settings.UPLOAD_DIR) / _RECORDING_MANAGED_PREFIX).resolve()
-        if upload_root in old_path.parents and old_path.is_file():
-            try:
-                old_path.unlink()
-            except OSError:
-                pass
+        old_parts = old_rel.split("/")
+        if (
+            len(old_parts) == 3
+            and old_parts[0] == _RECORDING_MANAGED_PREFIX
+            and old_parts[1] == str(call.id)
+        ):
+            for old_path in read_candidates(
+                _RECORDING_MANAGED_PREFIX,
+                call.id,
+                old_parts[2],
+                tenant_of(call),
+            ):
+                if old_path.is_file():
+                    try:
+                        old_path.unlink()
+                    except OSError:
+                        pass
 
     call.recording_url = f"/uploads/{_RECORDING_MANAGED_PREFIX}/{call.id}/{target.name}"
     call.recording_id = target.stem
@@ -1269,6 +1428,11 @@ def update_call_recording_status(
             detail=f"Call log record '{call_id}' not found.",
         )
 
+    if not can_access_call_log(current_user, call, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this call log belongs to a department you cannot access.",
+        )
     authorized_emp_ids = get_authorized_call_employee_ids(current_user, db)
     if authorized_emp_ids is not None:
         if call.employee_id is None or call.employee_id not in authorized_emp_ids:
@@ -1336,6 +1500,11 @@ def generate_call_ai_summary(
         )
 
     # Permission check: direct access to another employee's call-log ID returns 403 Forbidden
+    if not can_access_call_log(current_user, call, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this call log belongs to a department you cannot access."
+        )
     authorized_emp_ids = get_authorized_call_employee_ids(current_user, db)
     if authorized_emp_ids is not None:
         if call.employee_id is None or call.employee_id not in authorized_emp_ids:
@@ -1518,6 +1687,7 @@ def list_call_logs(
     end_date: Optional[str] = None,
     page: int = 1,
     limit: int = 50,
+    bd_only: Optional[bool] = Query(False, description="Return only Business Development call logs"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -1539,7 +1709,20 @@ def list_call_logs(
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
 
+    bd_only = bd_only if isinstance(bd_only, bool) else False
     query = db.query(CallLog)
+
+    if bd_only and not (
+        user_is_bd(current_user, db) or is_bd_special_admin(current_user, db)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Business Development access is required.",
+        )
+    query = apply_call_log_department_scope(
+        query, current_user, db, bd_only=bd_only
+    )
+
     authorized_emp_ids = get_authorized_call_employee_ids(current_user, db)
 
     # 1. Strict Permission Enforcement based on JWT identity and Role
@@ -1583,7 +1766,7 @@ def list_call_logs(
 
     # Admin-only department filter. Non-admin users keep their existing
     # role/team/support scope and cannot opt into a department view.
-    if department is not None and str(department).strip():
+    if department is not None and str(department).strip() and not bd_only:
         if (current_user.role or "").strip().upper() != "ADMIN":
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1839,6 +2022,11 @@ def get_call_log_details(
         )
 
     # Permission check: direct access to another employee's call-log ID must return 403 Forbidden
+    if not can_access_call_log(current_user, call, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this call log belongs to a department you cannot access."
+        )
     authorized_emp_ids = get_authorized_call_employee_ids(current_user, db)
     if authorized_emp_ids is not None:
         if call.employee_id is None or call.employee_id not in authorized_emp_ids:
@@ -1908,6 +2096,11 @@ def stream_call_recording(
             detail=f"Call log record '{call_id}' not found."
         )
 
+    if not can_access_call_log(current_user, call, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this call log belongs to a department you cannot access."
+        )
     authorized_emp_ids = get_authorized_call_employee_ids(current_user, db)
     if authorized_emp_ids is not None:
         if call.employee_id is None or call.employee_id not in authorized_emp_ids:
@@ -1936,7 +2129,10 @@ def stream_call_recording(
             detail="No recording available for this call."
         )
 
-    return RedirectResponse(url=rec_url, status_code=307)
+    return RedirectResponse(
+        url=_sign_managed_recording_url(rec_url, call) or rec_url,
+        status_code=307,
+    )
 
 
 @router.api_route("/webhook", methods=["GET", "POST"])
@@ -1971,7 +2167,9 @@ async def ivr_webhook_endpoint(
                     pass
 
         headers = dict(request.headers)
-        result = handle_incoming_ivr_webhook(db, payload, headers)
+        tenant_id = resolve_tenant_by_ivr_number(db, payload) or settings.LEGACY_TENANT_ID
+        with tenant_scope(db, tenant_id, enforce=True):
+            result = handle_incoming_ivr_webhook(db, payload, headers)
         return result
     except Exception as e:
         return {"status": "error", "message": str(e)}

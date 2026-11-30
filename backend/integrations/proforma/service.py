@@ -29,6 +29,40 @@ class ProformaIntegrationService:
     """
 
     @staticmethod
+    def _is_bd_document(db: Session, doc: Optional[Quotation]) -> bool:
+        """BD proformas are owned by the BD section and never externalized."""
+        if not doc or not doc.lead_id:
+            return False
+        return bool(
+            db.query(Lead.id)
+            .filter(
+                Lead.id == doc.lead_id,
+                Lead.department_id == "BUSINESS_DEVELOPMENT",
+            )
+            .first()
+        )
+
+    @staticmethod
+    def _customer_is_bd(db: Session, customer_id) -> bool:
+        if not customer_id:
+            return False
+        lead_id = (
+            db.query(Customer.converted_from_lead)
+            .filter(Customer.id == customer_id)
+            .scalar()
+        )
+        if not lead_id:
+            return False
+        return bool(
+            db.query(Lead.id)
+            .filter(
+                Lead.id == lead_id,
+                Lead.department_id == "BUSINESS_DEVELOPMENT",
+            )
+            .first()
+        )
+
+    @staticmethod
     def _normalize_text(val: Optional[str]) -> str:
         return (val or "").strip()
 
@@ -122,6 +156,12 @@ class ProformaIntegrationService:
                 .first()
             )
 
+        if ProformaIntegrationService._is_bd_document(db, source_quotation):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="The source quotation was not found or is not eligible for external synchronization.",
+            )
+
         raw_items = payload.lineItems if payload.lineItems else (payload.line_items or [])
 
         # -------------------------------------------------------------
@@ -177,6 +217,11 @@ class ProformaIntegrationService:
         # STEP 2: Handle Existing Authoritative Document
         # -------------------------------------------------------------
         if existing_doc:
+            if ProformaIntegrationService._is_bd_document(db, existing_doc):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Proforma Invoice was not found or is not eligible for external synchronization.",
+                )
             if existing_doc.doc_type != "proforma":
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -289,6 +334,12 @@ class ProformaIntegrationService:
 
         if not customer and phone:
             customer = db.query(Customer).filter(Customer.phone == phone).first()
+
+        if customer and ProformaIntegrationService._customer_is_bd(db, customer.id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Customer was not found or is not eligible for external synchronization.",
+            )
 
         addr_line, state_name, state_code, pincode = ProformaIntegrationService._extract_address(payload)
 
@@ -508,6 +559,12 @@ class ProformaIntegrationService:
             doc = db.query(Quotation).filter(Quotation.doc_number == identifier.strip(), Quotation.doc_type == "proforma").first()
 
         if not doc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Proforma Invoice with identifier '{identifier}' was not found in CRM."
+            )
+
+        if ProformaIntegrationService._is_bd_document(db, doc):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Proforma Invoice with identifier '{identifier}' was not found in CRM."

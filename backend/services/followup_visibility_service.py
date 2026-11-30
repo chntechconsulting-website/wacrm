@@ -42,7 +42,11 @@ from services.hierarchy_service import (
 )
 from services.permission_service import get_authorized_followup_employee_ids
 
-FOLLOWUP_DEPARTMENTS: Tuple[str, ...] = (DEPT_SALES, DEPT_SUPPORT)
+FOLLOWUP_DEPARTMENTS: Tuple[str, ...] = (
+    DEPT_SALES,
+    DEPT_SUPPORT,
+    "BUSINESS_DEVELOPMENT",
+)
 
 
 def _owner_department_for(
@@ -210,6 +214,19 @@ def apply_followup_visibility_filter(query, user: User, db: Session):
     """
     if not user:
         return query.filter(false())
+
+    from services.business_development_service import (
+        apply_followup_department_scope,
+        is_bd_special_admin,
+        user_is_bd,
+    )
+
+    # Business Development split. BD users are pinned to BD follow-ups on
+    # BD leads in their scope; every other user (including a normal Admin) is
+    # excluded from BD. Only the BD special admin audits both departments.
+    query = apply_followup_department_scope(query, user, db)
+    if user_is_bd(user, db) or is_bd_special_admin(user, db):
+        return query
 
     norm_role = normalize_role(user.role)
     if norm_role == ROLE_ADMIN:

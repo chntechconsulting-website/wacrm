@@ -23,6 +23,13 @@ class UserOut(BaseModel):
     photo_url: Optional[str] = None
     permissions: Optional[dict] = None
 
+    # Business Development capabilities. These are display hints only; every
+    # BD API enforces the same rules on the server.
+    bd_access: bool = False
+    bd_special_admin: bool = False
+    is_bd: bool = False
+    is_bd_manager: bool = False
+
     class Config:
         from_attributes = True
 

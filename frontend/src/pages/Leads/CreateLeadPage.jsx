@@ -149,10 +149,12 @@ const formatApiError = (err, fallback = 'Failed to process request.') => {
 // Keep this aligned with the 600s nginx read timeout for /api/leads/import/.
 const BULK_IMPORT_TIMEOUT_MS = 10 * 60 * 1000;
 
-const CreateLeadPage = () => {
+const CreateLeadPage = ({ bdMode = false }) => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user: currentUser } = useAuth();
+  const leadsHome = bdMode ? '/business-development/leads' : '/leads';
+  const dashboardHome = bdMode ? '/business-development' : '/dashboard';
 
   // Active sub-tab: 'single' (Create Lead) or 'import' (Import Leads)
   const [activeTab, setActiveTab] = useState(() => {
@@ -201,7 +203,11 @@ const CreateLeadPage = () => {
     source: 'MANUAL',
     status: 'NEW LEAD',
     campaign_name: '',
-    assigned_to: currentUser?.employee_id ? String(currentUser.employee_id) : '',
+    assigned_to: bdMode && !currentUser?.is_bd
+      ? ''
+      : currentUser?.employee_id
+      ? String(currentUser.employee_id)
+      : '',
     priority: 'Medium',
 
     requirement_notes: '',
@@ -218,6 +224,7 @@ const CreateLeadPage = () => {
   const [batchesError, setBatchesError] = useState('');
   const [revokeTarget, setRevokeTarget] = useState(null);
   const [revokingBatchId, setRevokingBatchId] = useState(null);
+  const [bdImportOwnerId, setBdImportOwnerId] = useState('');
 
   // The creator is the default Sales owner of a manually created lead. The
   // default is applied once per logged-in employee so a deliberate reassignment
@@ -226,23 +233,51 @@ const CreateLeadPage = () => {
 
   useEffect(() => {
     if (!currentUser?.employee_id) return;
+    // A BD special admin is not a BD employee, so their own employee id is not
+    // a valid owner for a BD lead. The BD assignee list supplies the owner.
+    if (bdMode && !currentUser?.is_bd) return;
     if (defaultAssigneeForUserRef.current === currentUser.employee_id) return;
     defaultAssigneeForUserRef.current = currentUser.employee_id;
     setFormData(prev => ({
       ...prev,
       assigned_to: String(currentUser.employee_id)
     }));
-  }, [currentUser]);
+  }, [currentUser, bdMode]);
+
+  // BD special admins must explicitly choose a BD employee. Default to the
+  // first employee in their BD scope once the list has loaded.
+  useEffect(() => {
+    if (!bdMode || currentUser?.is_bd || employees.length === 0) return;
+    setBdImportOwnerId(prev => (
+      employees.some(emp => String(emp.id) === String(prev))
+        ? prev
+        : String(employees[0].id)
+    ));
+    setFormData(prev => {
+      if (employees.some(emp => String(emp.id) === String(prev.assigned_to))) {
+        return prev;
+      }
+      return { ...prev, assigned_to: String(employees[0].id) };
+    });
+  }, [bdMode, currentUser, employees]);
 
   useEffect(() => {
     const fetchEmployees = async () => {
       try {
         let availableManagers = [];
         try {
-          const managerRes = await API.get('/leads/sales-managers');
+          const endpoint = bdMode ? '/leads/assignees' : '/leads/sales-managers';
+          const managerRes = await API.get(endpoint, {
+            params: bdMode ? { bd_only: true } : undefined
+          });
           availableManagers = Array.isArray(managerRes.data) ? managerRes.data : [];
         } catch (managerErr) {
-          console.error('Failed to load active Sales Managers:', managerErr);
+          console.error(
+            bdMode
+              ? 'Failed to load active Business Development employees:'
+              : 'Failed to load active Sales Managers:',
+            managerErr
+          );
         }
         setEmployees(availableManagers);
       } catch (err) {
@@ -250,7 +285,7 @@ const CreateLeadPage = () => {
       }
     };
     fetchEmployees();
-  }, []);
+  }, [bdMode]);
 
   // SINGLE LEAD SUBMIT
   const handleSingleSubmit = async (e) => {
@@ -310,21 +345,24 @@ const CreateLeadPage = () => {
         trial_end_date: formData.status === 'TRIAL' && formData.trial_end_date ? formData.trial_end_date : null
       };
 
-      const res = await API.post('/leads/', payload);
-      if (formData.status?.toUpperCase() === 'PROPOSAL SENT') {
+      const res = await API.post('/leads/', payload, {
+        params: bdMode ? { bd: true } : undefined
+      });
+      if (formData.status?.toUpperCase() === 'PROPOSAL SENT' && !bdMode) {
         setSuccess('Lead created with PROPOSAL SENT status! Opening Quotation Creation...');
         setTimeout(() => {
           navigate(`/waquotes?create=quotation&leadId=${res.data.id}`);
         }, 800);
         return;
       }
+      const leadsHome = bdMode ? '/business-development/leads' : '/leads';
       if (res.data?.is_reinquiry) {
         setSuccess(`🔁 Existing customer/lead matched! Recorded as RE-INQUIRY #${res.data.reinquiry_count} (Total Enquiries: ${res.data.total_enquiries}). Redirecting to All Leads...`);
       } else {
         setSuccess('Lead created successfully! Redirecting to All Leads...');
       }
       setTimeout(() => {
-        navigate('/leads');
+        navigate(leadsHome);
       }, 1500);
 
     } catch (err) {
@@ -403,7 +441,9 @@ const CreateLeadPage = () => {
     setBatchesLoading(true);
     setBatchesError('');
     try {
-      const res = await API.get('/leads/import/batches', { params: { limit: 20 } });
+      const res = await API.get('/leads/import/batches', {
+        params: bdMode ? { limit: 20, bd_only: true } : { limit: 20 }
+      });
       setImportBatches(Array.isArray(res.data?.batches) ? res.data.batches : []);
     } catch (err) {
       console.error('Failed to load Excel import history:', err);
@@ -444,6 +484,10 @@ const CreateLeadPage = () => {
       setError('Please select an Excel (.xlsx) or CSV file to import.');
       return;
     }
+    if (bdMode && currentUser?.bd_special_admin && !bdImportOwnerId) {
+      setError('Select an active Business Development employee to own the imported BD leads.');
+      return;
+    }
 
     setLoading(true);
     setError('');
@@ -451,8 +495,14 @@ const CreateLeadPage = () => {
     try {
       const uploadData = new FormData();
       uploadData.append('file', selectedFile);
+
+      const importParams = bdMode ? { bd: true } : undefined;
+      if (bdMode && currentUser?.bd_special_admin && bdImportOwnerId) {
+        importParams.assigned_to = parseInt(bdImportOwnerId, 10);
+      }
       
       const res = await API.post('/leads/import/excel', uploadData, {
+        params: importParams,
         headers: { 'Content-Type': 'multipart/form-data' },
         timeout: BULK_IMPORT_TIMEOUT_MS
       });
@@ -512,6 +562,9 @@ const CreateLeadPage = () => {
   const loggedInEmployeeName =
     currentUser?.employee_name || currentUser?.name || currentUser?.username || '';
   const assigneeOptions = (() => {
+    // A BD special admin is not a BD employee and must never be offered as the
+    // owner of a BD lead. Only the backend-scoped BD employee list is valid.
+    if (bdMode && !currentUser?.is_bd) return employees;
     if (!loggedInEmployeeId || !loggedInEmployeeName) return employees;
     if (employees.some(emp => String(emp.id) === loggedInEmployeeId)) return employees;
     return [
@@ -530,18 +583,24 @@ const CreateLeadPage = () => {
       <div className="page-header" style={{ marginBottom: '20px' }}>
         <div>
           <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '6px' }}>
-            <Link to="/dashboard" style={{ color: 'var(--accent)', textDecoration: 'none' }}>Dashboard</Link> / {' '}
-            <Link to="/leads" style={{ color: 'var(--accent)', textDecoration: 'none' }}>Leads</Link> / {' '}
+            <Link to={dashboardHome} style={{ color: 'var(--accent)', textDecoration: 'none' }}>Dashboard</Link> / {' '}
+            <Link to={leadsHome} style={{ color: 'var(--accent)', textDecoration: 'none' }}>{bdMode ? 'BD Leads' : 'Leads'}</Link> / {' '}
             <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>
               {activeTab === 'single' ? 'Create Lead' : 'Import Leads'}
             </span>
           </div>
           <h1 className="page-title" style={{ fontSize: '1.6rem', fontWeight: '800', margin: 0 }}>
-            {activeTab === 'single' ? 'Create New Lead' : 'Bulk Import Leads'}
+            {bdMode
+              ? activeTab === 'single' ? 'Create Business Development Lead' : 'Bulk Import BD Leads'
+              : activeTab === 'single' ? 'Create New Lead' : 'Bulk Import Leads'}
           </h1>
           <p className="page-subtitle" style={{ color: 'var(--text-muted)', marginTop: '4px' }}>
-            {activeTab === 'single' 
-              ? 'Add a new prospective sales lead manually into your CRM pipeline.' 
+            {bdMode
+              ? activeTab === 'single'
+                ? 'Add a new prospective Business Development lead. It stays inside the independent BD department.'
+                : 'Upload Excel or CSV spreadsheets to import Business Development leads in bulk.'
+              : activeTab === 'single'
+              ? 'Add a new prospective sales lead manually into your CRM pipeline.'
               : 'Upload Excel or CSV spreadsheets to import multiple leads in bulk.'}
           </p>
         </div>
@@ -552,9 +611,9 @@ const CreateLeadPage = () => {
               <span>Download Excel Template</span>
             </button>
           )}
-          <Link to="/leads" className="btn btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <Link to={leadsHome} className="btn btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <ArrowLeft size={16} />
-            <span>Back to All Leads</span>
+            <span>{bdMode ? 'Back to BD Leads' : 'Back to All Leads'}</span>
           </Link>
         </div>
       </div>
@@ -958,7 +1017,7 @@ const CreateLeadPage = () => {
               <button 
                 type="button" 
                 className="btn btn-outline" 
-                onClick={() => navigate('/leads')}
+                onClick={() => navigate(leadsHome)}
                 disabled={loading}
               >
                 Cancel
@@ -1030,7 +1089,7 @@ const CreateLeadPage = () => {
                 <button onClick={() => { setImportSummary(null); setSelectedFile(null); setPreviewData([]); }} className="btn btn-secondary">
                   Import Another File
                 </button>
-                <button onClick={() => navigate('/leads')} className="btn btn-primary">
+                <button onClick={() => navigate(leadsHome)} className="btn btn-primary">
                   View All Leads
                 </button>
               </div>
@@ -1039,6 +1098,27 @@ const CreateLeadPage = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
               {/* Upload Dropzone */}
               <div className="content-card" style={{ padding: '32px', borderRadius: '18px' }}>
+                {bdMode && currentUser?.bd_special_admin && (
+                  <div style={{ marginBottom: '20px', padding: '14px 16px', borderRadius: '10px', border: '1px solid #bfdbfe', backgroundColor: '#eff6ff' }}>
+                    <label style={{ display: 'block', marginBottom: '6px', fontWeight: '700', fontSize: '0.86rem', color: '#1e3a8a' }}>
+                      Assign imported BD leads to *
+                    </label>
+                    <select
+                      className="form-select"
+                      value={bdImportOwnerId}
+                      onChange={(e) => setBdImportOwnerId(e.target.value)}
+                      disabled={loading}
+                    >
+                      <option value="">Select an active BD employee...</option>
+                      {employees.map(emp => (
+                        <option key={emp.id} value={emp.id}>{emp.name}</option>
+                      ))}
+                    </select>
+                    <p style={{ margin: '6px 0 0', fontSize: '0.76rem', color: '#475569' }}>
+                      BD special admin imports must be owned by a BD employee in the BD scope.
+                    </p>
+                  </div>
+                )}
                 <div 
                   style={{
                     position: 'relative',

@@ -9,6 +9,7 @@ from models.lead import Lead
 from models.activity import LeadActivity
 from models.integration import IntegrationLog
 from integrations.quotetask.config import QuoteTaskConfig
+from services.business_development_service import non_bd_lead_clause
 from utils.lead_status import STATUS_NEW, normalize_lead_status
 
 logger = logging.getLogger("quotetask_service")
@@ -276,9 +277,23 @@ class QuoteTaskService:
         # Find mapped lead
         lead = None
         if quotation_id:
-            lead = db.query(Lead).filter(Lead.quotetask_quotation_id == str(quotation_id)).first()
+            lead = (
+                db.query(Lead)
+                .filter(
+                    Lead.quotetask_quotation_id == str(quotation_id),
+                    non_bd_lead_clause(),
+                )
+                .first()
+            )
         if not lead and quotation_number:
-            lead = db.query(Lead).filter(Lead.quotetask_quotation_number == str(quotation_number)).first()
+            lead = (
+                db.query(Lead)
+                .filter(
+                    Lead.quotetask_quotation_number == str(quotation_number),
+                    non_bd_lead_clause(),
+                )
+                .first()
+            )
 
         now = datetime.utcnow()
 

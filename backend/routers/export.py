@@ -8,11 +8,20 @@ from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, and_, desc
 
 from database import get_db
+from config import settings
 from models.user import User
 from models.employee import Employee
 from models.lead import Lead
 from models.call_log import CallLog
 from services.auth import require_roles, get_current_user
+from services.business_development_service import (
+    apply_call_log_department_scope,
+    apply_lead_department_scope,
+    is_bd_special_admin,
+    user_is_bd,
+)
+from services.tenant_context import get_session_tenant
+from services.tenant_scoping import tenant_clause
 
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -23,6 +32,15 @@ router = APIRouter(prefix="/reports/export", tags=["Admin Data Export"])
 # "NEW LEAD" is the canonical Sales status, but legacy rows may still store
 # "NEW" or "NEW_LEAD". A NEW LEAD filter must include all three spellings.
 _NEW_LEAD_FILTER_VALUES = ("NEW", "NEW LEAD", "NEW_LEAD", "New")
+
+
+def _validate_bd_export(current_user: User, db: Session, bd_only: bool) -> None:
+    """Reject BD export requests from users without BD access."""
+    if bd_only and not (user_is_bd(current_user, db) or is_bd_special_admin(current_user, db)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Business Development access is required.",
+        )
 
 
 def _filter_lead_status(query, value):
@@ -55,14 +73,21 @@ def get_export_stats(
     call_employee_id: Optional[int] = None,
     call_start_date: Optional[str] = None,
     call_end_date: Optional[str] = None,
+    bd_only: Optional[bool] = Query(False, description="Count only Business Development records"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(["ADMIN"]))
 ):
     """
     Returns the exact number of matching leads and call logs based on applied filters.
     """
-    # Leads count
-    leads_q = db.query(Lead)
+    bd_only = bd_only if isinstance(bd_only, bool) else False
+    _validate_bd_export(current_user, db, bd_only)
+
+    # Leads count. Department scoping is applied before every filter so a
+    # normal Admin never counts BD leads and BD users only count their own.
+    leads_q = apply_lead_department_scope(
+        db.query(Lead), current_user, db, bd_only=bool(bd_only)
+    )
     if lead_status and lead_status.strip() and lead_status.upper() != "ALL":
         leads_q = _filter_lead_status(leads_q, lead_status)
     if lead_start_date:
@@ -80,7 +105,9 @@ def get_export_stats(
     total_leads = leads_q.count()
 
     # Call logs count
-    calls_q = db.query(CallLog)
+    calls_q = apply_call_log_department_scope(
+        db.query(CallLog), current_user, db, bd_only=bool(bd_only)
+    )
     if call_status and call_status.strip() and call_status.upper() != "ALL":
         calls_q = calls_q.filter(CallLog.call_status.ilike(f"%{call_status.strip()}%"))
     if call_employee_id and call_employee_id > 0:
@@ -102,8 +129,12 @@ def get_export_stats(
     return {
         "matching_leads": total_leads,
         "matching_calls": total_calls,
-        "total_database_leads": db.query(Lead).count(),
-        "total_database_calls": db.query(CallLog).count()
+        "total_database_leads": apply_lead_department_scope(
+            db.query(Lead), current_user, db, bd_only=bool(bd_only)
+        ).count(),
+        "total_database_calls": apply_call_log_department_scope(
+            db.query(CallLog), current_user, db, bd_only=bool(bd_only)
+        ).count()
     }
 
 
@@ -206,14 +237,23 @@ def export_all_leads(
     status: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    bd_only: Optional[bool] = Query(False, description="Export only Business Development leads"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(["ADMIN"]))
 ):
     """
     Exports ALL leads matching the criteria into Excel (.xlsx) or CSV format.
     If no filters selected, streams all available leads in the database.
+
+    Department isolation is applied in SQL before filtering: a normal Admin
+    export never contains Business Development leads, and the BD section only
+    contains BD leads.
     """
-    query = db.query(Lead)
+    bd_only = bd_only if isinstance(bd_only, bool) else False
+    _validate_bd_export(current_user, db, bd_only)
+    query = apply_lead_department_scope(
+        db.query(Lead), current_user, db, bd_only=bd_only
+    )
 
     if status and status.strip() and status.upper() != "ALL":
         query = _filter_lead_status(query, status)
@@ -391,14 +431,22 @@ def export_all_call_logs(
     employee_id: Optional[int] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    bd_only: Optional[bool] = Query(False, description="Export only Business Development call logs"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(["ADMIN"]))
 ):
     """
     Exports ALL call logs matching the criteria into Excel (.xlsx) or CSV format.
     If no filters selected, exports all call log history in the database.
+
+    BD call logs are excluded from the normal export and only included when the
+    BD special admin explicitly requests the BD section.
     """
-    query = db.query(CallLog)
+    bd_only = bd_only if isinstance(bd_only, bool) else False
+    _validate_bd_export(current_user, db, bd_only)
+    query = apply_call_log_department_scope(
+        db.query(CallLog), current_user, db, bd_only=bd_only
+    )
 
     if status and status.strip() and status.upper() != "ALL":
         query = query.filter(CallLog.call_status.ilike(f"%{status.strip()}%"))
@@ -528,51 +576,170 @@ def purge_all_leads_and_calls(
     preserving customers, quotations, users, permissions, and settings.
     """
     from sqlalchemy import text
+    from sqlalchemy import select
     from models.lead import Lead, LeadAssignment, LeadStatusHistory, LeadEnquiry
     from models.call_log import CallLog
     from models.activity import LeadActivity
     from models.followup import Followup
     from models.customer import Customer
     from models.quotation import Quotation
+    from services.business_development_service import get_bd_employee_ids
+
+    tenant_id = get_session_tenant(db)
+    if not tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tenant context is required for this operation.",
+        )
+
+    # Raw SQL bypasses the ORM tenant hook. Every statement must carry the same
+    # coalesce(tenant_id, legacy) predicate used for normal CRM reads so an
+    # admin purge can never delete another tenant's data.
+    raw_tenant_filter = (
+        "COALESCE(tenant_id, :legacy_tenant) = :tenant_id"
+    )
+    params = {
+        "legacy_tenant": settings.LEGACY_TENANT_ID,
+        "tenant_id": tenant_id,
+    }
+    is_mysql = db.get_bind().dialect.name in ("mysql", "mariadb")
+
+    # Business Development data is never destroyed by the global purge. A
+    # normal Admin cannot see BD records, so they must not be able to delete
+    # them indirectly either. BD records stay intact and can only be handled
+    # from the BD section by the BD special admin.
+    bd_lead_ids = select(Lead.id).where(
+        Lead.department_id == "BUSINESS_DEVELOPMENT"
+    )
+    bd_employee_ids = get_bd_employee_ids(db)
+    non_bd_lead_filter = or_(
+        Lead.department_id.is_(None),
+        Lead.department_id != "BUSINESS_DEVELOPMENT",
+    )
+
+    def _child_not_bd(model):
+        return or_(
+            model.lead_id.is_(None),
+            ~model.lead_id.in_(bd_lead_ids),
+        )
 
     try:
         # 1. Detach foreign keys safely
-        db.execute(text("UPDATE customers SET converted_from_lead = NULL WHERE converted_from_lead IS NOT NULL"))
-        db.execute(text("UPDATE quotations SET lead_id = NULL WHERE lead_id IS NOT NULL"))
-        db.execute(text("UPDATE messages SET lead_id = NULL WHERE lead_id IS NOT NULL"))
-        db.execute(text("UPDATE conversations SET lead_id = NULL WHERE lead_id IS NOT NULL"))
+        db.execute(
+            text(
+                "UPDATE customers SET converted_from_lead = NULL "
+                "WHERE converted_from_lead IS NOT NULL AND "
+                "converted_from_lead NOT IN ("
+                "SELECT id FROM leads WHERE department_id = "
+                "'BUSINESS_DEVELOPMENT'"
+                ") AND "
+                f"{raw_tenant_filter}"
+            ),
+            params,
+        )
+        db.execute(
+            text(
+                "UPDATE quotations SET lead_id = NULL "
+                "WHERE lead_id IS NOT NULL AND "
+                "lead_id NOT IN ("
+                "SELECT id FROM leads WHERE department_id = "
+                "'BUSINESS_DEVELOPMENT'"
+                ") AND "
+                f"{raw_tenant_filter}"
+            ),
+            params,
+        )
+        db.execute(
+            text(
+                "UPDATE messages SET lead_id = NULL "
+                "WHERE lead_id IS NOT NULL AND "
+                "lead_id NOT IN ("
+                "SELECT id FROM leads WHERE department_id = "
+                "'BUSINESS_DEVELOPMENT'"
+                ") AND "
+                f"{raw_tenant_filter}"
+            ),
+            params,
+        )
+        db.execute(
+            text(
+                "UPDATE conversations SET lead_id = NULL "
+                "WHERE lead_id IS NOT NULL AND "
+                "lead_id NOT IN ("
+                "SELECT id FROM leads WHERE department_id = "
+                "'BUSINESS_DEVELOPMENT'"
+                ") AND "
+                f"{raw_tenant_filter}"
+            ),
+            params,
+        )
         db.flush()
 
-        # 2. Delete child tables
-        del_calls = db.query(CallLog).delete(synchronize_session=False)
-        del_acts = db.query(LeadActivity).delete(synchronize_session=False)
-        del_asgns = db.query(LeadAssignment).delete(synchronize_session=False)
-        del_hist = db.query(LeadStatusHistory).delete(synchronize_session=False)
-        del_enqs = db.query(LeadEnquiry).delete(synchronize_session=False)
-        del_fups = db.query(Followup).delete(synchronize_session=False)
-        
-        # Safe raw SQL for optional workflow tables
-        db.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
-        try:
-            db.execute(text("DELETE FROM field_visits"))
-        except Exception:
-            pass
-        try:
-            db.execute(text("DELETE FROM finance_handoffs"))
-        except Exception:
-            pass
-        try:
-            db.execute(text("DELETE FROM support_handoffs"))
-        except Exception:
-            pass
-        try:
-            db.execute(text("DELETE FROM workflow_timeline_events"))
-        except Exception:
-            pass
+        # 2. Delete child tables (ORM bulk deletes are explicitly scoped too,
+        # because the purge must stay safe even while the rollout flag is off).
+        call_filter = [tenant_clause(CallLog, tenant_id)]
+        if bd_employee_ids:
+            call_filter.append(
+                or_(
+                    CallLog.employee_id.is_(None),
+                    ~CallLog.employee_id.in_(bd_employee_ids),
+                )
+            )
+        del_calls = db.query(CallLog).filter(*call_filter).delete(
+            synchronize_session=False
+        )
+        del_acts = db.query(LeadActivity).filter(
+            tenant_clause(LeadActivity, tenant_id),
+            _child_not_bd(LeadActivity),
+        ).delete(synchronize_session=False)
+        del_asgns = db.query(LeadAssignment).filter(
+            tenant_clause(LeadAssignment, tenant_id),
+            _child_not_bd(LeadAssignment),
+        ).delete(synchronize_session=False)
+        del_hist = db.query(LeadStatusHistory).filter(
+            tenant_clause(LeadStatusHistory, tenant_id),
+            _child_not_bd(LeadStatusHistory),
+        ).delete(synchronize_session=False)
+        del_enqs = db.query(LeadEnquiry).filter(
+            tenant_clause(LeadEnquiry, tenant_id),
+            _child_not_bd(LeadEnquiry),
+        ).delete(synchronize_session=False)
+        del_fups = db.query(Followup).filter(
+            tenant_clause(Followup, tenant_id),
+            _child_not_bd(Followup),
+        ).delete(synchronize_session=False)
 
-        # 3. Delete parent leads
-        del_leads = db.query(Lead).delete(synchronize_session=False)
-        db.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+        # Safe raw SQL for optional workflow tables
+        if is_mysql:
+            db.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+        for optional_table in (
+            "field_visits",
+            "finance_handoffs",
+            "support_handoffs",
+            "workflow_timeline_events",
+        ):
+            try:
+                db.execute(
+                    text(
+                        f"DELETE FROM {optional_table} "
+                        f"WHERE {raw_tenant_filter} "
+                        "AND (lead_id IS NULL OR lead_id NOT IN ("
+                        "SELECT id FROM leads WHERE department_id = "
+                        "'BUSINESS_DEVELOPMENT'))"
+                    ),
+                    params,
+                )
+            except Exception:
+                # Optional table may not exist on older deployments.
+                pass
+
+        # 3. Delete parent leads (never BD leads)
+        del_leads = db.query(Lead).filter(
+            tenant_clause(Lead, tenant_id),
+            non_bd_lead_filter,
+        ).delete(synchronize_session=False)
+        if is_mysql:
+            db.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
 
         db.commit()
 

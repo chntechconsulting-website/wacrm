@@ -1,20 +1,38 @@
 import logging
+import uuid
+from pathlib import Path
 from typing import List, Optional
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy.orm import Session
 from sqlalchemy import desc, func, or_
 
+from config import settings
 from database import get_db
 from models.user import User
 from models.employee import Employee
 from models.lead import Lead
+from models.customer import Customer
+from models.quotation import Quotation
 from models.workflow import FinanceHandoff, SupportHandoff, WorkflowTimelineEvent
 from schemas.workflow import (
     FinanceHandoffOut,
     SupportHandoffOut,
     WorkflowTimelineEventOut,
     FinancePaymentConfirmRequest,
+    ProformaPaymentModeRequest,
+    ProformaPaymentDetailsOut,
+    FinanceClarificationRequest,
+    FinanceRejectionRequest,
     SupportStatusUpdateRequest,
     SupportManagerOut,
     DealWonRequest,
@@ -23,8 +41,22 @@ from schemas.workflow import (
 from services.auth import get_current_user, require_permission
 from services.permission_service import user_has_permission, get_user_view_scope
 from services.workflow_service import WorkflowService
+from services.proforma_payment_workflow_service import (
+    ProformaPaymentWorkflowService,
+    ProformaPaymentPermissionError,
+    ProformaPaymentWorkflowError,
+)
 from services.channel_partner_sync import sync_channel_partner_status_for_lead
+from services.business_development_service import (
+    apply_related_lead_department_scope,
+    ensure_lead_department_access,
+    is_bd_special_admin,
+    user_is_bd,
+)
 from services.purchase_details_service import build_support_purchase_details
+from services.tenant_context import tenant_of
+from services.tenant_storage import storage_directory_for_write
+from services.platform_usage import assert_storage_quota
 from services.hierarchy_service import (
     normalize_role,
     get_team_employee_ids_from_user,
@@ -34,11 +66,25 @@ from services.hierarchy_service import (
     ROLE_SUPPORT_MANAGER,
     ROLE_SUPPORT_EXECUTIVE
 )
+from utils.payment_mode import (
+    FINANCE_VERIFICATION_VERIFIED,
+    finance_verification_label,
+    normalize_finance_verification_status,
+    normalize_payment_mode,
+    normalize_support_conversion_status,
+    payment_mode_label,
+    support_conversion_label,
+)
 from utils.payment_status import (
     FINANCE_STATUS_PAID,
+    PAYMENT_STATUS_PAID,
     finance_status_filter_values,
     normalize_finance_status,
     normalize_payment_status,
+)
+from utils.payment_proof import (
+    FINANCE_PAYMENT_PROOF_DIR,
+    FINANCE_PAYMENT_PROOF_URL_PREFIX,
 )
 from utils.support_status import (
     InvalidSupportStatusError,
@@ -53,6 +99,21 @@ from utils.lead_status import (
 logger = logging.getLogger("workflow_router")
 
 router = APIRouter(prefix="/workflow", tags=["Sales -> Finance -> Support Workflow"])
+
+
+def _ensure_handoff_department_access(handoff, user: User, db: Session) -> None:
+    """Block cross-department access to Finance/Support handoff records."""
+    lead = None
+    if getattr(handoff, "lead_id", None):
+        lead = db.query(Lead).filter(Lead.id == handoff.lead_id).first()
+    if lead is not None:
+        ensure_lead_department_access(lead, user, db)
+        return
+    if user_is_bd(user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this handoff does not belong to Business Development.",
+        )
 
 def get_employee_for_user(user: User, db: Session) -> Optional[Employee]:
     return db.query(Employee).filter(Employee.user_id == user.id).first()
@@ -69,6 +130,88 @@ def support_handoff_out(record: SupportHandoff, db: Session) -> SupportHandoffOu
     return output.model_copy(
         update={"purchase_details": build_support_purchase_details(db, record)}
     )
+
+
+def finance_handoff_out(
+    record: FinanceHandoff,
+    db: Session,
+    *,
+    can_manage_finance: bool,
+) -> FinanceHandoffOut:
+    """Serialize a Finance handoff with the Proforma payment-mode workflow.
+
+    Sensitive bank details and internal notes stay redacted for Sales/Support
+    users. The payment mode, verification status and support-conversion status
+    are always projected so every team sees the same lifecycle.
+    """
+    output = FinanceHandoffOut.model_validate(record)
+    output.status = normalize_finance_status(output.status)
+    output.payment_status = normalize_payment_status(output.payment_status)
+
+    payment_mode = normalize_payment_mode(record.payment_mode)
+    verification = normalize_finance_verification_status(
+        record.finance_verification_status
+    )
+    support_conversion = normalize_support_conversion_status(
+        record.support_conversion_status
+    )
+    verifier_name = None
+    if record.finance_verified_by_id:
+        verifier = (
+            db.query(User).filter(User.id == record.finance_verified_by_id).first()
+        )
+        verifier_name = verifier.username if verifier else None
+
+    output.payment_mode = payment_mode
+    output.payment_mode_label = payment_mode_label(payment_mode)
+    output.finance_verification_status = verification
+    output.finance_verification_label = finance_verification_label(verification)
+    output.finance_verified_by_name = verifier_name
+    output.support_conversion_status = support_conversion
+    output.support_conversion_label = support_conversion_label(support_conversion)
+
+    # Complete customer / lead / Proforma snapshot for the Finance team. These
+    # values are resolved from the existing relationships instead of being
+    # duplicated onto the handoff row, so legacy records are enriched too.
+    quotation = None
+    if record.proforma_id:
+        quotation = (
+            db.query(Quotation).filter(Quotation.id == record.proforma_id).first()
+        )
+    if not quotation and record.quotation_id:
+        quotation = (
+            db.query(Quotation).filter(Quotation.id == record.quotation_id).first()
+        )
+    customer = (
+        db.query(Customer).filter(Customer.id == record.customer_id).first()
+        if record.customer_id
+        else None
+    )
+
+    output.contact_person = (
+        (customer.contact_name if customer else None) or record.customer_name
+    )
+    output.customer_gstin = (quotation.gstin if quotation else None) or None
+    output.company_address = (
+        (quotation.address if quotation else None)
+        or record.address
+        or (customer.location if customer else None)
+    )
+    output.proforma_url = (
+        (quotation.pdf_url if quotation else None) or record.quotation_url
+    )
+    output.lead_url = f"/leads?openLeadId={record.lead_id}"
+    output.customer_url = f"/customers?customerId={record.customer_id}"
+    output.notes_for_finance = (
+        record.internal_finance_notes if can_manage_finance else None
+    )
+
+    if not can_manage_finance:
+        output.bank_reference = None
+        output.bank_name = None
+        output.payment_proof_url = None
+        output.internal_finance_notes = None
+    return output
 
 # ============================================================================
 # FINANCE WORKFLOW ENDPOINTS
@@ -100,6 +243,9 @@ def list_finance_handoffs(
         )
 
     q = db.query(FinanceHandoff)
+    q = apply_related_lead_department_scope(
+        q, FinanceHandoff, current_user, db
+    )
 
     scope = get_user_view_scope(current_user, "payments", db)
     if scope == "none":
@@ -153,16 +299,111 @@ def list_finance_handoffs(
 
     output = []
     for r in records:
-        out_dict = FinanceHandoffOut.from_orm(r)
-        out_dict.status = normalize_finance_status(out_dict.status)
-        out_dict.payment_status = normalize_payment_status(out_dict.payment_status)
-        if not can_manage_finance:
-            out_dict.bank_reference = None
-            out_dict.bank_name = None
-            out_dict.internal_finance_notes = None
-        output.append(out_dict)
+        output.append(
+            finance_handoff_out(r, db, can_manage_finance=can_manage_finance)
+        )
 
     return output
+
+@router.get("/sales/pending-support-conversions")
+def list_pending_support_conversions(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """WON deals with a fully confirmed Finance payment awaiting Sales action.
+
+    This is the Sales pending-action queue. It intentionally excludes anything
+    already handed to Support, and is scoped to the responsible Sales owner and
+    their Sales Manager (Admins see the company-wide queue). Support roles are
+    rejected because this is a Sales-only action queue.
+    """
+    norm_role = normalize_role(current_user.role)
+    current_emp = get_employee_for_user(current_user, db)
+
+    latest_handoffs = (
+        db.query(func.max(FinanceHandoff.id).label("id"))
+        .group_by(FinanceHandoff.lead_id)
+        .subquery()
+    )
+    q = (
+        db.query(FinanceHandoff, Lead)
+        .join(latest_handoffs, FinanceHandoff.id == latest_handoffs.c.id)
+        .join(Lead, Lead.id == FinanceHandoff.lead_id)
+        .filter(
+            func.upper(func.trim(Lead.status)) == "WON",
+            FinanceHandoff.payment_status == PAYMENT_STATUS_PAID,
+            FinanceHandoff.finance_verification_status
+            == FINANCE_VERIFICATION_VERIFIED,
+            or_(
+                FinanceHandoff.final_amount <= 0,
+                FinanceHandoff.paid_amount
+                >= FinanceHandoff.final_amount - 0.01,
+            ),
+            ~db.query(SupportHandoff.id)
+            .filter(SupportHandoff.lead_id == Lead.id)
+            .exists(),
+        )
+    )
+
+    q = apply_related_lead_department_scope(
+        q, FinanceHandoff, current_user, db
+    )
+
+    if norm_role == ROLE_ADMIN:
+        pass
+    elif norm_role == ROLE_SALES_MANAGER:
+        team_ids = get_team_employee_ids_from_user(current_user, db)
+        q = q.filter(
+            or_(Lead.assigned_to.in_(team_ids), Lead.assigned_to.is_(None))
+        )
+    elif norm_role == ROLE_SALES_EXECUTIVE:
+        if not current_emp:
+            return []
+        q = q.filter(Lead.assigned_to == current_emp.id)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Sales users and Sales Managers can view pending Support conversions.",
+        )
+
+    rows = q.order_by(
+        desc(FinanceHandoff.finance_verified_at), desc(FinanceHandoff.id)
+    ).all()
+
+    return [
+        {
+            "lead_id": lead.id,
+            "customer_id": handoff.customer_id,
+            "customer_name": handoff.customer_name or lead.name,
+            "company_name": handoff.company_name or lead.company,
+            "amount": float(handoff.paid_amount or 0.0),
+            "proforma_amount": float(handoff.final_amount or 0.0),
+            "payment_confirmed_at": (
+                handoff.finance_verified_at
+                or handoff.confirmed_at
+                or handoff.payment_date
+            ),
+            "payment_date": handoff.payment_date,
+            "payment_mode": handoff.payment_mode,
+            "payment_mode_label": payment_mode_label(handoff.payment_mode),
+            "proforma_number": handoff.proforma_number,
+            "invoice_number": handoff.invoice_number,
+            "sales_employee_id": (
+                handoff.sales_employee_id or lead.assigned_to
+            ),
+            "sales_employee_name": (
+                handoff.sales_employee_name
+                or (
+                    lead.assigned_employee.name
+                    if lead.assigned_employee
+                    else None
+                )
+            ),
+            "lead_url": f"/leads?openLeadId={lead.id}",
+        }
+        for handoff, lead in rows
+    ]
+
 
 @router.get("/finance/handoffs/{handoff_id}", response_model=FinanceHandoffOut)
 def get_finance_handoff_detail(
@@ -184,6 +425,7 @@ def get_finance_handoff_detail(
     handoff = db.query(FinanceHandoff).filter(FinanceHandoff.id == handoff_id).first()
     if not handoff:
         raise HTTPException(status_code=404, detail="Finance handoff not found.")
+    _ensure_handoff_department_access(handoff, current_user, db)
 
     scope = get_user_view_scope(current_user, "payments", db)
     if scope == "none":
@@ -208,13 +450,7 @@ def get_finance_handoff_detail(
         user_has_permission(current_user, "invoices", "approve", db)
     )
 
-    out = FinanceHandoffOut.from_orm(handoff)
-    out.status = normalize_finance_status(out.status)
-    out.payment_status = normalize_payment_status(out.payment_status)
-    if not can_manage_finance:
-        out.bank_reference = None
-        out.bank_name = None
-        out.internal_finance_notes = None
+    out = finance_handoff_out(handoff, db, can_manage_finance=can_manage_finance)
     return out
 
 @router.post("/finance/handoffs/{handoff_id}/confirm-payment", response_model=FinanceHandoffOut)
@@ -228,6 +464,17 @@ def confirm_finance_payment(
     Finance confirms customer payment (status -> PAID).
     Requires 'approve' permission on 'payments' module.
     """
+    handoff = (
+        db.query(FinanceHandoff)
+        .filter(FinanceHandoff.id == handoff_id)
+        .first()
+    )
+    if handoff:
+        # Enforce department isolation before the workflow mutates anything.
+        # A missing handoff is reported by the workflow service below, which
+        # keeps the existing 404 contract for callers.
+        _ensure_handoff_department_access(handoff, current_user, db)
+
     try:
         updated_handoff = WorkflowService.confirm_finance_payment(
             db=db,
@@ -245,12 +492,303 @@ def confirm_finance_payment(
                 sync_channel_partner_status_for_lead(
                     db, lead, crm_status=lead.status, review_note=None
                 )
+        if isinstance(updated_handoff, FinanceHandoff):
+            return finance_handoff_out(
+                updated_handoff, db, can_manage_finance=True
+            )
         return updated_handoff
+    except PermissionError as pe:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
     except ValueError as ve:
-        raise HTTPException(status_code=404, detail=str(ve))
+        message = str(ve)
+        code = (
+            status.HTTP_404_NOT_FOUND
+            if "not found" in message.lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=message)
     except Exception as e:
         logger.error(f"Error confirming payment: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to confirm payment: {str(e)}")
+
+_FINANCE_PROOF_ALLOWED_TYPES = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "application/pdf": ".pdf",
+}
+_FINANCE_PROOF_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _looks_like_payment_proof(first_chunk: bytes, extension: str) -> bool:
+    """Basic signature check so a renamed executable is not stored as proof."""
+    if extension == ".pdf":
+        return first_chunk.startswith(b"%PDF")
+    if extension == ".png":
+        return first_chunk.startswith(b"\x89PNG\r\n\x1a\n")
+    if extension == ".jpg":
+        return first_chunk.startswith(b"\xff\xd8\xff")
+    if extension == ".webp":
+        return (
+            first_chunk[:4] == b"RIFF" and first_chunk[8:12] == b"WEBP"
+        )
+    return False
+
+
+@router.post("/finance/handoffs/{handoff_id}/payment-proof")
+async def upload_finance_payment_proof(
+    handoff_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("payments", "approve")),
+):
+    """Store an optional bank-transaction proof for Finance confirmation.
+
+    The proof is served from the existing ``/uploads`` static mount and only an
+    authorized Finance approver can upload it for a pending handoff.
+    """
+    handoff = (
+        db.query(FinanceHandoff)
+        .filter(FinanceHandoff.id == handoff_id)
+        .first()
+    )
+    if not handoff:
+        raise HTTPException(status_code=404, detail="Finance handoff not found.")
+    _ensure_handoff_department_access(handoff, current_user, db)
+    if (
+        normalize_finance_verification_status(
+            handoff.finance_verification_status
+        )
+        == "VERIFIED"
+        or normalize_payment_status(handoff.payment_status) == "PAID"
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="This payment is already verified; a new proof cannot be uploaded.",
+        )
+
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    extension = _FINANCE_PROOF_ALLOWED_TYPES.get(content_type)
+    if not extension:
+        filename_ext = Path(file.filename or "").suffix.lower()
+        if filename_ext in {".jpg", ".jpeg", ".png", ".webp", ".pdf"}:
+            extension = ".jpg" if filename_ext == ".jpeg" else filename_ext
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail="Only JPG, PNG, WEBP images or PDF files can be uploaded.",
+            )
+
+    assert_storage_quota(db, tenant_of(handoff))
+    target_dir = storage_directory_for_write(
+        FINANCE_PAYMENT_PROOF_DIR, handoff.id, tenant_of(handoff)
+    )
+    target_name = f"proof_{uuid.uuid4().hex}{extension}"
+    target_path = target_dir / target_name
+
+    total = 0
+    try:
+        with target_path.open("wb") as out:
+            first_chunk = await file.read(1024 * 1024)
+            if not first_chunk:
+                raise HTTPException(
+                    status_code=422, detail="The uploaded payment proof is empty."
+                )
+            if not _looks_like_payment_proof(first_chunk, extension):
+                raise HTTPException(
+                    status_code=422,
+                    detail="The uploaded file is not a valid image or PDF of the declared type.",
+                )
+            total += len(first_chunk)
+            if total > _FINANCE_PROOF_MAX_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Payment proof must be 10 MB or smaller.",
+                )
+            out.write(first_chunk)
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _FINANCE_PROOF_MAX_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Payment proof must be 10 MB or smaller.",
+                    )
+                out.write(chunk)
+    except HTTPException:
+        target_path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        target_path.unlink(missing_ok=True)
+        logger.exception("Finance payment proof upload failed")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not store the payment proof: {exc}",
+        )
+
+    return {
+        "url": f"{FINANCE_PAYMENT_PROOF_URL_PREFIX}{handoff.id}/{target_name}",
+        "filename": file.filename,
+        "content_type": content_type,
+        "size_bytes": total,
+    }
+
+
+# ============================================================================
+# PROFORMA PAYMENT MODE ENDPOINTS
+# ============================================================================
+
+@router.get(
+    "/leads/{lead_id}/proforma-payment",
+    response_model=ProformaPaymentDetailsOut,
+)
+def get_proforma_payment_details(
+    lead_id: int,
+    proforma_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the Proforma Payment Details modal payload for a lead.
+
+    The latest Proforma is used unless an explicit ``proforma_id`` is passed.
+    No Lead status is changed by reading this endpoint.
+    """
+    try:
+        return ProformaPaymentWorkflowService.get_payment_details(
+            db, lead_id, current_user, proforma_id
+        )
+    except ProformaPaymentPermissionError as pe:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
+    except ProformaPaymentWorkflowError as we:
+        message = str(we)
+        code = (
+            status.HTTP_404_NOT_FOUND
+            if "not found" in message.lower() or "no proforma" in message.lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=code, detail=message)
+    except Exception as e:
+        logger.error(
+            f"Error loading Proforma payment details for lead {lead_id}: {e}",
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to load Proforma payment details: {str(e)}",
+        )
+
+
+@router.post(
+    "/leads/{lead_id}/proforma-payment-mode",
+    response_model=ProformaPaymentDetailsOut,
+)
+def select_proforma_payment_mode(
+    lead_id: int,
+    payload: ProformaPaymentModeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Sales selects Online Payment Link or Bank Transfer for a Proforma.
+
+    * Online: a payment link is generated and the Lead is **not** marked WON.
+    * Bank Transfer: a Finance verification request is created. The Lead is
+      marked WON only after an authorized Finance user confirms the payment.
+    """
+    try:
+        return ProformaPaymentWorkflowService.select_payment_mode(
+            db,
+            lead_id,
+            payment_mode=payload.payment_mode,
+            current_user=current_user,
+            proforma_id=payload.proforma_id,
+            bank_reference=payload.bank_reference,
+            payment_date=payload.payment_date,
+            notes=payload.notes,
+            send_link=payload.send_link,
+        )
+    except ProformaPaymentPermissionError as pe:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
+    except ProformaPaymentWorkflowError as we:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(we)
+        )
+    except Exception as e:
+        logger.error(
+            f"Error selecting Proforma payment mode for lead {lead_id}: {e}",
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to select the Proforma payment mode: {str(e)}",
+        )
+
+
+@router.post(
+    "/finance/handoffs/{handoff_id}/request-clarification",
+    response_model=FinanceHandoffOut,
+)
+def request_finance_clarification(
+    handoff_id: int,
+    payload: FinanceClarificationRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("payments", "approve")),
+):
+    """Finance requests clarification. Sales is notified and may resubmit."""
+    try:
+        handoff = ProformaPaymentWorkflowService.request_clarification(
+            db, handoff_id, reason=payload.reason, current_user=current_user
+        )
+        return finance_handoff_out(handoff, db, can_manage_finance=True)
+    except ProformaPaymentPermissionError as pe:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
+    except ProformaPaymentWorkflowError as we:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(we)
+        )
+    except Exception as e:
+        logger.error(
+            f"Error requesting clarification for handoff {handoff_id}: {e}",
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to request clarification: {str(e)}",
+        )
+
+
+@router.post(
+    "/finance/handoffs/{handoff_id}/reject-payment",
+    response_model=FinanceHandoffOut,
+)
+def reject_finance_payment(
+    handoff_id: int,
+    payload: FinanceRejectionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("payments", "approve")),
+):
+    """Finance rejects a bank-transfer payment. Sales is notified to resubmit."""
+    try:
+        handoff = ProformaPaymentWorkflowService.reject_payment(
+            db, handoff_id, reason=payload.reason, current_user=current_user
+        )
+        return finance_handoff_out(handoff, db, can_manage_finance=True)
+    except ProformaPaymentPermissionError as pe:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
+    except ProformaPaymentWorkflowError as we:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(we)
+        )
+    except Exception as e:
+        logger.error(
+            f"Error rejecting payment for handoff {handoff_id}: {e}",
+            exc_info=True,
+        )
+        raise HTTPException(
+            status_code=500, detail=f"Failed to reject payment: {str(e)}"
+        )
+
 
 @router.get("/finance/handoffs/{handoff_id}/download-invoice")
 def download_finance_handoff_invoice(
@@ -274,6 +812,7 @@ def download_finance_handoff_invoice(
     handoff = db.query(FinanceHandoff).filter(FinanceHandoff.id == handoff_id).first()
     if not handoff:
         raise HTTPException(status_code=404, detail="Finance handoff not found.")
+    _ensure_handoff_department_access(handoff, current_user, db)
 
     from models.quotation import Quotation
     doc = None
@@ -399,6 +938,9 @@ def list_support_handoffs(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to Support onboarding queue.")
 
     q = db.query(SupportHandoff)
+    q = apply_related_lead_department_scope(
+        q, SupportHandoff, current_user, db
+    )
     current_emp = get_employee_for_user(current_user, db)
 
     if norm_role == ROLE_SUPPORT_EXECUTIVE:
@@ -496,6 +1038,7 @@ def get_support_handoff_detail(
     record = db.query(SupportHandoff).filter(SupportHandoff.id == support_id).first()
     if not record:
         raise HTTPException(status_code=404, detail="Support onboarding record not found.")
+    _ensure_handoff_department_access(record, current_user, db)
 
     current_emp = get_employee_for_user(current_user, db)
 
@@ -541,6 +1084,7 @@ def update_support_onboarding_status(
     record = db.query(SupportHandoff).filter(SupportHandoff.id == support_id).first()
     if not record:
         raise HTTPException(status_code=404, detail="Support onboarding record not found.")
+    _ensure_handoff_department_access(record, current_user, db)
 
     requested_status = (
         payload.support_status or payload.onboarding_status or payload.status
@@ -610,6 +1154,13 @@ def reassign_support_manager(
     if not can_reassign:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Only Admin can reassign the Support Manager.")
 
+    # Enforce department isolation before the workflow mutates anything. A
+    # missing/out-of-scope record is reported by the workflow service below,
+    # which keeps the existing 400 contract for callers.
+    record = db.query(SupportHandoff).filter(SupportHandoff.id == support_id).first()
+    if record is not None:
+        _ensure_handoff_department_access(record, current_user, db)
+
     try:
         updated = WorkflowService.reassign_support_manager(
             db=db,
@@ -633,6 +1184,11 @@ def get_deal_proformas(
     Fetches all authoritative Proforma Invoices belonging to a lead/customer.
     Returns product details, line items, user counts, bundles, and add-ons.
     """
+    lead = db.query(Lead).filter(Lead.id == lead_id).first()
+    if not lead:
+        raise HTTPException(status_code=404, detail=f"Lead #{lead_id} not found.")
+    ensure_lead_department_access(lead, current_user, db)
+
     try:
         return WorkflowService.get_lead_proforma_invoices(db=db, lead_id=lead_id)
     except ValueError as ve:
@@ -666,6 +1222,13 @@ def mark_deal_won_workflow(
     can_edit = user_has_permission(current_user, "leads", "edit", db) or current_user.role in ["ADMIN", "MANAGER", "SALES"]
     if not can_edit:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to close deals as WON.")
+
+    # Enforce department isolation before the workflow mutates anything. A
+    # missing/out-of-scope lead is reported by the workflow service below,
+    # which keeps the existing 400 contract for callers.
+    lead = db.query(Lead).filter(Lead.id == lead_id).first()
+    if lead is not None:
+        ensure_lead_department_access(lead, current_user, db)
 
     try:
         result = WorkflowService.complete_deal_won_workflow(
@@ -706,6 +1269,7 @@ def get_deal_workflow_summary(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Deal/Lead not found.")
+    ensure_lead_department_access(lead, current_user, db)
 
     finance = db.query(FinanceHandoff).filter(FinanceHandoff.lead_id == lead_id).first()
     support = db.query(SupportHandoff).filter(SupportHandoff.lead_id == lead_id).first()
@@ -746,6 +1310,11 @@ def get_deal_workflow_timeline(
     """
     Returns auditable timeline events across Sales, Finance, and Support for a deal.
     """
+    lead = db.query(Lead).filter(Lead.id == lead_id).first()
+    if not lead:
+        raise HTTPException(status_code=404, detail="Deal/Lead not found.")
+    ensure_lead_department_access(lead, current_user, db)
+
     events = db.query(WorkflowTimelineEvent).filter(
         WorkflowTimelineEvent.lead_id == lead_id
     ).order_by(desc(WorkflowTimelineEvent.created_at)).all()
@@ -767,6 +1336,7 @@ def trigger_manual_finance_handoff(
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found.")
+    ensure_lead_department_access(lead, current_user, db)
 
     scope = get_user_view_scope(current_user, "leads", db)
     if scope == "own":

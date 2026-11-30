@@ -2,8 +2,9 @@ from sqlalchemy import Column, Integer, String, Text, Float, DateTime, ForeignKe
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
-class Quotation(Base):
+class Quotation(TenantMixin, Base):
     __tablename__ = "quotations"
     __table_args__ = (
         Index("ix_quotations_lead_type_status", "lead_id", "doc_type", "status"),

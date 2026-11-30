@@ -46,6 +46,10 @@ from schemas.support import (
 )
 from services.auth import get_current_user
 from services.hierarchy_service import normalize_role
+from services.media_signing import canonical_upload_path
+from services.tenant_context import tenant_of
+from services.tenant_storage import storage_directory_for_write
+from services.platform_usage import assert_storage_quota
 from services.permission_service import (
     get_team_employee_ids,
     is_support_lead_authorized,
@@ -80,6 +84,13 @@ from utils.phone import (
     find_existing_customer_by_phone,
     find_existing_lead_by_phone,
     normalize_email,
+)
+from services.business_development_service import (
+    can_access_customer_department,
+    can_access_lead_department,
+    ensure_lead_department_access,
+    is_bd_special_admin,
+    user_is_bd,
 )
 from utils.timezone import get_ist_now
 
@@ -145,6 +156,10 @@ def _assert_customer_access(
     current_user: User,
     db: Session,
 ) -> None:
+    # Department isolation is checked before the Admin bypass. A normal Admin
+    # must not reach a BD Support record, and BD users must not reach normal
+    # Sales/Support customers.
+    ensure_lead_department_access(lead, current_user, db)
     if _actor_role(current_user) == "ADMIN":
         return
     if not is_support_lead_authorized(lead, current_user, db):
@@ -167,6 +182,10 @@ def _load_support_customer(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if lead is None and customer is None:
+        raise HTTPException(status_code=404, detail="Support customer not found.")
+    # An explicitly supplied customer id must belong to the current tenant.
+    # Do not silently fall back to the lead when the id is foreign or stale.
+    if customer_id is not None and customer is None:
         raise HTTPException(status_code=404, detail="Support customer not found.")
     if require_customer and customer is None:
         raise HTTPException(
@@ -360,11 +379,23 @@ def _normalise_attachments(raw: Optional[List[Any]]) -> List[Dict[str, Any]]:
         if isinstance(item, str):
             text = item.strip()
             if text:
+                canonical = canonical_upload_path(text)
+                if canonical and canonical.startswith(
+                    "/uploads/support_interactions/"
+                ):
+                    text = canonical
                 result.append({"name": os.path.basename(text), "url": text})
         elif isinstance(item, dict):
             url = str(item.get("url") or "").strip()
             name = str(item.get("name") or os.path.basename(url) or "attachment").strip()
             if url:
+                # Clients may send back the signed upload URL. Persist only the
+                # canonical support-interaction path, never the expiring token.
+                canonical = canonical_upload_path(url)
+                if canonical and canonical.startswith(
+                    "/uploads/support_interactions/"
+                ):
+                    url = canonical
                 result.append(
                     {
                         "name": name[:255],
@@ -1364,11 +1395,13 @@ def upload_interaction_attachment(
         raise HTTPException(status_code=404, detail="Linked Support lead not found.")
     _assert_customer_access(lead, current_user, db)
 
+    assert_storage_quota(db, tenant_of(interaction))
     filename = os.path.basename(file.filename or "attachment")
     suffix = Path(filename).suffix.lower()[:20]
     stored_name = f"{uuid.uuid4().hex}{suffix}"
-    directory = Path(settings.UPLOAD_DIR) / "support_interactions" / str(interaction.id)
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = storage_directory_for_write(
+        "support_interactions", interaction.id, tenant_of(interaction)
+    )
     target = directory / stored_name
 
     size = 0
@@ -1471,6 +1504,10 @@ def list_backup_customers(
         customer = db.query(Customer).filter(Customer.id == coverage.customer_id).first()
         if not lead or not customer:
             continue
+        if not can_access_lead_department(
+            lead, current_user, db
+        ) or not can_access_customer_department(customer, current_user, db):
+            continue
         handoff = (
             db.query(SupportHandoff)
             .filter(SupportHandoff.id == coverage.support_handoff_id)
@@ -1539,9 +1576,28 @@ def incoming_call_context(
         if customer is None and lead is not None and getattr(lead, "customer", None):
             customer = lead.customer
 
+    # This panel is a normal Support surface. It must not resolve a BD lead or
+    # BD customer for a normal Admin/Support user; only the BD special admin
+    # may keep the BD context.
+    if not is_bd_special_admin(current_user, db):
+        if lead is not None and not can_access_lead_department(lead, current_user, db):
+            lead = None
+            customer = None
+        elif customer is not None and not can_access_customer_department(
+            customer, current_user, db
+        ):
+            customer = None
+
     if lead is None and customer is None:
-        lead = find_existing_lead_by_phone(db, raw_phone)
-        customer = find_existing_customer_by_phone(db, raw_phone)
+        lookup_department = (
+            None if is_bd_special_admin(current_user, db) else "SALES"
+        )
+        lead = find_existing_lead_by_phone(
+            db, raw_phone, department_id=lookup_department
+        )
+        customer = find_existing_customer_by_phone(
+            db, raw_phone, department_id=lookup_department
+        )
     if lead is None and customer is None:
         return {
             "found": False,

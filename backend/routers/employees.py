@@ -7,6 +7,13 @@ from models.employee import Employee
 from schemas.employee import EmployeeCreate, EmployeeUpdate, EmployeeOut
 from services.auth import get_current_user, require_roles, hash_password
 from services.hierarchy_service import normalize_department, get_department_for_role
+from services.business_development_service import (
+    employee_is_bd,
+    get_bd_employee_ids,
+    get_bd_scope_employee_ids,
+    is_bd_special_admin,
+    user_is_bd,
+)
 
 router = APIRouter(prefix="/employees", tags=["Employees"])
 
@@ -18,6 +25,20 @@ def list_employees(
     current_user: User = Depends(get_current_user)
 ):
     query = db.query(Employee)
+
+    # Business Development isolation. BD users only see BD employees in their
+    # own scope; every other user (including a normal Admin) never sees BD
+    # employees. The BD special admin can audit both departments.
+    if user_is_bd(current_user, db):
+        scope_ids = get_bd_scope_employee_ids(current_user, db)
+        if not scope_ids:
+            return []
+        query = query.filter(Employee.id.in_(scope_ids))
+    elif not is_bd_special_admin(current_user, db):
+        bd_employee_ids = get_bd_employee_ids(db)
+        if bd_employee_ids:
+            query = query.filter(~Employee.id.in_(bd_employee_ids))
+
     if status_filter:
         query = query.filter(Employee.status == status_filter)
     return query.order_by(Employee.created_at.desc()).all()
@@ -29,6 +50,16 @@ def create_employee(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(["ADMIN", "MANAGER"]))
 ):
+    target_department = normalize_department(emp_in.department) or get_department_for_role(emp_in.role)
+    if (
+        target_department == "BUSINESS_DEVELOPMENT"
+        and not is_bd_special_admin(current_user, db)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: only the BD special admin can create BD employees.",
+        )
+
     # Check if username or email already exists
     existing_user = db.query(User).filter(User.username == emp_in.username).first()
     if existing_user:
@@ -80,6 +111,29 @@ def update_employee(
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found.")
 
+    current_is_bd = employee_is_bd(emp)
+    requested_department = (
+        normalize_department(emp_in.department)
+        if emp_in.department is not None
+        else None
+    )
+    requested_role = emp_in.role
+    requested_is_bd = bool(
+        (requested_department == "BUSINESS_DEVELOPMENT")
+        or (
+            requested_role
+            and normalize_department(get_department_for_role(requested_role))
+            == "BUSINESS_DEVELOPMENT"
+        )
+    )
+    if (current_is_bd or requested_is_bd) and not is_bd_special_admin(
+        current_user, db
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: only the BD special admin can manage BD employees.",
+        )
+
     user = db.query(User).filter(User.id == emp.user_id).first()
 
     if emp_in.name is not None:
@@ -126,6 +180,11 @@ def delete_or_deactivate_employee(
     emp = db.query(Employee).filter(Employee.id == employee_id).first()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found.")
+    if employee_is_bd(emp) and not is_bd_special_admin(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: only the BD special admin can manage BD employees.",
+        )
 
     def do_delete():
         emp.status = "INACTIVE"

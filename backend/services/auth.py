@@ -2,7 +2,7 @@ import bcrypt
 import jwt
 from datetime import datetime, timedelta
 from typing import Optional, List
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from database import get_db
@@ -10,6 +10,16 @@ from config import settings
 from models.user import User
 from models.employee import Employee
 from schemas.auth import UserOut
+from services.tenant_context import (
+    TenantIsolationError,
+    resolve_user_tenant,
+    set_session_tenant,
+)
+from services.tenant_entitlements import (
+    assert_company_active,
+    assert_module_enabled,
+    module_for_path,
+)
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")
 
@@ -34,7 +44,11 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
 
-def get_user_from_token(token_str: str, db: Session) -> User:
+def get_user_from_token(
+    token_str: str,
+    db: Session,
+    request: Optional[Request] = None,
+) -> User:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate authentication token",
@@ -45,10 +59,23 @@ def get_user_from_token(token_str: str, db: Session) -> User:
         username: str = payload.get("sub")
         if username is None:
             raise credentials_exception
+        # Defense in depth: platform Super Admin tokens are never accepted by
+        # company CRM endpoints, even if both signing keys were misconfigured
+        # to the same value.
+        if payload.get("token_type") in ("superadmin_access", "superadmin_2fa"):
+            raise credentials_exception
     except jwt.PyJWTError:
         raise credentials_exception
 
-    user = db.query(User).filter(User.username == username).first()
+    user = None
+    user_id = payload.get("user_id") or payload.get("uid")
+    if user_id:
+        try:
+            user = db.query(User).filter(User.id == int(user_id)).first()
+        except (TypeError, ValueError):
+            user = None
+    if user is None:
+        user = db.query(User).filter(User.username == username).first()
     if user is None:
         raise credentials_exception
 
@@ -58,10 +85,34 @@ def get_user_from_token(token_str: str, db: Session) -> User:
             detail="Account disabled. Please contact system administrator."
         )
 
+    try:
+        effective_tenant = resolve_user_tenant(user, payload.get("tenant_id"))
+    except TenantIsolationError:
+        raise credentials_exception
+    set_session_tenant(db, effective_tenant)
+    if request is not None:
+        # The response middleware uses this to sign tenant-owned upload URLs
+        # for the authenticated caller.
+        request.state.tenant_id = effective_tenant
+
+    # A suspended/expired/deactivated company cannot use the CRM, and a
+    # module that is not part of the company's plan is blocked before the
+    # router executes. Tenants with no platform registry row are unaffected.
+    assert_company_active(db, effective_tenant)
+    assert_module_enabled(
+        db,
+        effective_tenant,
+        module_for_path(request.url.path if request is not None else None),
+    )
+
     return user
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
-    return get_user_from_token(token, db)
+def get_current_user(
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    return get_user_from_token(token, db, request=request)
 
 def require_admin(current_user: User = Depends(get_current_user)):
     if current_user.role != "ADMIN":
@@ -106,6 +157,19 @@ def build_user_out(user: User, db: Session) -> UserOut:
     if not dept:
         dept = get_department_for_role(user.role)
 
+    from services.business_development_service import (
+        is_bd_special_admin,
+        user_is_bd,
+    )
+    from services.hierarchy_service import normalize_role
+
+    bd_user = user_is_bd(user, db)
+    bd_special = is_bd_special_admin(user, db)
+    bd_manager = (
+        normalize_role(user.role) == "BD_MANAGER"
+        or bool(employee and normalize_role(employee.role) == "BD_MANAGER")
+    )
+
     return UserOut(
         id=user.id,
         employee_id=emp_id,
@@ -121,7 +185,11 @@ def build_user_out(user: User, db: Session) -> UserOut:
         employee_name=name,
         employee_email=email,
         photo_url=employee.photo_url if employee else None,
-        permissions=user_perms
+        permissions=user_perms,
+        bd_access=bd_user or bd_special,
+        bd_special_admin=bd_special,
+        is_bd=bd_user,
+        is_bd_manager=bd_manager,
     )
 
 def require_permission(module: str, action: str):
@@ -135,6 +203,12 @@ def require_permission(module: str, action: str):
         db: Session = Depends(get_db)
     ):
         from services.permission_service import user_has_permission
+        from services.tenant_entitlements import assert_module_enabled
+        assert_module_enabled(
+            db,
+            getattr(current_user, "tenant_id", None) or settings.LEGACY_TENANT_ID,
+            module,
+        )
         if not user_has_permission(current_user, module, action, db):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

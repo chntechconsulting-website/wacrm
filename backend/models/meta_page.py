@@ -1,8 +1,9 @@
 from sqlalchemy import Column, Integer, String, Text, DateTime
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
-class MetaPage(Base):
+class MetaPage(TenantMixin, Base):
     __tablename__ = "meta_pages"
 
     id = Column(Integer, primary_key=True, index=True)

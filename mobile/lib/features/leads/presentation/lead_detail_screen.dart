@@ -6,6 +6,8 @@ import '../../../core/services/mobile_sim_dialer.dart';
 import '../../../core/utils/phone_utils.dart';
 import '../../../core/widgets/wacrm_wave_nav_bar.dart';
 import '../../activities/presentation/activities_screen.dart';
+import '../../auth/providers/auth_provider.dart';
+import '../../document_sign/presentation/bd_document_sign_screen.dart';
 import '../../field_visits/presentation/field_visit_form_screen.dart';
 import '../../followups/presentation/followup_create_edit_dialog.dart';
 import '../../quotations/presentation/quotations_list_screen.dart';
@@ -29,6 +31,11 @@ class LeadDetailScreen extends StatefulWidget {
 class _LeadDetailScreenState extends State<LeadDetailScreen> {
   late LeadModel _lead;
   int _activeTabIndex = 0; // 0: Overview, 1: Activities, 2: Quotes, 3: Files
+
+  /// Business Development never has quotation access, so the Quotations tab
+  /// and menu entry are hidden for that department on mobile as well.
+  bool get _canSeeQuotations =>
+      context.read<AuthProvider>().currentUser?.canAccessQuotations == true;
 
   @override
   void initState() {
@@ -272,14 +279,15 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
                   LeadAssignDialog.show(context, _lead);
                 },
               ),
-              ListTile(
-                leading: const Icon(Icons.receipt_long_rounded, color: Color(0xFF8B5CF6)),
-                title: const Text('Quotations & Estimates', style: TextStyle(fontWeight: FontWeight.w600)),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => const QuotationsListScreen()));
-                },
-              ),
+              if (_canSeeQuotations)
+                ListTile(
+                  leading: const Icon(Icons.receipt_long_rounded, color: Color(0xFF8B5CF6)),
+                  title: const Text('Quotations & Estimates', style: TextStyle(fontWeight: FontWeight.w600)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    Navigator.push(context, MaterialPageRoute(builder: (_) => const QuotationsListScreen()));
+                  },
+                ),
               ListTile(
                 leading: const Icon(Icons.edit_outlined, color: Color(0xFF2563EB)),
                 title: const Text('Edit Lead Information', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -709,10 +717,15 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
   // SUB NAVIGATION TABS
   // ==========================================
   Widget _buildSubNavTabs() {
+    final canSeeQuotations = _canSeeQuotations;
     final tabs = [
       {'label': 'Overview', 'icon': Icons.dashboard_customize_rounded},
       {'label': 'Activities', 'icon': Icons.checklist_rounded},
-      {'label': 'Quotes', 'icon': Icons.receipt_long_rounded},
+      // Business Development replaces the quotation tab with its own
+      // standalone Document Sign module.
+      canSeeQuotations
+          ? {'label': 'Quotes', 'icon': Icons.receipt_long_rounded}
+          : {'label': 'Documents', 'icon': Icons.draw_rounded},
       {'label': 'Files', 'icon': Icons.attach_file_rounded},
     ];
 
@@ -742,7 +755,9 @@ class _LeadDetailScreenState extends State<LeadDetailScreen> {
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => const QuotationsListScreen(),
+                      builder: (_) => canSeeQuotations
+                          ? const QuotationsListScreen()
+                          : const BdDocumentSignScreen(),
                     ),
                   );
                 }

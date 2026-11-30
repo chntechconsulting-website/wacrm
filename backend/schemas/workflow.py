@@ -1,6 +1,6 @@
 from typing import Optional, List, Any, Dict
 from datetime import datetime
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class FinanceHandoffOut(BaseModel):
     id: int
@@ -11,9 +11,15 @@ class FinanceHandoffOut(BaseModel):
     quotation_url: Optional[str] = None
     customer_name: str
     company_name: Optional[str] = None
+    contact_person: Optional[str] = None
     phone: Optional[str] = None
     email: Optional[str] = None
     address: Optional[str] = None
+    company_address: Optional[str] = None
+    customer_gstin: Optional[str] = None
+    lead_url: Optional[str] = None
+    customer_url: Optional[str] = None
+    notes_for_finance: Optional[str] = None
     
     sales_employee_id: Optional[int] = None
     sales_employee_name: Optional[str] = None
@@ -24,6 +30,7 @@ class FinanceHandoffOut(BaseModel):
     
     proforma_id: Optional[int] = None
     proforma_number: Optional[str] = None
+    proforma_url: Optional[str] = None
     selected_bundle: Optional[str] = None
     product_category: Optional[str] = None
     licence_count: Optional[int] = None
@@ -34,14 +41,33 @@ class FinanceHandoffOut(BaseModel):
     status: str
     payment_status: str
     payment_mode: Optional[str] = None
+    payment_mode_label: Optional[str] = None
     invoice_number: Optional[str] = None
     invoice_url: Optional[str] = None
     payment_date: Optional[datetime] = None
     customer_requirements: Optional[str] = None
-    
+
+    # Proforma payment-mode workflow (additive, Finance queue projection)
+    finance_verification_status: Optional[str] = None
+    finance_verification_label: Optional[str] = None
+    finance_verified_by_id: Optional[int] = None
+    finance_verified_by_name: Optional[str] = None
+    finance_verified_at: Optional[datetime] = None
+    payment_reference: Optional[str] = None
+    payment_link: Optional[str] = None
+    payment_link_status: Optional[str] = None
+    payment_link_sent_at: Optional[datetime] = None
+    payment_link_error: Optional[str] = None
+    support_conversion_status: Optional[str] = None
+    support_conversion_label: Optional[str] = None
+    clarification_reason: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    submitted_at: Optional[datetime] = None
+
     # Sensitive Finance fields (Omitted for non-Finance roles)
     bank_reference: Optional[str] = None
     bank_name: Optional[str] = None
+    payment_proof_url: Optional[str] = None
     internal_finance_notes: Optional[str] = None
     
     created_at: datetime
@@ -136,9 +162,82 @@ class FinancePaymentConfirmRequest(BaseModel):
     invoice_number: Optional[str] = None
     invoice_url: Optional[str] = None
     bank_reference: Optional[str] = None
+    payment_reference: Optional[str] = None
     bank_name: Optional[str] = None
+    payment_proof_url: Optional[str] = None
     internal_finance_notes: Optional[str] = None
     payment_credentials: Optional[str] = None
+    payment_date: Optional[datetime] = None
+
+
+class ProformaPaymentModeRequest(BaseModel):
+    """Sales selects how the client will pay a Proforma."""
+
+    payment_mode: str
+    proforma_id: Optional[int] = None
+    bank_reference: Optional[str] = None
+    payment_date: Optional[datetime] = None
+    notes: Optional[str] = None
+    send_link: bool = True
+
+
+class FinanceClarificationRequest(BaseModel):
+    reason: str
+
+
+class FinanceRejectionRequest(BaseModel):
+    reason: str
+
+
+class ProformaPaymentDetailsOut(BaseModel):
+    """Professional Proforma Payment Details modal payload."""
+
+    lead_id: int
+    customer_id: Optional[int] = None
+    client_name: str
+    company_name: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    proforma_id: int
+    proforma_number: Optional[str] = None
+    proforma_amount: float
+    amount_paid: float = 0.0
+    proforma_url: Optional[str] = None
+    finance_handoff_id: Optional[int] = None
+
+    payment_mode: Optional[str] = None
+    payment_mode_label: Optional[str] = None
+    payment_status: str
+    finance_verification_status: str
+    finance_verification_label: Optional[str] = None
+    finance_verified_by_id: Optional[int] = None
+    finance_verified_by_name: Optional[str] = None
+    finance_verified_at: Optional[datetime] = None
+    payment_reference: Optional[str] = None
+    bank_reference: Optional[str] = None
+    payment_proof_url: Optional[str] = None
+    payment_link: Optional[str] = None
+    payment_link_status: Optional[str] = None
+    payment_link_sent_at: Optional[datetime] = None
+    payment_link_error: Optional[str] = None
+    support_conversion_status: Optional[str] = None
+    support_conversion_label: Optional[str] = None
+    clarification_reason: Optional[str] = None
+    rejection_reason: Optional[str] = None
+    submitted_at: Optional[datetime] = None
+    payment_date: Optional[datetime] = None
+    notes: Optional[str] = None
+
+    sales_employee_id: Optional[int] = None
+    sales_employee_name: Optional[str] = None
+    products: Optional[Any] = None
+    support_handoff_id: Optional[int] = None
+    support_assigned_to_id: Optional[int] = None
+    support_assigned_to_name: Optional[str] = None
+
+    can_select_payment_mode: bool = False
+    can_confirm_payment: bool = False
+    payment_modes: List[Dict[str, str]] = Field(default_factory=list)
 
 class SupportStatusUpdateRequest(BaseModel):
     # `support_status` is the canonical field. The two legacy input names are

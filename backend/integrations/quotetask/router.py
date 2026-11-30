@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models.user import User
 from services.auth import get_current_user, require_roles
+from services.tenant_context import ensure_tenant_scope
 from integrations.quotetask.service import QuoteTaskService
 
 logger = logging.getLogger("quotetask_router")
@@ -36,6 +37,8 @@ async def quotetask_webhook_receiver(
     Public REST Webhook Receiver for incoming QuoteTask event notifications.
     Updates CRM Lead mapped quotation & PO status automatically and logs timeline activity.
     """
+    # Public webhook of the legacy global QuoteTask integration.
+    ensure_tenant_scope(db)
     try:
         payload = await request.json()
     except Exception as e:

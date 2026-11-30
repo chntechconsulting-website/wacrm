@@ -2,8 +2,9 @@ from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, Foreign
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
+from models.tenant import TenantMixin
 
-class Notification(Base):
+class Notification(TenantMixin, Base):
     __tablename__ = "notifications"
 
     id = Column(Integer, primary_key=True, index=True)

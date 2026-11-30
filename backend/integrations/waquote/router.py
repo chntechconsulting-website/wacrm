@@ -5,7 +5,7 @@ from typing import Dict, Any, Optional, List
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session, load_only
-from sqlalchemy import desc, func, or_
+from sqlalchemy import and_, desc, func, or_
 from pydantic import BaseModel
 
 from database import get_db
@@ -19,6 +19,14 @@ from models.audit_log import AuditLog
 from models.finance import Payment
 from models.workflow import FinanceHandoff
 from services.auth import get_current_user, require_roles
+from services.business_development_service import (
+    apply_lead_department_scope,
+    bd_lead_id_subquery,
+    ensure_customer_department_access,
+    ensure_lead_department_access,
+    lead_belongs_to_bd,
+    user_is_bd,
+)
 from services.permission_service import (
     is_finance_or_admin, 
     is_finance_team,
@@ -260,7 +268,7 @@ def _resolve_quotation_document(doc_id: str, db: Session) -> Quotation:
     return record
 
 
-def _sales_lead_scope_query(db: Session, current_user: User):
+def _sales_lead_scope_query(db: Session, current_user: User, bd_only: bool = False):
     """Apply the same Sales lead visibility rules used by GET /leads."""
     norm_role = normalize_role(current_user.role)
     if norm_role in [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE]:
@@ -279,7 +287,9 @@ def _sales_lead_scope_query(db: Session, current_user: User):
             detail="Access forbidden: You do not have permission to view leads.",
         )
 
-    query = db.query(Lead)
+    query = apply_lead_department_scope(
+        db.query(Lead), current_user, db, bd_only=bd_only
+    )
     scope = get_user_view_scope(current_user, "leads", db)
     if scope == "none":
         return query.filter(Lead.id == -1)
@@ -292,6 +302,30 @@ def _sales_lead_scope_query(db: Session, current_user: User):
         team_ids = get_team_employee_ids_from_user(current_user, db)
         return query.filter(or_(Lead.assigned_to.in_(team_ids), Lead.assigned_to == None))
     return query
+
+
+def _document_is_bd(document, db: Session) -> bool:
+    if not getattr(document, "lead_id", None):
+        return False
+    lead = db.query(Lead).filter(Lead.id == document.lead_id).first()
+    return lead_belongs_to_bd(lead)
+
+
+def _reject_bd_quotation_access(current_user: User, db: Session) -> None:
+    """Business Development is a separate department with no quotation access.
+
+    BD employees never reach the quotation workflow, not even through a direct
+    URL or API call. This is enforced here in the backend; hiding the menu in
+    the UI is only a convenience.
+    """
+    if user_is_bd(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Access denied: the Quotation module is not available to the "
+                "Business Development department. Use Document Sign instead."
+            ),
+        )
 
 
 def _serialize_document_payments(db: Session, r: Quotation, limit: int = 100) -> List[Dict[str, Any]]:
@@ -587,6 +621,8 @@ def get_waquote_summary(
     strictly scoped to the authenticated user's role, department, and team authorization.
     Avoids double-counting when a quotation becomes a proforma or tax invoice.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     norm_role = normalize_role(current_user.role)
     if norm_role in [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE]:
         if not user_has_permission(current_user, "quotations", "view", db) and not user_has_permission(current_user, "invoices", "view", db):
@@ -810,6 +846,8 @@ def list_waquote_documents(
     Search and list quotations, proformas, invoices, and POs directly from local CRM database,
     strictly filtered by authenticated role and department scope.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     norm_role = normalize_role(current_user.role)
     if norm_role in [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE]:
         if not user_has_permission(current_user, "quotations", "view", db) and not user_has_permission(current_user, "invoices", "view", db):
@@ -1017,9 +1055,15 @@ def get_lead_context_for_quotation(
     Fetches authoritative CRM client details and existing quotation history for a lead.
     Used for automatically populating the quotation creation modal and category-scoped duplicate prevention.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     lead = db.query(Lead).filter(Lead.id == lead_id).first()
     if not lead:
         raise HTTPException(status_code=404, detail=f"Lead #{lead_id} not found.")
+    ensure_lead_department_access(lead, current_user, db)
+
+    lead_is_bd = lead_belongs_to_bd(lead)
+    bd_lead_ids = bd_lead_id_subquery(db)
 
     norm_role = normalize_role(current_user.role)
     if norm_role in [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE]:
@@ -1043,19 +1087,47 @@ def get_lead_context_for_quotation(
                 detail="Access denied: You can only create or view quotations for your sales team."
             )
 
-    # Check for linked customer
+    # Check for linked customer. The lead's own department wins over a phone
+    # match so a BD lead can never borrow a Sales customer's billing details
+    # (and vice versa).
     customer = None
     if hasattr(lead, "customer") and lead.customer:
         customer = lead.customer
     else:
         customer = db.query(Customer).filter(Customer.converted_from_lead == lead.id).first()
         if not customer and lead.phone:
-            customer = db.query(Customer).filter(Customer.phone == lead.phone).first()
+            phone_customer = db.query(Customer).filter(Customer.phone == lead.phone)
+            if lead_is_bd:
+                phone_customer = phone_customer.filter(
+                    Customer.converted_from_lead.in_(bd_lead_ids)
+                )
+            else:
+                phone_customer = phone_customer.filter(
+                    or_(
+                        Customer.converted_from_lead.is_(None),
+                        ~Customer.converted_from_lead.in_(bd_lead_ids),
+                    )
+                )
+            customer = phone_customer.first()
 
     # Look for previous quotations/invoices for tax and address details (e.g. GSTIN, state_code)
-    prev_quote = db.query(Quotation).filter(
-        or_(Quotation.lead_id == lead.id, Quotation.phone == lead.phone)
-    ).order_by(desc(Quotation.created_at)).first()
+    if lead_is_bd:
+        prev_quote = db.query(Quotation).filter(
+            Quotation.lead_id == lead.id
+        ).order_by(desc(Quotation.created_at)).first()
+    else:
+        prev_quote = db.query(Quotation).filter(
+            or_(
+                Quotation.lead_id == lead.id,
+                and_(
+                    Quotation.phone == lead.phone,
+                    or_(
+                        Quotation.lead_id.is_(None),
+                        ~Quotation.lead_id.in_(bd_lead_ids),
+                    ),
+                ),
+            )
+        ).order_by(desc(Quotation.created_at)).first()
 
     contact_name = (lead.name or f"{lead.first_name or ''} {lead.last_name or ''}").strip()
     if not contact_name and customer:
@@ -1143,6 +1215,8 @@ def create_document(
     links it to the Lead / Customer, and creates a lead activity timeline event.
     Supports separate WAHRMS and Biometric document creation.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     doc_type_norm = (payload.doc_type or "quotation").lower().strip()
     cat_norm = (payload.product_category or "wahrms").lower().strip()
     doc_status = (payload.status or "issued").lower().strip()
@@ -1181,6 +1255,7 @@ def create_document(
         lead = db.query(Lead).filter(Lead.id == payload.lead_id).first()
         if not lead:
             raise HTTPException(status_code=404, detail=f"Lead #{payload.lead_id} not found.")
+        ensure_lead_department_access(lead, current_user, db)
 
         if norm_role == ROLE_SALES_EXECUTIVE:
             if current_emp and lead.assigned_to and lead.assigned_to != current_emp.id:
@@ -1201,6 +1276,11 @@ def create_document(
             target_assigned_to = lead.assigned_to or creator_emp_id
         else:
             target_assigned_to = lead.assigned_to or creator_emp_id
+
+    if payload.customer_id:
+        customer = db.query(Customer).filter(Customer.id == payload.customer_id).first()
+        if customer:
+            ensure_customer_department_access(customer, current_user, db)
 
     # DUPLICATE QUOTATION PREVENTION (Per Product Category)
     if doc_type_norm == "quotation" and not payload.allow_duplicate:
@@ -1376,6 +1456,23 @@ def create_document(
     db.add(audit_entry)
     db.commit()
 
+    # Notify the Sales owner that the Proforma is ready for payment mode
+    # selection. Notification failures must never block document creation.
+    if new_doc.doc_type == "proforma":
+        try:
+            from services.proforma_payment_workflow_service import (
+                ProformaPaymentWorkflowService,
+            )
+            ProformaPaymentWorkflowService.notify_proforma_created(
+                db, new_doc, current_user
+            )
+        except Exception as notify_err:
+            logger.warning(
+                "Could not notify Sales about Proforma #%s: %s",
+                new_doc.doc_number,
+                notify_err,
+            )
+
     # Automatically synchronize WAHRMS Proforma Invoice to Destination ERP / External Website
     sync_result = None
     if doc_type_norm == "proforma" and doc_status != "draft":
@@ -1417,6 +1514,8 @@ def create_document(
             "rawId": new_doc.id,
             "number": new_doc.doc_number,
             "docType": new_doc.doc_type,
+            "leadId": new_doc.lead_id,
+            "customerId": new_doc.customer_id,
             "selectedBundle": new_doc.selected_bundle,
             "productCategory": new_doc.product_category,
             **_serialize_issuer_fields(new_doc),
@@ -1444,6 +1543,8 @@ def get_waquote_document(
     """
     Fetches a single document's itemized lines, installments, and PDF links from local CRM database.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     r = _resolve_quotation_document(doc_id, db)
 
     if not is_user_authorized_for_billing_doc(current_user, r, db, "view"):
@@ -1467,6 +1568,8 @@ def get_document_lead_matches(
     The response is advisory only. It never links a document; the caller must
     choose a lead and confirm through the link endpoint.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     document = _resolve_quotation_document(doc_id, db)
     if not is_user_authorized_for_billing_doc(current_user, document, db, "view"):
         raise HTTPException(
@@ -1474,7 +1577,9 @@ def get_document_lead_matches(
             detail="Access denied: You are not authorized to view this billing document.",
         )
 
-    base_query = _sales_lead_scope_query(db, current_user)
+    base_query = _sales_lead_scope_query(
+        db, current_user, bd_only=_document_is_bd(document, db)
+    )
     matches = find_matching_leads(
         db,
         document,
@@ -1522,6 +1627,8 @@ def link_document_to_lead(
     Idempotent for the same lead. A document already linked to a different lead
     is rejected until it is explicitly handled, preventing silent rewrites.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     document = _resolve_quotation_document(doc_id, db)
     if not is_user_authorized_for_billing_doc(current_user, document, db, "edit"):
         raise HTTPException(
@@ -1540,7 +1647,9 @@ def link_document_to_lead(
         )
 
     lead = (
-        _sales_lead_scope_query(db, current_user)
+        _sales_lead_scope_query(
+            db, current_user, bd_only=_document_is_bd(document, db)
+        )
         .filter(Lead.id == payload.lead_id)
         .first()
     )
@@ -1588,6 +1697,8 @@ def update_waquote_document(
     """
     Updates an existing quotation, proforma, or invoice in MySQL.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     clean_id = doc_id.replace("local_", "").strip()
     r = None
     if clean_id.isdigit():
@@ -1738,6 +1849,10 @@ async def waquote_webhook_receiver(
     from integrations.proforma.auth import authenticate_proforma_webhook
     from services.proforma_payment_service import ProformaPaymentService
 
+    # Public WA Quote callback of the legacy global integration.
+    from services.tenant_context import ensure_tenant_scope
+
+    ensure_tenant_scope(db)
     raw_body = await request.body()
     auth_mode = authenticate_proforma_webhook(request, raw_body, db)
 
@@ -1784,6 +1899,8 @@ def generate_proforma_from_quotation(
     Links the new Proforma Invoice via source_quotation_id and source_quotation_number.
     Prevents duplicate proforma creation for the same quotation unless previous was cancelled.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     clean_id = quote_id.replace("local_", "").strip()
     q = None
     if clean_id.isdigit():
@@ -1921,6 +2038,22 @@ def generate_proforma_from_quotation(
     db.add(audit_entry)
     db.commit()
 
+    # Notify the Sales owner that the generated Proforma is ready for payment
+    # mode selection. This is best-effort and never blocks generation.
+    try:
+        from services.proforma_payment_workflow_service import (
+            ProformaPaymentWorkflowService,
+        )
+        ProformaPaymentWorkflowService.notify_proforma_created(
+            db, new_pf, current_user
+        )
+    except Exception as notify_err:
+        logger.warning(
+            "Could not notify Sales about generated Proforma #%s: %s",
+            new_pf.doc_number,
+            notify_err,
+        )
+
     # Automatically synchronize Client and WAHRMS Proforma Invoice to Destination ERP / External Website
     sync_result = None
     try:
@@ -1989,6 +2122,8 @@ def sync_proforma_destination_manual(
     """
     Manually retries synchronizing a Proforma Invoice to the destination ERP.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     clean_id = doc_id.replace("local_", "").strip()
     pf = None
     if clean_id.isdigit():
@@ -2058,6 +2193,8 @@ def download_quotation_pdf(
     """
     Dedicated endpoint to generate and download official Quotation PDF.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     clean_id = doc_id.replace("local_", "").strip()
     r = None
     if clean_id.isdigit():
@@ -2106,6 +2243,8 @@ def download_proforma_pdf(
     """
     Dedicated endpoint to generate and download official Proforma Invoice PDF.
     """
+    _reject_bd_quotation_access(current_user, db)
+
     clean_id = doc_id.replace("local_", "").strip()
     r = None
     if clean_id.isdigit():
@@ -2149,6 +2288,8 @@ def download_tax_invoice_pdf(
     Dedicated endpoint to generate and download official statutory Tax Invoice PDF.
     Accessible to authorized users (Finance, Admin, and Sales viewing issued invoices).
     """
+    _reject_bd_quotation_access(current_user, db)
+
     clean_id = doc_id.replace("local_", "").strip()
     r = None
     if clean_id.isdigit():

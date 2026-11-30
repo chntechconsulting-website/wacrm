@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc, or_, case
+from sqlalchemy import func, desc, or_, case, select
 from typing import List, Optional, Dict, Any
 from datetime import date, datetime, timedelta
 
@@ -25,10 +25,21 @@ from services.hierarchy_service import (
     ROLE_SALES_EXECUTIVE,
     ROLE_SUPPORT_MANAGER,
     ROLE_SUPPORT_EXECUTIVE,
+    ROLE_BD_MANAGER,
+    ROLE_BD_EXECUTIVE,
     DEPT_ADMINISTRATION,
     DEPT_SALES,
     DEPT_SUPPORT,
     DEPT_FINANCE,
+    DEPT_BUSINESS_DEVELOPMENT,
+)
+from services.business_development_service import (
+    apply_lead_department_scope,
+    apply_quotation_department_scope,
+    apply_related_lead_department_scope,
+    build_bd_dashboard,
+    is_bd_special_admin,
+    user_is_bd,
 )
 from services.finance_service import FinanceService
 from services.revenue_service import RevenueService
@@ -138,6 +149,29 @@ def get_dashboard_context(user: User, employee: Optional[Employee], db: Session)
         }
 
     canonical_roles = [normalize_role(role) for role in raw_roles]
+
+    # Business Development is an independent department with its own
+    # dashboard. BD users never fall through to the Sales dashboard.
+    if (
+        department == DEPT_BUSINESS_DEVELOPMENT
+        or any(
+            role in {ROLE_BD_MANAGER, ROLE_BD_EXECUTIVE}
+            for role in canonical_roles
+        )
+    ):
+        canonical_role = next(
+            (
+                role
+                for role in canonical_roles
+                if role in {ROLE_BD_MANAGER, ROLE_BD_EXECUTIVE}
+            ),
+            ROLE_BD_EXECUTIVE,
+        )
+        return {
+            "dashboard_type": "bd",
+            "role": canonical_role,
+            "department": DEPT_BUSINESS_DEVELOPMENT,
+        }
     is_finance = (
         department == DEPT_FINANCE or
         any(role == "FINANCE" for role in raw_roles) or
@@ -193,9 +227,9 @@ def get_dashboard_context(user: User, employee: Optional[Employee], db: Session)
     }
 
 def ensure_sales_report_access(user: User, employee: Optional[Employee], db: Session):
-    """Block support and finance users from Sales-only report/dashboard APIs."""
+    """Block Support, Finance and BD users from Sales-only report/dashboard APIs."""
     context = get_dashboard_context(user, employee, db)
-    if context["dashboard_type"] in ["support", "finance"]:
+    if context["dashboard_type"] in ["support", "finance", "bd"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Sales reports are available only to the Sales team.",
@@ -215,7 +249,9 @@ def _scoped_support_handoff_query(
     Support Executive: only assignments given to them.
     Everyone else: no rows.
     """
-    query = db.query(SupportHandoff)
+    query = apply_related_lead_department_scope(
+        db.query(SupportHandoff), SupportHandoff, user, db
+    )
 
     if _user_is_admin(user, employee):
         return query
@@ -571,6 +607,18 @@ def dashboard_stats(
     current_emp = get_employee_for_user(current_user, db)
     dashboard_context = get_dashboard_context(current_user, current_emp, db)
 
+    # Business Development has its own dashboard payload. BD users never
+    # receive Sales, Support or Finance metrics from this endpoint.
+    if dashboard_context["dashboard_type"] == "bd":
+        bd_payload = build_bd_dashboard(current_user, db)
+        return {
+            "dashboard_type": "bd",
+            "role": dashboard_context["role"],
+            "department": dashboard_context["department"],
+            "bd": bd_payload,
+            "upcoming_followups": bd_payload.get("upcoming_followups", []),
+        }
+
     # Finance-only users must never receive Sales dashboard data from this API.
     if dashboard_context["dashboard_type"] == "finance":
         finance_payload = FinanceService.get_dashboard_kpis(db=db)
@@ -695,7 +743,21 @@ def dashboard_stats(
     lost_leads = int(lead_metrics.lost_leads or 0)
     proposal_leads = int(lead_metrics.proposal_leads or 0)
 
-    total_customers = db.query(Customer).count()
+    # Customers converted from BD leads are BD records and are excluded from
+    # the Sales dashboard count for every non-BD dashboard view.
+    bd_lead_ids = select(Lead.id).where(
+        Lead.department_id == DEPT_BUSINESS_DEVELOPMENT
+    )
+    total_customers = (
+        db.query(Customer)
+        .filter(
+            or_(
+                Customer.converted_from_lead.is_(None),
+                ~Customer.converted_from_lead.in_(bd_lead_ids),
+            )
+        )
+        .count()
+    )
 
     call_metrics = call_query.with_entities(
         func.count(CallLog.id).label("total_calls"),
@@ -972,7 +1034,9 @@ def sales_overview_report(
     """
     current_emp = get_employee_for_user(current_user, db)
     ensure_sales_report_access(current_user, current_emp, db)
-    lead_query = db.query(Lead)
+    lead_query = apply_lead_department_scope(
+        db.query(Lead), current_user, db
+    )
 
     # Permission Scoping
     scope = get_user_view_scope(current_user, "reports", db)
@@ -1007,7 +1071,9 @@ def sales_overview_report(
         lead_query = lead_query.filter(Lead.assigned_to.is_(None))
 
     def _scoped_quote_query():
-        quote_q = db.query(Quotation)
+        quote_q = apply_quotation_department_scope(
+            db.query(Quotation), current_user, db
+        )
         lead_ids = lead_query.with_entities(Lead.id)
         if sales_employee_ids:
             conditions = [

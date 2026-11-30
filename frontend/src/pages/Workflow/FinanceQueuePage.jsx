@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Clock,
   AlertCircle,
+  AlertTriangle,
   Search,
   RefreshCw,
   Eye,
@@ -21,7 +22,13 @@ import {
   User,
   ShieldCheck,
   ArrowRight,
-  Download
+  Download,
+  Landmark,
+  Link2,
+  MessageSquare,
+  UserCheck,
+  ExternalLink,
+  Upload
 } from 'lucide-react';
 
 
@@ -32,6 +39,56 @@ const formatINR = (val) => {
     currency: 'INR',
     maximumFractionDigits: 0
   }).format(val);
+};
+
+// Normalizes the Proforma / Finance handoff line items for display. Handles
+// arrays, JSON strings and legacy key/value maps without throwing.
+const normalizeProductLines = (products) => {
+  if (!products) return [];
+  let list = products;
+  if (typeof list === 'string') {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      return [{ label: list }];
+    }
+  }
+  if (Array.isArray(list)) {
+    return list
+      .map((item, index) => {
+        if (item === null || item === undefined) return null;
+        if (typeof item === 'string') return { label: item };
+        const label =
+          item.description ||
+          item.name ||
+          item.productName ||
+          item.itemName ||
+          item.title ||
+          `Item ${index + 1}`;
+        const qty = item.qty ?? item.quantity ?? null;
+        const rate = item.rate ?? item.price ?? null;
+        const amount =
+          item.amount ??
+          item.total ??
+          (rate !== null && qty !== null ? Number(rate) * Number(qty) : rate);
+        return { label, qty, rate, amount };
+      })
+      .filter(Boolean);
+  }
+  if (typeof list === 'object') {
+    return Object.entries(list).map(([key, value]) => ({
+      label: `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`
+    }));
+  }
+  return [];
+};
+
+const paymentDateLabel = (value) => (value ? formatDateDDMMYYYY(value) : '—');
+
+const toDateTimeLocal = (value) => {
+  if (!value) return '';
+  const match = String(value).match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+  return match ? `${match[1]}T${match[2]}` : '';
 };
 
 const FinanceQueuePage = () => {
@@ -46,14 +103,27 @@ const FinanceQueuePage = () => {
   const [confirmModalDoc, setConfirmModalDoc] = useState(null);
   const [confirmForm, setConfirmForm] = useState({
     paid_amount: '',
-    payment_mode: 'Bank Transfer / NEFT',
+    payment_mode: 'BANK_TRANSFER',
     bank_reference: '',
+    payment_reference: '',
     bank_name: 'HDFC Bank',
     invoice_number: '',
+    payment_date: '',
+    payment_proof_url: '',
     internal_finance_notes: ''
   });
   const [confirming, setConfirming] = useState(false);
+  const [uploadingProof, setUploadingProof] = useState(false);
+  const [proofFileName, setProofFileName] = useState('');
   const [toastMessage, setToastMessage] = useState(null);
+
+  // Finance clarification / rejection modal
+  const [reviewModal, setReviewModal] = useState(null);
+  const [reviewReason, setReviewReason] = useState('');
+  const [reviewing, setReviewing] = useState(false);
+
+  // Complete Sales -> Finance handoff details (customer, GST, proforma, links)
+  const [detailsModalDoc, setDetailsModalDoc] = useState(null);
 
   const fetchHandoffs = async () => {
     try {
@@ -95,38 +165,87 @@ const FinanceQueuePage = () => {
 
   const handleOpenConfirmModal = (doc) => {
     setConfirmModalDoc(doc);
+    setProofFileName('');
     setConfirmForm({
       paid_amount: doc.final_amount,
-      payment_mode: 'Bank Transfer / NEFT',
-      bank_reference: '',
-      bank_name: 'HDFC Bank',
+      payment_mode: 'BANK_TRANSFER',
+      bank_reference: doc.bank_reference || doc.payment_reference || '',
+      payment_reference: doc.payment_reference || doc.bank_reference || '',
+      bank_name: doc.bank_name || 'HDFC Bank',
       invoice_number: `CHN/INV/${new Date().getFullYear().toString().slice(-2)}/${String(doc.id).padStart(4, '0')}`,
-      internal_finance_notes: ''
+      payment_date: toDateTimeLocal(doc.payment_date),
+      payment_proof_url: doc.payment_proof_url || '',
+      internal_finance_notes: doc.notes_for_finance || doc.internal_finance_notes || ''
     });
+  };
+
+  const handleProofUpload = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file || !confirmModalDoc) return;
+    setUploadingProof(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await API.post(
+        `/workflow/finance/handoffs/${confirmModalDoc.id}/payment-proof`,
+        formData
+      );
+      setConfirmForm((prev) => ({
+        ...prev,
+        payment_proof_url: res.data?.url || ''
+      }));
+      setProofFileName(res.data?.filename || file.name);
+    } catch (err) {
+      alert(
+        'Could not upload the payment proof: ' +
+          (err.response?.data?.detail || err.message)
+      );
+      event.target.value = '';
+    } finally {
+      setUploadingProof(false);
+    }
   };
 
   const handleConfirmPayment = async (e) => {
     e.preventDefault();
     if (!confirmModalDoc) return;
 
+    const bankReference = confirmForm.bank_reference.trim();
+    const paidAmount = Number(confirmForm.paid_amount);
+    if (!bankReference) {
+      alert('Enter the Bank Reference / UTR before confirming the payment.');
+      return;
+    }
+    if (!confirmForm.payment_date) {
+      alert('Select the actual payment date before confirming the payment.');
+      return;
+    }
+    if (!paidAmount || paidAmount <= 0) {
+      alert('Enter a valid Confirmed Payment Amount.');
+      return;
+    }
+
     try {
       setConfirming(true);
       await API.post(`/workflow/finance/handoffs/${confirmModalDoc.id}/confirm-payment`, {
-        paid_amount: parseFloat(confirmForm.paid_amount) || confirmModalDoc.final_amount,
-        payment_mode: confirmForm.payment_mode,
-        bank_reference: confirmForm.bank_reference,
+        paid_amount: paidAmount,
+        payment_mode: 'BANK_TRANSFER',
+        bank_reference: bankReference,
+        payment_reference: confirmForm.payment_reference || bankReference,
         bank_name: confirmForm.bank_name,
         invoice_number: confirmForm.invoice_number,
+        payment_date: confirmForm.payment_date,
+        payment_proof_url: confirmForm.payment_proof_url || null,
         internal_finance_notes: confirmForm.internal_finance_notes
       });
 
-      setToastMessage(`Payment of ${formatINR(confirmForm.paid_amount)} confirmed! Deal marked PAID and Support Onboarding created.`);
-      setTimeout(() => setToastMessage(null), 5000);
+      setToastMessage(`Payment of ${formatINR(paidAmount)} verified! Deal marked WON and the Convert to Support card is ready.`);
+      setTimeout(() => setToastMessage(null), 6000);
       PingoPopupService.triggerStatusUpdate({
         module: 'Finance',
         status: 'PAID',
         reference: `Handoff #${confirmModalDoc.id}`,
-        customMessage: `Payment of ${formatINR(confirmForm.paid_amount)} confirmed! Deal marked PAID.`
+        customMessage: `Payment of ${formatINR(confirmForm.paid_amount)} verified! Deal marked WON.`
       });
       setConfirmModalDoc(null);
       fetchHandoffs();
@@ -135,6 +254,83 @@ const FinanceQueuePage = () => {
     } finally {
       setConfirming(false);
     }
+  };
+
+  const handleOpenReviewModal = (doc, type) => {
+    setReviewModal({ doc, type });
+    setReviewReason('');
+  };
+
+  const handleSubmitReview = async (e) => {
+    e.preventDefault();
+    if (!reviewModal?.doc) return;
+    if (!reviewReason.trim()) {
+      alert('Enter a reason so Sales knows what to correct.');
+      return;
+    }
+    const { doc, type } = reviewModal;
+    const endpoint =
+      type === 'clarification'
+        ? `/workflow/finance/handoffs/${doc.id}/request-clarification`
+        : `/workflow/finance/handoffs/${doc.id}/reject-payment`;
+    try {
+      setReviewing(true);
+      await API.post(endpoint, { reason: reviewReason.trim() });
+      setToastMessage(
+        type === 'clarification'
+          ? 'Clarification requested. Sales has been notified to update and resubmit.'
+          : 'Payment rejected. Sales has been notified to correct and resubmit.'
+      );
+      setTimeout(() => setToastMessage(null), 6000);
+      setReviewModal(null);
+      setReviewReason('');
+      fetchHandoffs();
+    } catch (err) {
+      alert(
+        `Error ${type === 'clarification' ? 'requesting clarification' : 'rejecting payment'}: ` +
+          (err.response?.data?.detail || err.message)
+      );
+    } finally {
+      setReviewing(false);
+    }
+  };
+
+  const handleDownloadProforma = async (item) => {
+    if (!item) return;
+    try {
+      let endpoint = null;
+      if (item.proforma_id) {
+        endpoint = `/integrations/waquote/proformas/${item.proforma_id}/download`;
+      } else if (item.proforma_url) {
+        endpoint = String(item.proforma_url).replace(/^\/api\/v1/, '').replace(/^\/api/, '');
+      } else if (item.quotation_url) {
+        endpoint = String(item.quotation_url).replace(/^\/api\/v1/, '').replace(/^\/api/, '');
+      }
+      if (!endpoint) {
+        alert('Proforma document is not available for this record.');
+        return;
+      }
+      const response = await API.get(endpoint, { responseType: 'blob' });
+      const blob = new Blob([response.data], { type: 'application/pdf' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const cleanNum = (item.proforma_number || item.quotation_number || `PROFORMA-${item.id}`)
+        .replace(/[\\/]/g, '-')
+        .replace(/[^a-zA-Z0-9-_]/g, '');
+      link.download = `Proforma_${cleanNum}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('Failed to download proforma', err);
+      alert('Error downloading proforma: ' + (err.response?.data?.detail || err.message));
+    }
+  };
+
+  const handleOpenDetailsModal = (doc) => {
+    setDetailsModalDoc(doc);
   };
 
   const handleDownloadInvoice = async (item) => {
@@ -205,6 +401,17 @@ const FinanceQueuePage = () => {
       department === 'FINANCE'
     );
   })();
+
+  const detailProducts = detailsModalDoc
+    ? normalizeProductLines(detailsModalDoc.products_services)
+    : [];
+  const detailLeadHref =
+    detailsModalDoc?.lead_url || (detailsModalDoc?.lead_id ? `/leads?openLeadId=${detailsModalDoc.lead_id}` : null);
+  const detailCustomerHref =
+    detailsModalDoc?.customer_url || (detailsModalDoc?.customer_id ? `/customers?customerId=${detailsModalDoc.customer_id}` : null);
+  const detailProformaHref = detailsModalDoc?.proforma_id
+    ? `/waquotes?doc=local_${detailsModalDoc.proforma_id}`
+    : (detailsModalDoc?.proforma_url || null);
 
   return (
     <div className="workflow-page">
@@ -352,6 +559,7 @@ const FinanceQueuePage = () => {
                 <th>Customer & Company</th>
                 <th>Sales Rep</th>
                 <th>Quotation / Amount</th>
+                <th>Mode / Verification</th>
                 <th>Payment Status</th>
                 <th>Invoice #</th>
                 {isFinanceOrAdmin && <th>Sensitive Ref</th>}
@@ -361,7 +569,7 @@ const FinanceQueuePage = () => {
             <tbody>
               {handoffs.length === 0 ? (
                 <tr>
-                  <td colSpan={isFinanceOrAdmin ? 8 : 7} style={{ textAlign: 'center', padding: '48px', color: '#94a3b8' }}>
+                  <td colSpan={isFinanceOrAdmin ? 9 : 8} style={{ textAlign: 'center', padding: '48px', color: '#94a3b8' }}>
                     <AlertCircle size={32} style={{ margin: '0 auto 8px auto', color: '#cbd5e1' }} />
                     <p style={{ fontWeight: 600, color: '#475569', margin: 0 }}>
                       {loadError ? 'Unable to load Finance records' : 'No Finance records found'}
@@ -374,7 +582,17 @@ const FinanceQueuePage = () => {
                   </td>
                 </tr>
               ) : (
-                handoffs.map((item) => (
+                handoffs.map((item) => {
+                  const isPaid =
+                    item.status === 'PAID' ||
+                    item.finance_verification_status === 'VERIFIED';
+                  const awaitingGateway =
+                    item.payment_mode === 'ONLINE_LINK' && !isPaid;
+                  const canReview =
+                    !isPaid &&
+                    canConfirmPayment &&
+                    item.payment_mode !== 'ONLINE_LINK';
+                  return (
                   <tr key={item.id}>
                     <td>
                       <strong style={{ color: '#0f172a' }}>Deal #{item.lead_id}</strong>
@@ -387,8 +605,37 @@ const FinanceQueuePage = () => {
                       {item.company_name && (
                         <div style={{ fontSize: '0.76rem', color: '#64748b' }}>{item.company_name}</div>
                       )}
+                      {item.contact_person && item.contact_person !== item.customer_name && (
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                          Contact: {item.contact_person}
+                        </div>
+                      )}
                       {item.phone && (
                         <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>{item.phone}</div>
+                      )}
+                      {item.email && (
+                        <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>{item.email}</div>
+                      )}
+                      {item.customer_gstin && (
+                        <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 600 }}>
+                          GST: {item.customer_gstin}
+                        </div>
+                      )}
+                      {(item.company_address || item.address) && (
+                        <div
+                          title={item.company_address || item.address}
+                          style={{ fontSize: '0.7rem', color: '#64748b', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        >
+                          {item.company_address || item.address}
+                        </div>
+                      )}
+                      {item.notes_for_finance && (
+                        <div
+                          title={item.notes_for_finance}
+                          style={{ fontSize: '0.7rem', color: '#92400e', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        >
+                          Note: {item.notes_for_finance}
+                        </div>
                       )}
                     </td>
                     <td>
@@ -399,8 +646,52 @@ const FinanceQueuePage = () => {
                     <td>
                       <div style={{ fontWeight: 700, color: '#0f172a' }}>{formatINR(item.final_amount)}</div>
                       <span style={{ fontSize: '0.74rem', color: '#0f766e' }}>
-                        {item.quotation_number || 'Quotation'}
+                        {item.proforma_number || item.quotation_number || 'Quotation'}
                       </span>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.76rem', fontWeight: 700, color: item.payment_mode === 'ONLINE_LINK' ? '#6d28d9' : '#0f766e' }}>
+                        {item.payment_mode === 'ONLINE_LINK' ? <Link2 size={13} /> : <Landmark size={13} />}
+                        {item.payment_mode_label || (item.payment_mode ? item.payment_mode.replaceAll('_', ' ') : 'Mode not selected')}
+                      </div>
+                      <div style={{ marginTop: '3px', display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                        <span style={{
+                          fontSize: '0.66rem',
+                          padding: '1px 6px',
+                          borderRadius: '8px',
+                          fontWeight: 800,
+                          textTransform: 'uppercase',
+                          letterSpacing: '0.03em',
+                          backgroundColor:
+                            item.finance_verification_status === 'VERIFIED'
+                              ? '#dcfce7'
+                              : item.finance_verification_status === 'REJECTED'
+                                ? '#fee2e2'
+                                : item.finance_verification_status === 'CLARIFICATION_REQUESTED'
+                                  ? '#fef3c7'
+                                  : '#e0f2fe',
+                          color:
+                            item.finance_verification_status === 'VERIFIED'
+                              ? '#15803d'
+                              : item.finance_verification_status === 'REJECTED'
+                                ? '#b91c1c'
+                                : item.finance_verification_status === 'CLARIFICATION_REQUESTED'
+                                  ? '#b45309'
+                                  : '#0369a1'
+                        }}>
+                          {(item.finance_verification_status || 'AWAITING_PAYMENT').replaceAll('_', ' ')}
+                        </span>
+                        {['READY', 'CONVERTED'].includes(item.support_conversion_status) && (
+                          <span style={{ fontSize: '0.66rem', padding: '1px 6px', borderRadius: '8px', fontWeight: 800, backgroundColor: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0' }}>
+                            {item.support_conversion_status === 'CONVERTED' ? 'Support: Converted' : 'Support: Ready'}
+                          </span>
+                        )}
+                      </div>
+                      {item.payment_date && (
+                        <div style={{ marginTop: '4px', fontSize: '0.7rem', color: '#64748b' }}>
+                          Paid: {paymentDateLabel(item.payment_date)}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <span className={`wf-badge ${item.status === 'PAID' ? 'wf-badge-paid' : 'wf-badge-pending'}`}>
@@ -422,42 +713,253 @@ const FinanceQueuePage = () => {
                       </td>
                     )}
                       <td style={{ textAlign: 'right' }}>
-                        {item.status === 'PAYMENT_PENDING' && canConfirmPayment ? (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                           <button
                             type="button"
-                            onClick={() => handleOpenConfirmModal(item)}
-                            className="btn btn-sm btn-primary flex items-center gap-1.5"
-                            style={{ backgroundColor: '#16a34a', borderColor: '#16a34a', padding: '6px 12px' }}
+                            onClick={() => handleOpenDetailsModal(item)}
+                            className="btn btn-sm btn-outline flex items-center gap-1"
+                            style={{ color: '#0f766e', borderColor: '#99f6e4', backgroundColor: '#f0fdfa', padding: '5px 8px', fontSize: '0.72rem' }}
+                            title="View complete customer, GST, proforma and payment details"
                           >
-                            <Check size={14} />
-                            Confirm Payment
+                            <Eye size={12} />
+                            View
                           </button>
-                        ) : (
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                            <span style={{ fontSize: '0.78rem', color: '#16a34a', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                              <CheckCircle2 size={14} />
-                              Verified
+                          {isPaid ? (
+                            <>
+                              <span style={{ fontSize: '0.78rem', color: '#16a34a', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <CheckCircle2 size={14} />
+                                Verified
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadInvoice(item)}
+                                className="btn btn-sm btn-outline flex items-center gap-1"
+                                style={{ color: '#0369a1', borderColor: '#bae6fd', backgroundColor: '#f0f9ff', padding: '4px 8px', fontSize: '0.74rem' }}
+                                title="Download Tax Invoice PDF"
+                              >
+                                <Download size={12} />
+                                Tax Invoice
+                              </button>
+                            </>
+                          ) : awaitingGateway ? (
+                            <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
+                              <span style={{ fontSize: '0.76rem', color: '#6d28d9', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <Link2 size={13} /> Awaiting gateway
+                              </span>
+                              <span style={{ fontSize: '0.68rem', color: '#94a3b8' }}>
+                                WON only after verified payment
+                              </span>
+                            </div>
+                          ) : canReview ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenConfirmModal(item)}
+                                className="btn btn-sm btn-primary flex items-center gap-1.5"
+                                style={{ backgroundColor: '#16a34a', borderColor: '#16a34a', padding: '6px 10px', fontSize: '0.74rem' }}
+                              >
+                                <Check size={13} />
+                                Confirm Payment
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenReviewModal(item, 'clarification')}
+                                className="btn btn-sm btn-outline flex items-center gap-1"
+                                style={{ color: '#b45309', borderColor: '#fde68a', backgroundColor: '#fffbeb', padding: '5px 8px', fontSize: '0.72rem' }}
+                                title="Ask Sales for more information"
+                              >
+                                <MessageSquare size={12} />
+                                Clarify
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenReviewModal(item, 'rejection')}
+                                className="btn btn-sm btn-outline flex items-center gap-1"
+                                style={{ color: '#b91c1c', borderColor: '#fecaca', backgroundColor: '#fef2f2', padding: '5px 8px', fontSize: '0.72rem' }}
+                                title="Reject this payment"
+                              >
+                                <X size={12} />
+                                Reject
+                              </button>
+                            </>
+                          ) : (
+                            <span style={{ fontSize: '0.78rem', color: '#b45309', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Clock size={14} /> Payment Pending
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadInvoice(item)}
-                              className="btn btn-sm btn-outline flex items-center gap-1"
-                              style={{ color: '#0369a1', borderColor: '#bae6fd', backgroundColor: '#f0f9ff', padding: '4px 8px', fontSize: '0.74rem' }}
-                              title="Download Tax Invoice PDF"
-                            >
-                              <Download size={12} />
-                              Tax Invoice
-                            </button>
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </td>
                   </tr>
-                ))
-              )}
+                  );
+                }))}
             </tbody>
           </table>
         </div>
       </div>
+
+      {/* Complete Sales -> Finance Handoff Details */}
+      {detailsModalDoc && (
+        <div className="wf-modal-overlay" onClick={() => setDetailsModalDoc(null)}>
+          <div
+            className="wf-modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: 880, width: '96vw' }}
+          >
+            <div className="wf-modal-header">
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <FileText size={20} className="text-emerald-600" />
+                  Sales &rarr; Finance Handoff Details
+                </h3>
+                <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                  Deal #{detailsModalDoc.lead_id} &bull;{' '}
+                  {detailsModalDoc.proforma_number || detailsModalDoc.quotation_number || 'Proforma'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailsModalDoc(null)}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="wf-modal-body">
+              <div className="wf-info-banner">
+                The complete customer and Proforma information submitted by Sales. Use the direct links to open the original Lead, Customer and Proforma records.
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px 18px', fontSize: '0.82rem', marginBottom: '16px' }}>
+                <div><span style={{ color: '#64748b' }}>Customer Name:</span> <strong>{detailsModalDoc.customer_name || '—'}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Company Name:</span> <strong>{detailsModalDoc.company_name || '—'}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Contact Person:</span> <strong>{detailsModalDoc.contact_person || detailsModalDoc.customer_name || '—'}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Mobile Number:</span> <strong>{detailsModalDoc.phone || '—'}</strong></div>
+                <div style={{ wordBreak: 'break-word' }}><span style={{ color: '#64748b' }}>Email Address:</span> <strong>{detailsModalDoc.email || '—'}</strong></div>
+                <div><span style={{ color: '#64748b' }}>GST Number:</span> <strong>{detailsModalDoc.customer_gstin || '—'}</strong></div>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <span style={{ color: '#64748b' }}>Company Address:</span>{' '}
+                  <strong>{detailsModalDoc.company_address || detailsModalDoc.address || '—'}</strong>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px 18px', fontSize: '0.82rem', marginBottom: '16px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: '12px 14px' }}>
+                <div><span style={{ color: '#64748b' }}>Lead ID:</span> <strong>#{detailsModalDoc.lead_id}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Proforma Number:</span> <strong>{detailsModalDoc.proforma_number || detailsModalDoc.quotation_number || '—'}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Proforma Amount:</span> <strong>{formatINR(detailsModalDoc.final_amount)}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Sales Employee:</span> <strong>{detailsModalDoc.sales_employee_name || 'Unassigned'}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Payment Mode:</span> <strong>{detailsModalDoc.payment_mode_label || 'Not selected'}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Payment Reference / UTR:</span> <strong style={{ fontFamily: 'monospace' }}>{detailsModalDoc.payment_reference || detailsModalDoc.bank_reference || '—'}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Payment Date:</span> <strong>{paymentDateLabel(detailsModalDoc.payment_date)}</strong></div>
+                <div><span style={{ color: '#64748b' }}>Finance Verification:</span> <strong>{(detailsModalDoc.finance_verification_status || 'AWAITING_PAYMENT').replaceAll('_', ' ')}</strong></div>
+                {detailsModalDoc.payment_proof_url && (
+                  <div>
+                    <span style={{ color: '#64748b' }}>Payment Proof:</span>{' '}
+                    <a
+                      href={detailsModalDoc.payment_proof_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: '#2563eb', fontWeight: 700 }}
+                    >
+                      View Proof
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ marginBottom: '16px' }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.03em', marginBottom: '6px' }}>
+                  Product Details
+                </div>
+                {detailProducts.length > 0 ? (
+                  <div style={{ border: '1px solid #e2e8f0', borderRadius: 8, overflow: 'hidden' }}>
+                    {detailProducts.map((product, index) => (
+                      <div
+                        key={`${product.label}-${index}`}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                          flexWrap: 'wrap',
+                          padding: '8px 12px',
+                          fontSize: '0.8rem',
+                          backgroundColor: index % 2 === 0 ? '#ffffff' : '#f8fafc',
+                          borderTop: index === 0 ? 'none' : '1px solid #f1f5f9'
+                        }}
+                      >
+                        <span>
+                          {product.label}
+                          {product.qty !== null && product.qty !== undefined ? ` × ${product.qty}` : ''}
+                        </span>
+                        <span style={{ fontWeight: 700, color: '#475569' }}>
+                          {formatINR(product.amount ?? product.rate ?? 0)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: '0.8rem', color: '#64748b' }}>No product details captured.</div>
+                )}
+              </div>
+
+              <div style={{ marginBottom: '4px' }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.03em', marginBottom: '6px' }}>
+                  Notes for Finance
+                </div>
+                <div style={{ fontSize: '0.82rem', color: '#0f172a', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 8, padding: '10px 12px', whiteSpace: 'pre-wrap' }}>
+                  {detailsModalDoc.notes_for_finance || detailsModalDoc.internal_finance_notes || detailsModalDoc.customer_requirements || 'No notes submitted.'}
+                </div>
+              </div>
+            </div>
+
+            <div className="wf-modal-footer" style={{ flexWrap: 'wrap', gap: 8 }}>
+              {detailLeadHref && (
+                <a
+                  href={detailLeadHref}
+                  className="btn btn-sm btn-outline flex items-center gap-1"
+                  style={{ color: '#1d4ed8', borderColor: '#bfdbfe', backgroundColor: '#eff6ff' }}
+                >
+                  <ExternalLink size={13} /> Open Lead
+                </a>
+              )}
+              {detailCustomerHref && (
+                <a
+                  href={detailCustomerHref}
+                  className="btn btn-sm btn-outline flex items-center gap-1"
+                  style={{ color: '#6d28d9', borderColor: '#ddd6fe', backgroundColor: '#f5f3ff' }}
+                >
+                  <ExternalLink size={13} /> Open Customer
+                </a>
+              )}
+              {detailProformaHref && (
+                <a
+                  href={detailProformaHref}
+                  className="btn btn-sm btn-outline flex items-center gap-1"
+                  style={{ color: '#0f766e', borderColor: '#99f6e4', backgroundColor: '#f0fdfa' }}
+                >
+                  <ExternalLink size={13} /> Open Proforma
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => handleDownloadProforma(detailsModalDoc)}
+                className="btn btn-sm btn-outline flex items-center gap-1"
+                style={{ color: '#0369a1', borderColor: '#bae6fd', backgroundColor: '#f0f9ff' }}
+              >
+                <Download size={13} /> Proforma PDF
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setDetailsModalDoc(null)}
+                style={{ marginLeft: 'auto' }}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Payment Confirmation Modal */}
       {confirmModalDoc && (
@@ -485,7 +987,7 @@ const FinanceQueuePage = () => {
             <form onSubmit={handleConfirmPayment}>
               <div className="wf-modal-body">
                 <div className="wf-info-banner">
-                  <strong>Finance Verification & Invoicing:</strong> Review received payment, customer billing details, and GST information. Confirming this action generates an official <strong>Statutory Tax Invoice</strong>, marks the deal as <strong>PAID</strong>, and hands off to Support Onboarding.
+                  <strong>Finance Verification & Invoicing:</strong> Review the received bank transfer, customer billing details, and GST information. Enter the <strong>Bank Reference / UTR</strong> and <strong>actual payment date</strong>; the confirmed amount must match the Proforma (or follow the partial-payment rule). Confirming this action generates an official <strong>Statutory Tax Invoice</strong>, records the verifying Finance user and timestamp, marks the deal <strong>WON</strong>, and opens the <strong>Convert to Support</strong> card. An Online Payment Link can never be confirmed here; it requires a verified gateway webhook.
                 </div>
 
                 {/* Commercial Review Details */}
@@ -494,8 +996,8 @@ const FinanceQueuePage = () => {
                   <div><span style={{ color: '#64748b' }}>Company:</span> <strong>{confirmModalDoc.company_name || 'Individual'}</strong></div>
                   <div><span style={{ color: '#64748b' }}>Phone:</span> <strong>{confirmModalDoc.phone || '—'}</strong></div>
                   <div><span style={{ color: '#64748b' }}>Email:</span> <strong>{confirmModalDoc.email || '—'}</strong></div>
-                  <div><span style={{ color: '#64748b' }}>Source Quotation:</span> <strong>{confirmModalDoc.quotation_number || '—'}</strong></div>
-                  <div><span style={{ color: '#64748b' }}>Billing State:</span> <strong>Tamil Nadu (Code 33)</strong></div>
+                  <div><span style={{ color: '#64748b' }}>Proforma:</span> <strong>{confirmModalDoc.proforma_number || confirmModalDoc.quotation_number || '—'}</strong></div>
+                  <div><span style={{ color: '#64748b' }}>Payment Mode:</span> <strong>{confirmModalDoc.payment_mode_label || 'Bank Transfer – Direct Account Payment'}</strong></div>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
@@ -514,6 +1016,8 @@ const FinanceQueuePage = () => {
                     <input
                       type="number"
                       step="0.01"
+                      min="0.01"
+                      max={confirmModalDoc.final_amount}
                       required
                       value={confirmForm.paid_amount}
                       onChange={(e) => setConfirmForm({ ...confirmForm, paid_amount: e.target.value })}
@@ -528,12 +1032,7 @@ const FinanceQueuePage = () => {
                       value={confirmForm.payment_mode}
                       onChange={(e) => setConfirmForm({ ...confirmForm, payment_mode: e.target.value })}
                     >
-                      <option value="Bank Transfer / NEFT">Bank Transfer / NEFT</option>
-                      <option value="RTGS / IMPS">RTGS / IMPS</option>
-                      <option value="UPI">UPI</option>
-                      <option value="Cheque">Cheque</option>
-                      <option value="Credit / Debit Card">Credit / Debit Card</option>
-                      <option value="Cash">Cash</option>
+                      <option value="BANK_TRANSFER">Bank Transfer – Direct Account Payment</option>
                     </select>
                   </div>
 
@@ -550,15 +1049,28 @@ const FinanceQueuePage = () => {
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                   <div className="wf-form-group">
-                    <label>Bank Reference / UTR / Transaction ID</label>
+                    <label>Bank Reference / UTR / Transaction ID *</label>
                     <input
                       type="text"
                       placeholder="e.g. UTR12349876..."
+                      required
                       value={confirmForm.bank_reference}
                       onChange={(e) => setConfirmForm({ ...confirmForm, bank_reference: e.target.value })}
                     />
                   </div>
 
+                  <div className="wf-form-group">
+                    <label>Actual Payment Date *</label>
+                    <input
+                      type="datetime-local"
+                      required
+                      value={confirmForm.payment_date}
+                      onChange={(e) => setConfirmForm({ ...confirmForm, payment_date: e.target.value })}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                   <div className="wf-form-group">
                     <label>Deposited Bank</label>
                     <input
@@ -568,10 +1080,48 @@ const FinanceQueuePage = () => {
                       onChange={(e) => setConfirmForm({ ...confirmForm, bank_name: e.target.value })}
                     />
                   </div>
+
+                  <div className="wf-form-group">
+                    <label>Payment Proof / Bank Screenshot (optional)</label>
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        border: '1px dashed #cbd5e1',
+                        borderRadius: '6px',
+                        padding: '8px 10px',
+                        cursor: uploadingProof ? 'wait' : 'pointer',
+                        background: '#f8fafc',
+                        fontSize: '0.8rem',
+                        color: '#475569'
+                      }}
+                    >
+                      <Upload size={15} />
+                      <span>{uploadingProof ? 'Uploading…' : proofFileName || 'Choose JPG, PNG, WEBP or PDF'}</span>
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,application/pdf"
+                        onChange={handleProofUpload}
+                        disabled={uploadingProof}
+                        style={{ display: 'none' }}
+                      />
+                    </label>
+                    {confirmForm.payment_proof_url && (
+                      <a
+                        href={confirmForm.payment_proof_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ fontSize: '0.75rem', color: '#2563eb', fontWeight: 600, marginTop: 4 }}
+                      >
+                        View uploaded proof
+                      </a>
+                    )}
+                  </div>
                 </div>
 
                 <div className="wf-form-group">
-                  <label>Internal Finance Notes (Protected from Support)</label>
+                  <label>Payment Notes / Internal Finance Notes (Protected from Support)</label>
                   <textarea
                     rows="2"
                     placeholder="e.g. Reconciled with corporate statement..."
@@ -596,7 +1146,103 @@ const FinanceQueuePage = () => {
                   disabled={confirming}
                 >
                   <Check size={16} />
-                  <span>{confirming ? 'Processing...' : 'Confirm & Authorize Onboarding'}</span>
+                  <span>{confirming ? 'Processing...' : 'Verify Payment & Mark WON'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Finance Clarification / Rejection Modal */}
+      {reviewModal && (
+        <div className="wf-modal-overlay" onClick={() => !reviewing && setReviewModal(null)}>
+          <div className="wf-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 520 }}>
+            <div className="wf-modal-header">
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  {reviewModal.type === 'clarification' ? (
+                    <MessageSquare size={20} className="text-amber-600" />
+                  ) : (
+                    <AlertTriangle size={20} className="text-red-600" />
+                  )}
+                  {reviewModal.type === 'clarification'
+                    ? 'Request Clarification'
+                    : 'Reject Payment'}
+                </h3>
+                <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                  Deal #{reviewModal.doc.lead_id} &bull; {reviewModal.doc.customer_name} ({reviewModal.doc.proforma_number || reviewModal.doc.quotation_number || 'Proforma'})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewModal(null)}
+                disabled={reviewing}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitReview}>
+              <div className="wf-modal-body">
+                <div
+                  style={{
+                    background: reviewModal.type === 'clarification' ? '#fffbeb' : '#fef2f2',
+                    border: `1px solid ${reviewModal.type === 'clarification' ? '#fde68a' : '#fecaca'}`,
+                    color: reviewModal.type === 'clarification' ? '#92400e' : '#991b1b',
+                    borderRadius: 8,
+                    padding: '10px 12px',
+                    fontSize: '0.8rem',
+                    marginBottom: 14,
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {reviewModal.type === 'clarification'
+                    ? 'Sales will be notified to correct the payment details and resubmit. The Lead stays out of WON.'
+                    : 'Sales will be notified that the payment was rejected. The Lead stays out of WON and Sales must resubmit the payment details.'}
+                </div>
+                <div className="wf-form-group">
+                  <label>
+                    {reviewModal.type === 'clarification'
+                      ? 'What information is missing?'
+                      : 'Why is this payment being rejected?'}
+                  </label>
+                  <textarea
+                    rows="3"
+                    required
+                    value={reviewReason}
+                    onChange={(e) => setReviewReason(e.target.value)}
+                    placeholder={
+                      reviewModal.type === 'clarification'
+                        ? 'e.g. UTR does not match the bank statement. Please confirm the exact transaction reference.'
+                        : 'e.g. No funds received against the submitted UTR.'
+                    }
+                  />
+                </div>
+              </div>
+              <div className="wf-modal-footer">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setReviewModal(null)}
+                  disabled={reviewing}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary flex items-center gap-2"
+                  style={{
+                    backgroundColor: reviewModal.type === 'clarification' ? '#d97706' : '#dc2626',
+                    borderColor: reviewModal.type === 'clarification' ? '#d97706' : '#dc2626',
+                  }}
+                  disabled={reviewing}
+                >
+                  {reviewing ? <RefreshCw size={15} className="animate-spin" /> : reviewModal.type === 'clarification' ? <MessageSquare size={15} /> : <AlertTriangle size={15} />}
+                  {reviewing
+                    ? 'Sending...'
+                    : reviewModal.type === 'clarification'
+                      ? 'Send Clarification Request'
+                      : 'Reject Payment'}
                 </button>
               </div>
             </form>

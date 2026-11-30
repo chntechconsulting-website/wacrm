@@ -2,10 +2,11 @@ from sqlalchemy import BigInteger, Column, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 
 from database import Base
+from models.tenant import TenantMixin
 from utils.timezone import get_ist_now
 
 
-class OfficeSimMapping(Base):
+class OfficeSimMapping(TenantMixin, Base):
     """
     The employee's registered Office SIM.
 
