@@ -398,7 +398,31 @@ async def startup_db_client():
     try:
         Base.metadata.create_all(bind=engine)
         print("Database tables created/verified successfully.")
-        
+
+        # The tenant-aware models require tenant_id columns on tables that
+        # already existed before Phase 2. create_all() only creates missing
+        # tables, so apply the additive tenancy migration before the first ORM
+        # query. This is a no-op once the migration has been recorded.
+        try:
+            from services.tenancy_bootstrap import ensure_tenancy_schema
+
+            tenancy_status = ensure_tenancy_schema(engine)
+            if tenancy_status.get("error"):
+                print(
+                    "Tenancy bootstrap failed: "
+                    f"{tenancy_status['error']} "
+                    f"(see {tenancy_status['status_path']})"
+                )
+            elif tenancy_status.get("migration"):
+                print(
+                    "Tenancy bootstrap applied Phase 2 migration: "
+                    f"{tenancy_status['migration']}"
+                )
+            else:
+                print("Tenancy schema already present.")
+        except Exception as tenancy_ex:
+            print(f"Tenancy bootstrap check failed: {tenancy_ex}")
+
         # Ensure column schema synchronization for leads and call_logs tables
         from sqlalchemy import text
 

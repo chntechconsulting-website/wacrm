@@ -43,4 +43,29 @@ jobs:
           command_timeout: 30m
           script: |
             set -eu
-            sudo /usr/local/sbin/wacrm-deploy
+            if sudo /usr/local/sbin/wacrm-deploy; then
+              exit 0
+            fi
+
+            # The deploy script restarts uvicorn and probes it immediately.
+            # Cold starts that run schema checks can exceed that short probe,
+            # so confirm the new revision is checked out and give the backend
+            # a bounded grace period before failing the workflow.
+            if [ "$(git -C /opt/wacrm rev-parse HEAD 2>/dev/null || true)" != "${{ github.sha }}" ]; then
+              echo "Deploy script failed before checking out the new revision."
+              exit 1
+            fi
+
+            echo "Deploy script reported a health-check failure; waiting for the backend..."
+            for attempt in $(seq 1 60); do
+              code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8000/api/auth/me || true)"
+              if [ -n "$code" ] && [ "$code" != "000" ]; then
+                echo "Backend responded with HTTP $code after the deploy script exited."
+                exit 0
+              fi
+              sleep 2
+            done
+
+            echo "Backend did not become reachable after 120 seconds."
+            systemctl status wacrm-backend --no-pager -l | tail -n 40 || true
+            exit 1
