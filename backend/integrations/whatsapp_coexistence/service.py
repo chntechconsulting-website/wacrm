@@ -491,17 +491,26 @@ class WhatsAppCoexistenceService:
             db.add(connection)
         else:
             # Re-onboarding the same asset refreshes the token. Existing
-            # messages and conversations are never deleted.
+            # messages and conversations are never deleted. Reset the one-time
+            # sync state so Meta is asked again for this new onboarding; the
+            # previous request is no longer valid after offboarding.
             connection.waba_id = waba_id
             connection.phone_number_id = phone_number_id
             connection.encrypted_access_token = encrypt_token(access_token)
-            connection.status = (
-                connection.status
-                if connection.status in {"SYNCING", "SYNC_COMPLETE"}
-                else "CONNECTED"
-            )
+            connection.status = "CONNECTED"
             connection.onboarding_status = "EXCHANGED"
             connection.last_error = None
+            connection.contacts_sync_requested_at = None
+            connection.contacts_sync_request_id = None
+            connection.history_sync_requested_at = None
+            connection.history_sync_request_id = None
+            connection.history_progress = 0
+            connection.history_phase = None
+            connection.messages_synced = 0
+            connection.contacts_synced = 0
+            connection.last_synced_at = None
+            connection.sync_deadline_at = None
+            connection.onboarded_at = datetime.utcnow()
 
         connection.business_id = str(business_id).strip() if business_id else connection.business_id
         connection.display_phone_number = phone.get("display_phone_number") or connection.display_phone_number

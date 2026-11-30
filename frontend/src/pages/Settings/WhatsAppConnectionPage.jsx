@@ -644,8 +644,10 @@ const WhatsAppConnectionPage = () => {
                   re-onboarded.
                 </p>
                 <p style={{ fontSize: '0.78rem', color: '#64748b', margin: '4px 0 0' }}>
-                  A retry resends the same one-time request. Meta may reject a
-                  second request; in that case re-onboarding is the only way to
+                  A retry resends the same one-time request. If Meta rejects it or
+                  no history arrives, the business owner must open WhatsApp
+                  Business App → Settings → Account → Business Platform →
+                  Disconnect Account, then click Reconnect with Meta here to
                   request history again.
                 </p>
 

@@ -318,7 +318,7 @@ cd backend
 .\venv\Scripts\python.exe -m unittest tests.test_whatsapp_coexistence -v
 ```
 
-Expected: **28 tests pass**.
+Expected: **29 tests pass**.
 
 Run the shared regressions:
 
@@ -352,6 +352,7 @@ Covered by the coexistence suite:
 - first inbound message creates exactly one `WHATSAPP` lead and backfills `lead_id`;
 - punctuation-only profile names fall back to the phone number;
 - a forced history retry calls Meta again without extending the sync deadline;
+- re-onboarding clears the previous one-time sync request state and asks Meta again;
 - media-placeholder history upgraded by the follow-up media webhook;
 - contact sync does not create leads;
 - contact remove updates state without deleting history;

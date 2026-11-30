@@ -941,6 +941,86 @@ class WhatsAppCoexistenceTests(unittest.TestCase):
         finally:
             db.close()
 
+    def test_reonboarding_resets_sync_state_and_requests_sync_again(self):
+        os.environ["WHATSAPP_COEXISTENCE_ENABLED"] = "true"
+        connection_id = self.create_connection(status="SYNC_COMPLETE")
+        db = self.db_session()
+        try:
+            connection = (
+                db.query(WhatsAppCoexistenceConnection)
+                .filter(WhatsAppCoexistenceConnection.id == connection_id)
+                .first()
+            )
+            previous_onboarded_at = datetime.utcnow() - timedelta(hours=20)
+            connection.onboarded_at = previous_onboarded_at
+            connection.contacts_sync_requested_at = previous_onboarded_at
+            connection.history_sync_requested_at = previous_onboarded_at
+            connection.history_progress = 100
+            connection.contacts_synced = 101
+            connection.messages_synced = 50
+            db.commit()
+
+            calls = []
+
+            def fake_graph(method, path, token=None, params=None, json_body=None):
+                calls.append((method, path))
+                if path == "oauth/access_token":
+                    return {"access_token": PLAIN_TOKEN}
+                if path == f"{WABA_ID}/phone_numbers":
+                    return {
+                        "data": [{"id": PHONE_NUMBER_ID, "is_on_biz_app": True}]
+                    }
+                if path == PHONE_NUMBER_ID:
+                    return {
+                        "id": PHONE_NUMBER_ID,
+                        "display_phone_number": "+91 99999 99999",
+                        "verified_name": "Test Business",
+                        "quality_rating": "GREEN",
+                        "is_on_biz_app": True,
+                        "platform_type": "SMB_APP",
+                        "whatsapp_business_account": {"id": WABA_ID},
+                    }
+                if path == WABA_ID:
+                    return {
+                        "id": WABA_ID,
+                        "name": "Test Business",
+                        "account_review_status": "APPROVED",
+                    }
+                if path == f"{WABA_ID}/subscribed_apps":
+                    return {"success": True}
+                if path == f"{PHONE_NUMBER_ID}/smb_app_data":
+                    return {"request_id": "re-onboard-sync"}
+                raise AssertionError(f"Unexpected Graph call: {method} {path}")
+
+            with patch.object(
+                WhatsAppCoexistenceService, "graph_request", side_effect=fake_graph
+            ):
+                result = WhatsAppCoexistenceService.exchange_code(
+                    db,
+                    code="one-time-code",
+                    waba_id=WABA_ID,
+                    phone_number_id=None,
+                )
+
+            db.refresh(connection)
+            self.assertEqual(result["phone_number_id"], PHONE_NUMBER_ID)
+            self.assertEqual(connection.status, "SYNCING")
+            self.assertEqual(connection.history_progress, 0)
+            self.assertEqual(connection.contacts_synced, 0)
+            self.assertEqual(connection.messages_synced, 0)
+            self.assertGreater(connection.onboarded_at, previous_onboarded_at)
+            self.assertIsNotNone(connection.contacts_sync_requested_at)
+            self.assertIsNotNone(connection.history_sync_requested_at)
+            self.assertEqual(
+                [call for call in calls if call[1] == f"{PHONE_NUMBER_ID}/smb_app_data"],
+                [
+                    ("POST", f"{PHONE_NUMBER_ID}/smb_app_data"),
+                    ("POST", f"{PHONE_NUMBER_ID}/smb_app_data"),
+                ],
+            )
+        finally:
+            db.close()
+
     def test_exchange_refuses_to_guess_between_ambiguous_phone_numbers(self):
         os.environ["WHATSAPP_COEXISTENCE_ENABLED"] = "true"
 
