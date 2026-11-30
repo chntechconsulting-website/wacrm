@@ -6,8 +6,6 @@ configuration ID are present.
 """
 
 import os
-import re
-from pathlib import Path
 
 from typing import Optional
 
@@ -232,99 +230,6 @@ class WhatsAppCoexistenceConfig:
                 WhatsAppCoexistenceConfig.REQUIRED_WEBHOOK_FIELDS
             ),
             "warnings": warnings,
-        }
-
-    @staticmethod
-    def save_app_credentials(
-        app_secret: str,
-        app_id: Optional[str] = None,
-        config_id: Optional[str] = None,
-    ) -> dict:
-        """Persist Embedded Signup credentials to the deployment ``.env``.
-
-        The backend process owns the production environment file, so an
-        authenticated admin can rotate the app secret without shell access.
-        New values are applied to ``os.environ`` immediately and written
-        atomically for the next service restart.
-        """
-        secret = str(app_secret or "").strip()
-        if not re.fullmatch(r"[a-f0-9]{32}", secret):
-            raise ValueError(
-                "The Meta app secret must be exactly 32 lowercase hexadecimal "
-                "characters."
-            )
-
-        resolved_app_id = str(
-            app_id or WhatsAppCoexistenceConfig.get_app_id()
-        ).strip()
-        resolved_config_id = str(
-            config_id or WhatsAppCoexistenceConfig.get_config_id()
-        ).strip()
-        if not re.fullmatch(r"\d{6,}", resolved_app_id):
-            raise ValueError("The Meta app ID must be numeric.")
-        if not re.fullmatch(r"\d{6,}", resolved_config_id):
-            raise ValueError("The Facebook Login configuration ID must be numeric.")
-
-        owner_app_id = WhatsAppCoexistenceConfig.KNOWN_CONFIG_APP_IDS.get(
-            resolved_config_id
-        )
-        if owner_app_id and owner_app_id != resolved_app_id:
-            raise ValueError(
-                f"Configuration {resolved_config_id} belongs to Meta app "
-                f"{owner_app_id}, not {resolved_app_id}."
-            )
-
-        values = {
-            "WHATSAPP_COEXISTENCE_ENABLED": "true",
-            "WHATSAPP_COEXISTENCE_APP_ID": resolved_app_id,
-            "WHATSAPP_COEXISTENCE_CONFIG_ID": resolved_config_id,
-            "WHATSAPP_COEXISTENCE_APP_SECRET": secret,
-        }
-
-        env_path = Path(__file__).resolve().parents[2] / ".env"
-        key_pattern = re.compile(
-            r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*="
-        )
-
-        existing = ""
-        mode = 0o600
-        owner = None
-        if env_path.exists():
-            existing = env_path.read_text(encoding="utf-8")
-            stat_result = env_path.stat()
-            mode = stat_result.st_mode & 0o777
-            owner = (stat_result.st_uid, stat_result.st_gid)
-
-        seen = set()
-        output = []
-        for line in existing.splitlines():
-            match = key_pattern.match(line)
-            if match and match.group(1) in values:
-                key = match.group(1)
-                output.append(f'{key}="{values[key]}"')
-                seen.add(key)
-            else:
-                output.append(line)
-        for key, value in values.items():
-            if key not in seen:
-                output.append(f'{key}="{value}"')
-
-        temporary = env_path.with_name(env_path.name + ".tmp")
-        temporary.write_text("\n".join(output) + "\n", encoding="utf-8")
-        if owner is not None:
-            try:
-                os.chown(temporary, owner[0], owner[1])
-            except (AttributeError, PermissionError):
-                pass
-        os.chmod(temporary, mode)
-        os.replace(temporary, env_path)
-
-        os.environ.update(values)
-        return {
-            "saved": True,
-            "path": str(env_path),
-            "app_id": resolved_app_id,
-            "config_id": resolved_config_id,
         }
 
     @staticmethod

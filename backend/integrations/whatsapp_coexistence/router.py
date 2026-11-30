@@ -13,7 +13,6 @@ from services.auth import require_permission
 
 from .config import WhatsAppCoexistenceConfig
 from .schemas import (
-    AppSecretIn,
     ConnectionOut,
     EventOut,
     ExchangeCodeIn,
@@ -41,54 +40,6 @@ def get_coexistence_status(
 ):
     """Safe connection status. Tokens are never included."""
     return WhatsAppCoexistenceService.get_status(db)
-
-
-@router.post("/app-secret")
-def save_coexistence_app_secret(
-    body: AppSecretIn,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_permission("whatsapp_connection", "edit")),
-):
-    """Persist corrected Meta app credentials for Embedded Signup.
-
-    Admin-only credential rotation for deployments whose environment file has
-    a stale app secret. The running backend owns that file, so the new values
-    take effect immediately and survive the next restart. The secret is never
-    returned or logged.
-    """
-    try:
-        result = WhatsAppCoexistenceConfig.save_app_credentials(
-            app_secret=body.app_secret,
-            app_id=body.app_id,
-            config_id=body.config_id,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except OSError:
-        logger.exception("Could not persist coexistence app credentials")
-        raise HTTPException(
-            status_code=500,
-            detail="Could not write the deployment environment file.",
-        )
-
-    log_audit(
-        db=db,
-        user_id=current_user.id,
-        username=current_user.username,
-        action="WHATSAPP_COEXISTENCE_CREDENTIALS_UPDATED",
-        entity_type="WHATSAPP",
-        entity_id=result.get("app_id"),
-        details=(
-            f"Updated coexistence app credentials for app {result.get('app_id')} "
-            f"and configuration {result.get('config_id')}."
-        ),
-    )
-    return {
-        "saved": True,
-        "app_id": result.get("app_id"),
-        "config_id": result.get("config_id"),
-        "config": WhatsAppCoexistenceConfig.public_config(),
-    }
 
 
 @router.post("/session-log")
