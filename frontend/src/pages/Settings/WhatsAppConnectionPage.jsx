@@ -463,9 +463,9 @@ const WhatsAppConnectionPage = () => {
           <div className="wa-conn-safety">
             <ShieldCheck size={17} />
             <p>
-              Do not connect the production number <strong>7547900900</strong> until
-              Tech Provider/App Review approval is complete, the sync code has passed
-              tests, and the business owner explicitly confirms live onboarding.
+              Onboarding is official and live. Meta connects the existing WhatsApp
+              Business App number without taking it offline, so keep the Business App
+              installed and signed in on the business phone.
             </p>
           </div>
 
