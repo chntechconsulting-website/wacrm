@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 logger = logging.getLogger("leads_router")
 
 from utils.timezone import get_ist_now, format_ist_datetime, format_ist_date, format_ist_time
+from utils.phone import sql_strip_phone
 
 from database import get_db
 from models.user import User
@@ -862,8 +863,14 @@ def list_leads(
             Lead.company.ilike(search_fmt)
         ]
         if len(digits_only) >= 4:
-            conditions.append(Lead.phone.ilike(f"%{digits_only[-10:]}%"))
-            conditions.append(Lead.whatsapp_number.ilike(f"%{digits_only[-10:]}%"))
+            # Compare against a formatting-free copy of the stored number so a
+            # search for 8939431115 also finds a lead stored as 89394 31115,
+            # +91 89394-31115 or (89394) 31115.
+            phone_fmt = f"%{digits_only[-10:]}%"
+            conditions.append(sql_strip_phone(Lead.phone).ilike(phone_fmt))
+            conditions.append(
+                sql_strip_phone(Lead.whatsapp_number).ilike(phone_fmt)
+            )
         query = query.filter(or_(*conditions))
 
     eff_status = status_filter or status_val
@@ -1214,8 +1221,14 @@ def list_my_leads(
             Lead.company.ilike(search_fmt)
         ]
         if len(digits_only) >= 4:
-            conditions.append(Lead.phone.ilike(f"%{digits_only[-10:]}%"))
-            conditions.append(Lead.whatsapp_number.ilike(f"%{digits_only[-10:]}%"))
+            # Compare against a formatting-free copy of the stored number so a
+            # search for 8939431115 also finds a lead stored as 89394 31115,
+            # +91 89394-31115 or (89394) 31115.
+            phone_fmt = f"%{digits_only[-10:]}%"
+            conditions.append(sql_strip_phone(Lead.phone).ilike(phone_fmt))
+            conditions.append(
+                sql_strip_phone(Lead.whatsapp_number).ilike(phone_fmt)
+            )
         query = query.filter(or_(*conditions))
 
     if status_filter:
