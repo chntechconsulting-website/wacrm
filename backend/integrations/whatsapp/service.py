@@ -8,6 +8,7 @@ from models.lead import Lead
 from models.employee import Employee
 from models.activity import LeadActivity
 from models.whatsapp import Conversation, WhatsAppMessage
+from .contacts import sanitize_contact_name
 from .schemas import SendMessageRequest
 from .config import WhatsAppConfig
 from .providers.cloud_api import MetaWhatsAppCloudProvider
@@ -50,9 +51,12 @@ class WhatsAppService:
         elif clean_p:
             matched_lead = db.query(Lead).filter(Lead.phone.like(f"%{clean_p[-10:]}")).first()
 
-        contact_name = matched_lead.name if matched_lead else (conv.contact_name if conv else clean_p)
         effective_lead_id = matched_lead.id if matched_lead else lead_id
         effective_assigned = matched_lead.assigned_to if (matched_lead and matched_lead.assigned_to) else assigned_to
+
+        lead_name = sanitize_contact_name(matched_lead.name if matched_lead else None, clean_p)
+        existing_name = sanitize_contact_name(conv.contact_name if conv else None, clean_p)
+        contact_name = lead_name or existing_name or clean_p
 
         if conv:
             # Sync metadata
@@ -81,6 +85,100 @@ class WhatsAppService:
         db.commit()
         db.refresh(conv)
         return conv
+
+    @classmethod
+    def ensure_lead_for_conversation(
+        cls,
+        db: Session,
+        conversation: Conversation,
+        contact_name: Optional[str] = None,
+        message_text: Optional[str] = None,
+    ) -> Optional[int]:
+        """Link an inbox conversation to a CRM lead, creating one if needed.
+
+        Only inbound messages call this. The first message from a new WhatsApp
+        contact creates a normal CRM lead (source ``WHATSAPP``); later messages
+        reuse the link, so the inbox never creates one lead per message.
+        """
+        if conversation is None:
+            return None
+        if conversation.lead_id:
+            return conversation.lead_id
+
+        phone = cls.clean_phone(conversation.phone)
+        if not phone:
+            return None
+
+        lead = (
+            db.query(Lead)
+            .filter(
+                or_(
+                    Lead.phone.like(f"%{phone[-10:]}"),
+                    Lead.whatsapp_number.like(f"%{phone[-10:]}"),
+                )
+            )
+            .order_by(desc(Lead.id))
+            .first()
+        )
+
+        if lead is None:
+            from services.reinquiry_service import ReInquiryService
+
+            display_name = sanitize_contact_name(
+                contact_name or conversation.contact_name, phone
+            )
+            try:
+                # Savepoint: a quota/permission error must not roll back the
+                # inbound message that was already persisted by the caller.
+                with db.begin_nested():
+                    lead, _, _ = ReInquiryService.register_enquiry(
+                        db=db,
+                        enquiry_data={
+                            "phone": phone,
+                            "name": display_name or f"WhatsApp {phone[-6:]}",
+                            "source": "WHATSAPP",
+                            "requirement_notes": (
+                                message_text or "Inbound WhatsApp message"
+                            ).strip()[:500],
+                        },
+                        creator_name="WhatsApp Inbox",
+                        commit=False,
+                    )
+                    db.flush()
+                logger.info(
+                    "Created WhatsApp inbox lead #%s for conversation #%s",
+                    lead.id,
+                    conversation.id,
+                )
+            except Exception as exc:
+                logger.error(
+                    "Could not create a lead for WhatsApp conversation #%s: %s",
+                    conversation.id,
+                    exc,
+                    exc_info=True,
+                )
+                return None
+
+        conversation.lead_id = lead.id
+        if not conversation.assigned_to and lead.assigned_to:
+            conversation.assigned_to = lead.assigned_to
+
+        lead_name = sanitize_contact_name(lead.name, phone)
+        if lead_name and not sanitize_contact_name(conversation.contact_name, phone):
+            conversation.contact_name = lead_name
+
+        # Backfill the link on messages that were stored before the lead existed
+        # (including the message that triggered this call).
+        (
+            db.query(WhatsAppMessage)
+            .filter(
+                WhatsAppMessage.conversation_id == conversation.id,
+                WhatsAppMessage.lead_id.is_(None),
+            )
+            .update({WhatsAppMessage.lead_id: lead.id}, synchronize_session=False)
+        )
+        db.commit()
+        return lead.id
 
     @classmethod
     def send_outbound_message(
@@ -170,11 +268,59 @@ class WhatsAppService:
             "status": status_val
         }
 
+    @staticmethod
+    def _extract_inbound_content(
+        message: Dict[str, Any], msg_type: str
+    ) -> tuple[str, Optional[str]]:
+        """Return (body, media_url) for any Meta message type."""
+        msg_type = (msg_type or "").upper()
+        media_url = None
+
+        if msg_type == "TEXT":
+            return (message.get("text", {}).get("body") or ""), None
+
+        if msg_type in ["IMAGE", "DOCUMENT", "AUDIO", "VIDEO", "STICKER"]:
+            media_obj = message.get(msg_type.lower(), {})
+            media_url = media_obj.get("id") or media_obj.get("link")
+            body = media_obj.get("caption") or f"[{msg_type.title()} attachment]"
+            return body, media_url
+
+        if msg_type == "BUTTON":
+            return (message.get("button") or {}).get("text") or "[Button reply]", None
+
+        if msg_type == "INTERACTIVE":
+            interactive = message.get("interactive") or {}
+            reply = interactive.get("button_reply") or interactive.get("list_reply") or {}
+            return reply.get("title") or "[Interactive reply]", None
+
+        if msg_type == "REACTION":
+            emoji = (message.get("reaction") or {}).get("emoji") or ""
+            return f"[Reaction] {emoji}".strip(), None
+
+        if msg_type == "LOCATION":
+            location = message.get("location") or {}
+            label = location.get("name") or location.get("address") or ""
+            return f"[Location] {label}".strip(), None
+
+        if msg_type == "CONTACTS":
+            names = [
+                ((contact.get("name") or {}).get("formatted_name") or "")
+                for contact in (message.get("contacts") or [])
+            ]
+            return f"[Contact] {', '.join(name for name in names if name)}".strip(), None
+
+        if msg_type == "UNSUPPORTED":
+            # Meta sends error 131060 for the very first message from some
+            # Click-to-WhatsApp users. The text is visible in the business app,
+            # not in the webhook, so show a useful placeholder instead of the
+            # raw "UNSUPPORTED" type.
+            return "[Message not available in the CRM — open the WhatsApp Business app]", None
+
+        return f"[{msg_type.title()} message]", None
+
     @classmethod
     def process_inbound_webhook_payload(cls, db: Session, payload: Dict[str, Any]):
-        """
-        Processes Meta WhatsApp Webhook payloads (incoming messages & status receipts).
-        """
+        """Process Meta WhatsApp webhook payloads (messages & status receipts)."""
         try:
             entries = payload.get("entry", [])
             for entry in entries:
@@ -191,23 +337,18 @@ class WhatsAppService:
                         wamid = m.get("id")
                         from_phone = m.get("from")
                         msg_type_raw = m.get("type", "text").upper()
-                        
-                        body_text = ""
-                        media_url = None
 
-                        if msg_type_raw == "TEXT":
-                            body_text = m.get("text", {}).get("body", "")
-                        elif msg_type_raw in ["IMAGE", "DOCUMENT", "AUDIO", "VIDEO"]:
-                            media_obj = m.get(msg_type_raw.lower(), {})
-                            media_url = media_obj.get("id") or media_obj.get("link")
-                            body_text = media_obj.get("caption") or f"[{msg_type_raw} Attachment]"
-                        else:
-                            body_text = f"[{msg_type_raw} Message]"
+                        body_text, media_url = cls._extract_inbound_content(
+                            m, msg_type_raw
+                        )
 
                         # Get/Create conversation
                         conv = cls.get_or_create_conversation(db=db, phone=from_phone)
-                        if sender_name and not conv.contact_name:
-                            conv.contact_name = sender_name
+                        clean_sender_name = sanitize_contact_name(
+                            sender_name, conv.phone
+                        )
+                        if clean_sender_name:
+                            conv.contact_name = clean_sender_name
 
                         # Check if message already processed by provider_message_id
                         existing_msg = db.query(WhatsAppMessage).filter(WhatsAppMessage.provider_message_id == wamid).first()
@@ -235,6 +376,20 @@ class WhatsAppService:
                         conv.last_message_at = datetime.utcnow()
                         conv.updated_at = datetime.utcnow()
                         db.commit()
+
+                        # Link the conversation to a CRM lead on the first
+                        # inbound message. This creates the lead once and never
+                        # duplicates it for subsequent messages.
+                        if not conv.lead_id:
+                            cls.ensure_lead_for_conversation(
+                                db,
+                                conv,
+                                contact_name=clean_sender_name,
+                                message_text=body_text,
+                            )
+                            if conv.lead_id:
+                                msg.lead_id = conv.lead_id
+                                db.commit()
 
                         # Log Lead Activity history
                         if conv.lead_id:

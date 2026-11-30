@@ -486,15 +486,27 @@ class WhatsAppAdLeadTests(unittest.TestCase):
         finally:
             db.close()
 
-    def test_message_without_referral_creates_no_lead(self):
+    def test_message_without_referral_creates_inbox_lead_without_attribution(self):
         response = self.post_webhook(self.build_payload(include_referral=False))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["skipped"], 1)
 
         db = self.Session()
         try:
-            self.assertEqual(db.query(Lead).count(), 0)
+            # No ad attribution without a referral, but the mirrored inbox
+            # message still creates one normal WhatsApp lead.
+            self.assertEqual(db.query(Lead).count(), 1)
+            lead = db.query(Lead).one()
+            self.assertEqual(lead.source, "WHATSAPP")
             self.assertEqual(db.query(WhatsAppAdAttribution).count(), 0)
+            conversation = db.query(Conversation).one()
+            self.assertEqual(conversation.lead_id, lead.id)
+            self.assertEqual(
+                db.query(WhatsAppMessage)
+                .filter(WhatsAppMessage.lead_id.is_(None))
+                .count(),
+                0,
+            )
         finally:
             db.close()
 

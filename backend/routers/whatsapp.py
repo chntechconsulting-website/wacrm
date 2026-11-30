@@ -15,6 +15,7 @@ from integrations.whatsapp.schemas import (
     WhatsAppMessageOut
 )
 from integrations.whatsapp.service import WhatsAppService
+from integrations.whatsapp.contacts import sanitize_contact_name
 from integrations.whatsapp.config import WhatsAppConfig
 from services.auth import get_current_user
 from services.audit import log_audit
@@ -182,14 +183,21 @@ def build_message_out(msg: WhatsAppMessage) -> WhatsAppMessageOut:
     )
 
 def build_conversation_out(conv: Conversation) -> ConversationOut:
-    lead_name = conv.lead.name if conv.lead else None
+    lead_name = (
+        sanitize_contact_name(conv.lead.name, conv.phone) if conv.lead else None
+    )
+    contact_name = (
+        sanitize_contact_name(conv.contact_name, conv.phone)
+        or lead_name
+        or conv.phone
+    )
     emp_name = conv.assigned_employee.name if conv.assigned_employee else None
     return ConversationOut(
         id=conv.id,
         lead_id=conv.lead_id,
         lead_name=lead_name,
         phone=conv.phone,
-        contact_name=conv.contact_name or lead_name or conv.phone,
+        contact_name=contact_name,
         assigned_to=conv.assigned_to,
         assigned_employee_name=emp_name,
         unread_count=conv.unread_count,

@@ -138,7 +138,9 @@ def request_coexistence_sync(
 ):
     """Retry the one-time contacts or history sync before the 24h deadline."""
     try:
-        result = WhatsAppCoexistenceService.request_sync(db, body.sync_type)
+        result = WhatsAppCoexistenceService.request_sync(
+            db, body.sync_type, force=body.force
+        )
         log_audit(
             db=db,
             user_id=current_user.id,
@@ -146,7 +148,10 @@ def request_coexistence_sync(
             action="WHATSAPP_COEXISTENCE_SYNC_REQUESTED",
             entity_type="WHATSAPP",
             entity_id=(result.get("connection") or {}).get("id"),
-            details=f"Requested {body.sync_type} synchronization.",
+            details=(
+                f"Requested {body.sync_type} synchronization"
+                f"{' (forced retry)' if body.force else ''}."
+            ),
         )
         return result
     except WhatsAppCoexistenceError as exc:

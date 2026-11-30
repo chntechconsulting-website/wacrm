@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from integrations.meta.crypto import decrypt_token, encrypt_token
+from integrations.whatsapp.contacts import sanitize_contact_name
 from models.whatsapp import Conversation, WhatsAppMessage
 from models.whatsapp_coexistence import (
     WhatsAppCoexistenceConnection,
@@ -545,7 +546,9 @@ class WhatsAppCoexistenceService:
         if connection.contacts_sync_requested_at and connection.history_sync_requested_at:
             connection.status = "SYNCING"
             connection.onboarding_status = "SYNC_REQUESTED"
-            connection.sync_deadline_at = datetime.utcnow() + timedelta(
+            connection.sync_deadline_at = (
+                connection.onboarded_at or datetime.utcnow()
+            ) + timedelta(
                 hours=WhatsAppCoexistenceConfig.get_sync_deadline_hours()
             )
         if sync_errors:
@@ -613,7 +616,10 @@ class WhatsAppCoexistenceService:
             connection.history_sync_request_id = str(request_id) if request_id else None
         connection.status = "SYNCING"
         connection.onboarding_status = "SYNC_REQUESTED"
-        connection.sync_deadline_at = now + timedelta(
+        # Meta's 24-hour synchronization window starts at onboarding, not at
+        # the individual sync request. A retry must never extend it.
+        deadline_base = connection.onboarded_at or now
+        connection.sync_deadline_at = deadline_base + timedelta(
             hours=WhatsAppCoexistenceConfig.get_sync_deadline_hours()
         )
         connection.last_error = None
@@ -623,19 +629,32 @@ class WhatsAppCoexistenceService:
 
     @classmethod
     def request_sync(
-        cls, db: Session, sync_type: str, connection: Optional[WhatsAppCoexistenceConnection] = None
+        cls,
+        db: Session,
+        sync_type: str,
+        connection: Optional[WhatsAppCoexistenceConnection] = None,
+        force: bool = False,
     ) -> Dict[str, Any]:
         connection = connection or cls.get_connection(db)
         if not connection:
             raise WhatsAppCoexistenceError("No WhatsApp connection exists yet.", 404)
 
         sync_type = str(sync_type or "").strip().lower()
-        if sync_type == "contacts" and connection.contacts_sync_requested_at:
+        if sync_type not in {"contacts", "history"}:
+            raise WhatsAppCoexistenceError("sync_type must be contacts or history.")
+
+        if connection.sync_deadline_at and connection.sync_deadline_at < datetime.utcnow():
+            raise WhatsAppCoexistenceError(
+                "The 24-hour Meta synchronization window has closed. The number "
+                "must be offboarded and connected again with Embedded Signup."
+            )
+
+        if sync_type == "contacts" and connection.contacts_sync_requested_at and not force:
             raise WhatsAppCoexistenceError(
                 "Contact synchronization was already requested. Meta allows one "
                 "request per onboarding."
             )
-        if sync_type == "history" and connection.history_sync_requested_at:
+        if sync_type == "history" and connection.history_sync_requested_at and not force:
             raise WhatsAppCoexistenceError(
                 "History synchronization was already requested. Meta allows one "
                 "request per onboarding."
@@ -800,6 +819,26 @@ class WhatsAppCoexistenceService:
     # ------------------------------------------------------------------
     # History
     # ------------------------------------------------------------------
+    @staticmethod
+    def _apply_known_contact_name(
+        db: Session, conversation: Conversation, phone: str
+    ) -> None:
+        """Fill a phone-number placeholder from the Business App address book."""
+        if sanitize_contact_name(conversation.contact_name, phone):
+            return
+        digits = _digits(phone)
+        if not digits:
+            return
+        contact = (
+            db.query(WhatsAppSmbContact)
+            .filter(WhatsAppSmbContact.phone_number.like(f"%{digits[-10:]}"))
+            .order_by(desc(WhatsAppSmbContact.id))
+            .first()
+        )
+        name = sanitize_contact_name(contact.full_name if contact else None, phone)
+        if name:
+            conversation.contact_name = name
+
     @classmethod
     def _handle_history(
         cls,
@@ -811,6 +850,38 @@ class WhatsAppCoexistenceService:
 
         business_phone = _digits(connection.display_phone_number)
         ingested = 0
+
+        # If the business declined chat-history sharing Meta sends an error
+        # payload instead of history chunks. Surface it on the connection page
+        # instead of leaving the progress bar stuck at 0% with no explanation.
+        history_errors = value.get("errors") or []
+        if history_errors:
+            first = history_errors[0] if isinstance(history_errors[0], dict) else {}
+            code = first.get("code")
+            detail = first.get("message") or first.get("title") or "Unknown error"
+            if str(code) == "2593109":
+                connection.last_error = (
+                    "The business declined to share WhatsApp chat history. "
+                    "Meta only allows one history request per onboarding; "
+                    "offboard and complete Embedded Signup again to request it."
+                )
+            else:
+                connection.last_error = f"History sync error {code}: {detail}"
+            cls._record_event(
+                db,
+                connection.id,
+                "HISTORY_ERROR",
+                _event_key(
+                    "history-error",
+                    connection.waba_id,
+                    code,
+                    detail,
+                ),
+                status="FAILED",
+                detail=connection.last_error,
+            )
+            db.commit()
+            return 0
 
         # Meta sends the media follow-up as ``field: history`` with a top-level
         # ``messages`` array (not inside ``history``). Ingest it so a
@@ -843,6 +914,7 @@ class WhatsAppCoexistenceService:
             conversation = WhatsAppService.get_or_create_conversation(
                 db, phone=customer_phone
             )
+            cls._apply_known_contact_name(db, conversation, customer_phone)
             existing_row = (
                 db.query(WhatsAppMessage)
                 .filter(WhatsAppMessage.provider_message_id == wamid)
@@ -941,6 +1013,7 @@ class WhatsAppCoexistenceService:
                 conversation = WhatsAppService.get_or_create_conversation(
                     db, phone=customer_phone
                 )
+                cls._apply_known_contact_name(db, conversation, customer_phone)
                 wamids = [str(msg.get("id")) for msg in messages if msg.get("id")]
                 existing = {}
                 if wamids:
@@ -1066,6 +1139,8 @@ class WhatsAppCoexistenceService:
                 continue
             action = str(item.get("action") or "add").lower()
             timestamp = (item.get("metadata") or {}).get("timestamp")
+            full_name = sanitize_contact_name(contact.get("full_name"), phone)
+            first_name = sanitize_contact_name(contact.get("first_name"), phone)
             key = _event_key(
                 "state", connection.waba_id, phone, action, timestamp
             )
@@ -1084,8 +1159,8 @@ class WhatsAppCoexistenceService:
                 row = WhatsAppSmbContact(
                     connection_id=connection.id,
                     phone_number=phone,
-                    full_name=contact.get("full_name"),
-                    first_name=contact.get("first_name"),
+                    full_name=full_name,
+                    first_name=first_name,
                     last_action=action,
                     last_synced_at=datetime.utcnow(),
                 )
@@ -1094,17 +1169,17 @@ class WhatsAppCoexistenceService:
                 row.last_action = action
                 row.last_synced_at = datetime.utcnow()
                 if action != "remove":
-                    row.full_name = contact.get("full_name") or row.full_name
-                    row.first_name = contact.get("first_name") or row.first_name
+                    row.full_name = full_name or row.full_name
+                    row.first_name = first_name or row.first_name
 
-            if action != "remove" and contact.get("full_name"):
+            if action != "remove" and full_name:
                 conversations = (
                     db.query(Conversation)
                     .filter(Conversation.phone.like(f"%{phone[-10:]}"))
                     .all()
                 )
                 for conversation in conversations:
-                    conversation.contact_name = contact.get("full_name")
+                    conversation.contact_name = full_name
 
             cls._record_event(
                 db,

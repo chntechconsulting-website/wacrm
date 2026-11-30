@@ -22,6 +22,7 @@ class ExchangeCodeIn(BaseModel):
 
 class SyncRequestIn(BaseModel):
     sync_type: str  # contacts | history
+    force: bool = False
 
 
 class TemplateComponentIn(BaseModel):

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import API from '../../services/api';
 import WhatsAppChatPanel from '../../components/WhatsApp/WhatsAppChatPanel';
+import { whatsAppDisplayName } from '../../utils/whatsapp';
 import { 
   MessageCircle, 
   Search, 
@@ -191,11 +192,24 @@ const WhatsAppPage = () => {
                       transition: 'all 0.15s ease'
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                      <span style={{ fontWeight: 600, fontSize: '0.88rem', color: '#0f172a' }}>
-                        {conv.contact_name || conv.lead_name || conv.phone}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+                      <span
+                        title={conv.phone}
+                        style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, fontWeight: 600, fontSize: '0.88rem', color: '#0f172a' }}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {whatsAppDisplayName(conv)}
+                        </span>
+                        {conv.lead_id && (
+                          <UserCheck
+                            size={13}
+                            color="#16a34a"
+                            title="Linked to a CRM lead"
+                            style={{ flexShrink: 0 }}
+                          />
+                        )}
                       </span>
-                      <span style={{ fontSize: '0.7rem', color: '#64748b' }}>
+                      <span style={{ fontSize: '0.7rem', color: '#64748b', flexShrink: 0 }}>
                         {new Date(conv.last_message_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>

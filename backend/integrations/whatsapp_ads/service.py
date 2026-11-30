@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database import SessionLocal
+from integrations.whatsapp.contacts import sanitize_contact_name
 from models.whatsapp_ad_lead import WhatsAppAdAttribution, WhatsAppWebhookEvent
 from services.lead_assignment_service import assign_lead_immediately
 from services.reinquiry_service import ReInquiryService
@@ -377,7 +378,9 @@ class WhatsAppAdLeadService:
                 return "duplicates"
 
         phone = str(message.get("from") or "").strip()
-        contact_name = contact_names.get(phone) or None
+        contact_name = sanitize_contact_name(
+            contact_names.get(phone) or None, phone
+        )
         message_text = extract_message_text(message)
         message_timestamp = _safe_epoch_to_ist(message.get("timestamp")) or get_ist_now()
         source_type = str(referral.get("source_type") or "").strip() or None

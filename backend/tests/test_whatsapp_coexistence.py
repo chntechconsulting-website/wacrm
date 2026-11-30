@@ -10,7 +10,7 @@ import json
 import os
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -572,6 +572,138 @@ class WhatsAppCoexistenceTests(unittest.TestCase):
             self.assertEqual(connection.status, "SYNC_COMPLETE")
             self.assertEqual(connection.onboarding_status, "COMPLETE")
             self.assertIsNone(connection.sync_deadline_at)
+        finally:
+            db.close()
+
+    # ------------------------------------------------------------------
+    # Inbox -> Lead linking
+    # ------------------------------------------------------------------
+    @staticmethod
+    def inbound_message_payload(wamid, body, phone=CUSTOMER_PHONE, name="Ravi Kumar"):
+        return {
+            "object": "whatsapp_business_account",
+            "entry": [
+                {
+                    "id": WABA_ID,
+                    "time": 1762000000,
+                    "changes": [
+                        {
+                            "field": "messages",
+                            "value": {
+                                "messaging_product": "whatsapp",
+                                "metadata": {
+                                    "display_phone_number": BUSINESS_PHONE,
+                                    "phone_number_id": PHONE_NUMBER_ID,
+                                },
+                                "contacts": [
+                                    {
+                                        "profile": {"name": name},
+                                        "wa_id": phone,
+                                    }
+                                ],
+                                "messages": [
+                                    {
+                                        "from": phone,
+                                        "id": wamid,
+                                        "timestamp": "1762000000",
+                                        "type": "text",
+                                        "text": {"body": body},
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                }
+            ],
+        }
+
+    def test_inbound_message_creates_one_whatsapp_lead(self):
+        from integrations.whatsapp.service import WhatsAppService
+
+        db = self.db_session()
+        try:
+            WhatsAppService.process_inbound_webhook_payload(
+                db,
+                self.inbound_message_payload("wamid.inbox.1", "First message"),
+            )
+            conversation = db.query(Conversation).first()
+            self.assertIsNotNone(conversation)
+            self.assertIsNotNone(conversation.lead_id)
+            self.assertEqual(conversation.contact_name, "Ravi Kumar")
+
+            lead = db.query(Lead).filter(Lead.id == conversation.lead_id).first()
+            self.assertIsNotNone(lead)
+            self.assertEqual(lead.source, "WHATSAPP")
+            self.assertEqual(lead.phone, CUSTOMER_PHONE)
+
+            first_message = (
+                db.query(WhatsAppMessage)
+                .filter(WhatsAppMessage.provider_message_id == "wamid.inbox.1")
+                .first()
+            )
+            self.assertEqual(first_message.lead_id, lead.id)
+
+            WhatsAppService.process_inbound_webhook_payload(
+                db,
+                self.inbound_message_payload("wamid.inbox.2", "Second message"),
+            )
+            self.assertEqual(
+                db.query(Lead)
+                .filter(Lead.phone.like(f"%{CUSTOMER_PHONE[-10:]}"))
+                .count(),
+                1,
+            )
+            self.assertEqual(db.query(WhatsAppMessage).count(), 2)
+            self.assertEqual(db.query(WhatsAppMessage).filter(
+                WhatsAppMessage.lead_id.is_(None)
+            ).count(), 0)
+        finally:
+            db.close()
+
+    def test_inbound_message_replaces_phone_placeholder_with_profile_name(self):
+        from integrations.whatsapp.service import WhatsAppService
+
+        db = self.db_session()
+        try:
+            WhatsAppService.process_inbound_webhook_payload(
+                db,
+                self.inbound_message_payload(
+                    "wamid.inbox.name", "Hello", name="Priya Sharma"
+                ),
+            )
+            conversation = db.query(Conversation).first()
+            self.assertEqual(conversation.contact_name, "Priya Sharma")
+        finally:
+            db.close()
+
+    def test_force_history_sync_retry_calls_meta_again(self):
+        connection_id = self.create_connection(status="SYNCING")
+        db = self.db_session()
+        try:
+            connection = (
+                db.query(WhatsAppCoexistenceConnection)
+                .filter(WhatsAppCoexistenceConnection.id == connection_id)
+                .first()
+            )
+            connection.history_sync_requested_at = datetime.utcnow()
+            connection.sync_deadline_at = datetime.utcnow() + timedelta(hours=12)
+            db.commit()
+
+            with self.assertRaises(WhatsAppCoexistenceError):
+                WhatsAppCoexistenceService.request_sync(db, "history")
+
+            with patch.object(
+                WhatsAppCoexistenceService,
+                "graph_request",
+                return_value={"request_id": "retry-request-id"},
+            ) as graph_request:
+                result = WhatsAppCoexistenceService.request_sync(
+                    db, "history", force=True
+                )
+
+            self.assertTrue(result["success"])
+            self.assertEqual(result["request_id"], "retry-request-id")
+            graph_request.assert_called_once()
         finally:
             db.close()
 

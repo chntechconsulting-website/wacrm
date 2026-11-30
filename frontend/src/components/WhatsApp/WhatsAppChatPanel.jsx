@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import API from '../../services/api';
+import { formatWhatsAppPhone, whatsAppDisplayName, whatsAppInitial } from '../../utils/whatsapp';
 import { 
   Send, 
   CheckCheck, 
@@ -132,6 +133,14 @@ const WhatsAppChatPanel = ({ conversationId, leadId, leadPhone, leadName, onConv
     }
   };
 
+  const headerConversation = {
+    ...(conversation || {}),
+    contact_name: conversation?.contact_name || leadName,
+    phone: conversation?.phone || leadPhone,
+  };
+  const headerName = whatsAppDisplayName(headerConversation);
+  const headerPhone = formatWhatsAppPhone(headerConversation.phone);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', backgroundColor: '#ffffff' }}>
       {/* WhatsApp Configuration Warning Banner */}
@@ -156,20 +165,25 @@ const WhatsAppChatPanel = ({ conversationId, leadId, leadPhone, leadName, onConv
       )}
 
       {/* Header */}
-      <div style={{
-        padding: '14px 20px',
-        borderBottom: '1px solid #e2e8f0',
-        display: 'flex',
-        justify: 'space-between',
-        alignItems: 'center',
-        backgroundColor: '#f8fafc'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+      <div
+        className="wa-chat-header"
+        style={{
+          padding: '14px 20px',
+          borderBottom: '1px solid #e2e8f0',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '10px',
+          backgroundColor: '#f8fafc'
+        }}
+      >
+        <div className="wa-chat-identity" style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
           {onBack && (
             <button
               type="button"
               onClick={onBack}
-              className="btn btn-outline"
+              className="btn btn-outline wa-chat-back"
               style={{
                 padding: '6px 10px',
                 display: 'flex',
@@ -193,29 +207,34 @@ const WhatsAppChatPanel = ({ conversationId, leadId, leadPhone, leadName, onConv
             color: '#fff',
             display: 'flex',
             alignItems: 'center',
-            justify: 'center',
+            justifyContent: 'center',
             fontWeight: 700,
-            fontSize: '1.1rem'
+            fontSize: '1.1rem',
+            flexShrink: 0
           }}>
-            {(conversation?.contact_name || leadName || 'W')[0].toUpperCase()}
+            {whatsAppInitial(headerConversation)}
           </div>
-          <div>
-            <h4 style={{ fontSize: '0.98rem', fontWeight: 700, margin: 0, color: '#0f172a' }}>
-              {conversation?.contact_name || leadName || 'WhatsApp Contact'}
+          <div style={{ minWidth: 0 }}>
+            <h4
+              title={headerName}
+              style={{ fontSize: '0.98rem', fontWeight: 700, margin: 0, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}
+            >
+              {headerName}
             </h4>
             <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
-              {conversation?.phone || leadPhone || '-'}
+              {headerPhone}
             </span>
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div className="wa-chat-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
           <button 
             type="button"
             onClick={fetchConversationData} 
             className="btn btn-outline"
             style={{ padding: '6px 10px', fontSize: '0.8rem' }}
             title="Refresh Conversation"
+            aria-label="Refresh conversation"
           >
             <RefreshCw size={14} />
           </button>
@@ -223,7 +242,7 @@ const WhatsAppChatPanel = ({ conversationId, leadId, leadPhone, leadName, onConv
             <button 
               type="button"
               onClick={handleArchiveToggle}
-              className="btn btn-outline"
+              className="btn btn-outline wa-chat-archive"
               style={{ padding: '6px 10px', fontSize: '0.8rem' }}
               title={conversation.is_archived ? "Unarchive" : "Archive"}
             >

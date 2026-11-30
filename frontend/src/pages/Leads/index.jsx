@@ -211,7 +211,7 @@ const STATUS_OPTIONS = [
   'JUNK'
 ];
 
-const SOURCE_OPTIONS = ['META', 'WHATSAPP_ADS', 'WEBSITE', 'CHANNEL_PARTNER', 'MANUAL', 'EXCEL', 'REFERRAL'];
+const SOURCE_OPTIONS = ['META', 'WHATSAPP', 'WHATSAPP_ADS', 'WEBSITE', 'CHANNEL_PARTNER', 'MANUAL', 'EXCEL', 'REFERRAL'];
 
 // CRM statuses with a documented WA HRMS equivalent that can be selected in
 // the status-sync panel. Converted is sent automatically by the WON workflow
@@ -2378,6 +2378,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     const raw = (source || '').trim();
     const srcUpper = raw.toUpperCase();
     if (srcUpper === 'WHATSAPP_ADS' || srcUpper === 'WHATSAPP ADS') return 'WhatsApp Ads';
+    if (srcUpper === 'WHATSAPP') return 'WhatsApp';
     if (srcUpper === 'CHANNEL_PARTNER' || srcUpper === 'CHANNEL PARTNER' || srcUpper === 'CHANNELPARTNER') return 'Channel Partner';
     return raw;
   };

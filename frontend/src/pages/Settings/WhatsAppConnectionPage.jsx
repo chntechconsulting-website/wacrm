@@ -311,10 +311,10 @@ const WhatsAppConnectionPage = () => {
       'Connection details refreshed from Meta.'
     );
 
-  const handleSync = (syncType) =>
+  const handleSync = (syncType, force = false) =>
     runAction(
       `sync-${syncType}`,
-      () => API.post('/whatsapp/coexistence/sync', { sync_type: syncType }),
+      () => API.post('/whatsapp/coexistence/sync', { sync_type: syncType, force }),
       `${syncType === 'contacts' ? 'Contact' : 'History'} synchronization requested.`
     );
 
@@ -632,6 +632,11 @@ const WhatsAppConnectionPage = () => {
                   sync window. If it does not, the number must be offboarded and
                   re-onboarded.
                 </p>
+                <p style={{ fontSize: '0.78rem', color: '#64748b', margin: '4px 0 0' }}>
+                  A retry resends the same one-time request. Meta may reject a
+                  second request; in that case re-onboarding is the only way to
+                  request history again.
+                </p>
 
                 <div className="wa-conn-progress-row">
                   <div className="wa-conn-progress-label">
@@ -669,11 +674,11 @@ const WhatsAppConnectionPage = () => {
                   <button
                     type="button"
                     className="wa-conn-btn secondary"
-                    disabled={contactSyncUsed || action === 'sync-contacts' || isReviewer}
-                    onClick={() => handleSync('contacts')}
+                    disabled={action === 'sync-contacts' || isReviewer}
+                    onClick={() => handleSync('contacts', contactSyncUsed)}
                     title={
                       contactSyncUsed
-                        ? 'Meta allows one contact sync request per onboarding.'
+                        ? 'Send the one-time contact sync request again.'
                         : 'Ask Meta to synchronize Business App contacts.'
                     }
                   >
@@ -682,16 +687,16 @@ const WhatsAppConnectionPage = () => {
                     ) : (
                       <Users size={14} />
                     )}
-                    {contactSyncUsed ? 'Contacts sync requested' : 'Retry contacts sync'}
+                    {contactSyncUsed ? 'Retry contacts sync' : 'Request contacts sync'}
                   </button>
                   <button
                     type="button"
                     className="wa-conn-btn secondary"
-                    disabled={historySyncUsed || action === 'sync-history' || isReviewer}
-                    onClick={() => handleSync('history')}
+                    disabled={action === 'sync-history' || isReviewer}
+                    onClick={() => handleSync('history', historySyncUsed)}
                     title={
                       historySyncUsed
-                        ? 'Meta allows one history sync request per onboarding.'
+                        ? 'Send the one-time history sync request again.'
                         : 'Ask Meta to synchronize Business App history.'
                     }
                   >
@@ -700,7 +705,7 @@ const WhatsAppConnectionPage = () => {
                     ) : (
                       <FileText size={14} />
                     )}
-                    {historySyncUsed ? 'History sync requested' : 'Retry history sync'}
+                    {historySyncUsed ? 'Retry history sync' : 'Request history sync'}
                   </button>
                 </div>
               </div>

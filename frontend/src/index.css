@@ -1420,11 +1420,43 @@ input:focus, select:focus, textarea:focus {
   background-color: #ffffff;
   height: 100%;
   min-width: 0;
+  overflow: hidden;
+}
+
+.wa-chat-identity {
+  flex: 1 1 180px;
+}
+
+.wa-chat-actions {
+  margin-left: auto;
+}
+
+/* The Back button only has meaning in the single-pane mobile layout. */
+.wa-chat-back {
+  display: none !important;
+}
+
+@media (max-width: 1180px) and (min-width: 768px) {
+  .whatsapp-list-pane {
+    width: 300px;
+    min-width: 280px;
+  }
+}
+
+@media (max-width: 900px) and (min-width: 768px) {
+  .whatsapp-list-pane {
+    width: 270px;
+    min-width: 250px;
+  }
 }
 
 @media (max-width: 767px) {
   .whatsapp-inbox-wrapper {
     position: relative;
+  }
+
+  .wa-chat-back {
+    display: inline-flex !important;
   }
 
   .whatsapp-list-pane {

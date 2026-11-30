@@ -1,10 +1,11 @@
 # WhatsApp Business App Coexistence (Meta Embedded Signup)
 
-Status: **implemented and disabled by default**. No live WhatsApp number, Meta
-asset, webhook, token, or production database has been changed. The existing
-WhatsApp Business App number **7547900900 (+91 75479 00900)** must stay untouched
-until App Review/Tech Provider approval is complete and the business owner gives
-explicit approval for live onboarding.
+Status: **implemented and live** for the WhatsApp Business App number
+**7547900900 (+91 75479 00900)**. The Business App stays active on the phone and
+the CRM connects through Meta's official Cloud API coexistence. Keep the
+`WHATSAPP_COEXISTENCE_ENABLED` gate in mind for any additional onboarding: the
+exchange endpoint and Embedded Signup launcher stay locked unless it is exactly
+`true`.
 
 This module adds official Meta **coexistence** onboarding for an existing
 WhatsApp Business App number. It does **not** use WhatsApp Web automation, QR
@@ -282,7 +283,7 @@ skip it because the Business App number is already registered.
 | `smb_app_state_sync` | Upserts Business App contacts into `whatsapp_smb_contacts`; updates conversation display names; never creates leads |
 | `smb_message_echoes` | Mirrors Business App outbound messages as `OUTBOUND` inbox messages; handles revoke/edit; never sends anything back |
 | `account_update` | `PARTNER_REMOVED` / `ACCOUNT_OFFBOARDED` mark the connection disconnected; `ACCOUNT_RECONNECTED` restores connected status; resolves the real WABA from `value.waba_info.waba_id` when `entry.id` is the partner business ID |
-| `messages` | Continues through the existing WhatsApp inbox and Click-to-WhatsApp lead pipeline |
+| `messages` | Continues through the existing WhatsApp inbox and Click-to-WhatsApp lead pipeline. The first inbound message from a new contact creates **one** normal CRM lead with source `WHATSAPP` and links the conversation plus its messages. Later messages reuse that lead, so the inbox never creates one lead per message. |
 
 Event keys make repeated deliveries idempotent. History messages are also
 deduplicated by provider message ID, and a content fingerprint prevents a
@@ -317,7 +318,7 @@ cd backend
 .\venv\Scripts\python.exe -m unittest tests.test_whatsapp_coexistence -v
 ```
 
-Expected: **25 tests pass**.
+Expected: **28 tests pass**.
 
 Run the shared regressions:
 
@@ -348,6 +349,9 @@ Covered by the coexistence suite:
 - public config and status never expose secrets;
 - session-log codes redacted;
 - history import and duplicate suppression;
+- first inbound message creates exactly one `WHATSAPP` lead and backfills `lead_id`;
+- punctuation-only profile names fall back to the phone number;
+- a forced history retry calls Meta again without extending the sync deadline;
 - media-placeholder history upgraded by the follow-up media webhook;
 - contact sync does not create leads;
 - contact remove updates state without deleting history;
