@@ -433,7 +433,7 @@ class WhatsAppCoexistenceService:
             params={
                 "fields": (
                     "display_phone_number,verified_name,quality_rating,"
-                    "is_on_biz_app,platform_type,whatsapp_business_account"
+                    "is_on_biz_app,platform_type"
                 )
             },
         )
