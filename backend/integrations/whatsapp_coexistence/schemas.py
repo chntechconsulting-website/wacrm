@@ -20,6 +20,18 @@ class ExchangeCodeIn(BaseModel):
     session_event: Optional[str] = None
 
 
+class AppSecretIn(BaseModel):
+    """Rotate the Meta app credentials used by Embedded Signup.
+
+    Only used by the admin-only credential endpoint; the value is written to
+    the deployment's ``.env`` and never returned by any API.
+    """
+
+    app_secret: str = Field(min_length=32, max_length=32)
+    app_id: Optional[str] = None
+    config_id: Optional[str] = None
+
+
 class SyncRequestIn(BaseModel):
     sync_type: str  # contacts | history
 
