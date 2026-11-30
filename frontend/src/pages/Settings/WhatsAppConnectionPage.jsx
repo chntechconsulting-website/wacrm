@@ -35,16 +35,27 @@ const STATUS_LABELS = {
   ERROR: 'Error',
 };
 
+// The API serializes UTC timestamps without a trailing "Z". Treat those as
+// UTC so the countdown and timestamps do not shift by the browser offset.
+const parseServerDate = (value) => {
+  if (!value) return null;
+  if (value instanceof Date) return value;
+  const str = String(value).trim();
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(str);
+  const date = new Date(hasZone ? str : `${str}Z`);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
 const formatDate = (value) => {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '—';
+  const date = parseServerDate(value);
+  if (!date) return '—';
   return date.toLocaleString();
 };
 
 const formatRemaining = (deadline) => {
-  if (!deadline) return null;
-  const ms = new Date(deadline).getTime() - Date.now();
+  const date = parseServerDate(deadline);
+  if (!date) return null;
+  const ms = date.getTime() - Date.now();
   if (Number.isNaN(ms)) return null;
   if (ms <= 0) return 'Window closed';
   const totalMinutes = Math.floor(ms / 60000);
