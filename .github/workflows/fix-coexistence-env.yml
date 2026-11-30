@@ -1,0 +1,128 @@
+name: Fix coexistence app secret (one-off)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wacrm-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    name: Update production coexistence environment
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write env and restart backend
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          COEX_APP_SECRET: ${{ secrets.WHATSAPP_COEXISTENCE_APP_SECRET }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 10m
+          envs: COEX_APP_SECRET
+          script: |
+            set -eu
+            test -n "${COEX_APP_SECRET:-}"
+            ENV_FILE=/opt/wacrm/backend/.env
+            test -f "$ENV_FILE"
+
+            if [ "$(id -u)" -eq 0 ]; then
+              RUN=""
+            elif [ -w "$ENV_FILE" ]; then
+              RUN=""
+            else
+              RUN="sudo -n"
+            fi
+
+            $RUN cp -a "$ENV_FILE" "$ENV_FILE.bak-coex-$(date +%Y%m%d%H%M%S)"
+
+            OWNER_UID="$(stat -c %u "$ENV_FILE")"
+            OWNER_GID="$(stat -c %g "$ENV_FILE")"
+            FILE_MODE="$(stat -c %a "$ENV_FILE")"
+
+            $RUN env \
+              COEX_APP_SECRET="$COEX_APP_SECRET" \
+              ENV_FILE="$ENV_FILE" \
+              OWNER_UID="$OWNER_UID" \
+              OWNER_GID="$OWNER_GID" \
+              FILE_MODE="$FILE_MODE" \
+              /opt/wacrm/backend/venv/bin/python - <<'PY'
+            import os
+            import re
+
+            path = os.environ["ENV_FILE"]
+            secret = os.environ["COEX_APP_SECRET"]
+            values = {
+                "WHATSAPP_COEXISTENCE_ENABLED": "true",
+                "WHATSAPP_COEXISTENCE_APP_ID": "2041712130118952",
+                "WHATSAPP_COEXISTENCE_CONFIG_ID": "2372647743564644",
+                "WHATSAPP_COEXISTENCE_APP_SECRET": secret,
+            }
+
+            with open(path, encoding="utf-8") as handle:
+                lines = handle.read().splitlines()
+
+            seen = set()
+            output = []
+            for line in lines:
+                match = re.match(r"^\s*([A-Z0-9_]+)\s*=", line)
+                if match and match.group(1) in values:
+                    key = match.group(1)
+                    output.append(f'{key}="{values[key]}"')
+                    seen.add(key)
+                else:
+                    output.append(line)
+
+            for key, value in values.items():
+                if key not in seen:
+                    output.append(f'{key}="{value}"')
+
+            temporary = path + ".coex-tmp"
+            with open(temporary, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(output) + "\n")
+            try:
+                os.chown(
+                    temporary,
+                    int(os.environ["OWNER_UID"]),
+                    int(os.environ["OWNER_GID"]),
+                )
+            except PermissionError:
+                pass
+            os.chmod(temporary, int(os.environ["FILE_MODE"], 8))
+            os.replace(temporary, path)
+
+            with open(path, encoding="utf-8") as handle:
+                written = handle.read()
+            required = {
+                "WHATSAPP_COEXISTENCE_ENABLED": 'WHATSAPP_COEXISTENCE_ENABLED="true"',
+                "WHATSAPP_COEXISTENCE_APP_ID": 'WHATSAPP_COEXISTENCE_APP_ID="2041712130118952"',
+                "WHATSAPP_COEXISTENCE_CONFIG_ID": 'WHATSAPP_COEXISTENCE_CONFIG_ID="2372647743564644"',
+            }
+            for key, expected in required.items():
+                if expected not in written:
+                    raise SystemExit(f"{key} was not written correctly")
+            if f'WHATSAPP_COEXISTENCE_APP_SECRET="{secret}"' not in written:
+                raise SystemExit("app secret was not written correctly")
+            print("env updated and verified: enabled, app id, config id, app secret")
+            PY
+
+            $RUN systemctl restart wacrm-backend
+
+            for attempt in $(seq 1 60); do
+              code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8000/api/auth/me || true)"
+              if [ -n "$code" ] && [ "$code" != "000" ]; then
+                echo "backend resumed with HTTP $code"
+                exit 0
+              fi
+              sleep 2
+            done
+
+            echo "backend did not come back after restart"
+            $RUN journalctl -u wacrm-backend -n 80 --no-pager || true
+            exit 1
