@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { isBdOnlyUser, homePathForUser } from '../../utils/roleHome';
 import SidebarSection from './SidebarSection';
 import SidebarItem from './SidebarItem';
 import SidebarUser from './SidebarUser';
@@ -273,8 +274,8 @@ const Sidebar = ({
   const bdAccess = Boolean(currentUser?.bd_access);
   // A BD-granted Admin keeps the full Admin navigation. BD employees and
   // managers get the dedicated BD workspace instead of the Sales lead pages.
-  const isBdOnly = bdAccess && userRole !== 'ADMIN';
-  const dashboardHome = isBdOnly ? '/business-development' : '/dashboard';
+  const isBdOnly = isBdOnlyUser(currentUser);
+  const dashboardHome = homePathForUser(currentUser);
 
   // Active theme tracking with localStorage persistence
   const [activeThemeId, setActiveThemeId] = useState(() => {
@@ -588,13 +589,13 @@ const Sidebar = ({
 
         {/* Scrollable Navigation Items */}
         <nav className="sidebar-nav">
-          {/* Main: Dashboard */}
-          {!isMetaReviewer && (
+          {/* Main: Dashboard. BD-only users use the BD Dashboard item below. */}
+          {!isMetaReviewer && !isBdOnly && (
             <NavLink 
               to={dashboardHome} 
               onClick={handleItemClick}
               className={({ isActive }) => `sidebar-dashboard-btn ${isActive ? 'active' : ''}`}
-              title={isBdOnly ? "Business Development Dashboard" : "Dashboard"}
+              title="Dashboard"
             >
               <div className="icon-wrapper">
                 <Home size={20} />

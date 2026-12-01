@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
+import { homePathForUser } from '../../utils/roleHome';
 import { 
   Mail, 
   Lock, 
@@ -98,10 +99,7 @@ const Login = () => {
     // If user is already authenticated, redirect immediately without showing
     // the login form. Reviewers never land on the real CRM dashboard.
     if (user && localStorage.getItem('crm_token')) {
-      const target = user.role === 'META_REVIEWER'
-        ? '/communication/whatsapp'
-        : '/dashboard';
-      navigate(target, { replace: true });
+      navigate(homePathForUser(user), { replace: true });
     }
   }, [user, navigate]);
 
@@ -133,11 +131,7 @@ const Login = () => {
         localStorage.removeItem('crm_remember_user');
       }
 
-      navigate(
-        loggedInUser?.role === 'META_REVIEWER'
-          ? '/communication/whatsapp'
-          : '/dashboard'
-      );
+      navigate(homePathForUser(loggedInUser));
     } catch (err) {
       console.error('Login error:', err);
       if (!err.response) {

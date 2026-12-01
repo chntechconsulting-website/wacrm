@@ -1,6 +1,7 @@
 import React from 'react';
 import { Navigate, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { isBdOnlyUser } from '../utils/roleHome';
 import { RefreshCw, AlertCircle, LogOut } from 'lucide-react';
 
 const ProtectedRoute = ({ allowedRoles = [], requiredModule = null, requiredAction = 'view', blockBd = false }) => {
@@ -123,6 +124,12 @@ const ProtectedRoute = ({ allowedRoles = [], requiredModule = null, requiredActi
 
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+
+  // BD employees and managers have a dedicated dashboard. Never render the
+  // generic CRM dashboard for them or send them back after a direct URL hit.
+  if (requiredModule === 'dashboard' && isBdOnlyUser(user)) {
+    return <Navigate to="/business-development" replace />;
   }
 
   // System Administrator has super-access across every module
