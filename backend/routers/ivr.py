@@ -4,7 +4,7 @@ import json
 import re
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -182,8 +182,15 @@ def _sign_managed_recording_url(
             "scope": "call_recording",
             "call_id": int(call.id),
             "tenant_id": tenant_of(call),
-            "exp": datetime.utcnow()
-            + timedelta(seconds=ttl_seconds),
+            # Stable expiry window. The Call Logs page polls every few seconds
+            # and a per-request `exp` changed the URL each time, which restarted
+            # the <audio> element and produced an endless "Loading Audio" loop.
+            # Rounding the expiry keeps the same signed URL for the whole day
+            # (24-48h of validity) while still expiring stale capabilities.
+            "exp": datetime.fromtimestamp(
+                (int(time.time()) // ttl_seconds + 2) * ttl_seconds,
+                tz=timezone.utc,
+            ),
         },
         settings.SECRET_KEY,
         algorithm=settings.ALGORITHM,

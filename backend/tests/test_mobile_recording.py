@@ -96,6 +96,25 @@ class TestMobileRecordingHelpers(unittest.TestCase):
     def test_upload_limit_is_documented(self):
         self.assertEqual(MAX_RECORDING_BYTES, 25 * 1024 * 1024)
 
+    def test_recording_signature_stays_stable_between_reads(self):
+        """A polling page must get the same URL, not a new token every 4s.
+
+        Call Logs refreshes continuously; a new `sig` on every response changed
+        the <audio> src and restarted playback (endless "Loading Audio").
+        """
+        from routers.ivr import _decode_recording_signature, _sign_managed_recording_url
+
+        call = CallLog(id=4242)
+        url = "https://www.wapluscrm.in/api/ivr/media/recordings/4242/call.mp3"
+        first = _sign_managed_recording_url(url, call)
+        second = _sign_managed_recording_url(url, call)
+        self.assertEqual(first, second)
+
+        payload = _decode_recording_signature(first.split("sig=", 1)[1])
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload["call_id"], 4242)
+        self.assertEqual(payload["scope"], "call_recording")
+
 
 class TestMobileRecordingUpload(unittest.TestCase):
     @classmethod
