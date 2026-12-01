@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import API from '../../services/api';
 import { formatWhatsAppPhone, whatsAppDisplayName, whatsAppInitial } from '../../utils/whatsapp';
+import { formatTimeIST } from '../../utils/dateUtils';
 import { 
   Send, 
   CheckCheck, 
@@ -323,7 +324,7 @@ const WhatsAppChatPanel = ({ conversationId, leadId, leadPhone, leadName, onConv
                 </p>
 
                 <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '4px', marginTop: '4px', fontSize: '0.68rem', color: '#64748b' }}>
-                  <span>{new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                  <span>{formatTimeIST(msg.created_at)}</span>
                   {isOutbound && (
                     <CheckCheck 
                       size={14} 

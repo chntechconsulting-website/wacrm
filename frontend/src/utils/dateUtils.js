@@ -8,6 +8,46 @@ const MONTH_NAMES_SHORT = [
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
 ];
 
+const IST_TIME_ZONE = 'Asia/Kolkata';
+const IST_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: IST_TIME_ZONE,
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: true
+});
+
+/**
+ * Parses a server timestamp. The API serializes naive UTC datetimes without a
+ * timezone suffix, so append "Z" before parsing to prevent the browser from
+ * treating the value as local time.
+ */
+export const parseServerDate = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+
+  const text = String(value).trim();
+  if (!text) return null;
+
+  const hasTime = text.includes('T') || /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(text);
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
+  const normalized = hasTime && !hasZone ? `${text.replace(' ', 'T')}Z` : text;
+  const date = new Date(normalized);
+
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+/**
+ * Formats a server timestamp as a 12-hour time in Asia/Kolkata (IST).
+ * Example: "2026-11-30T12:53:36" -> "06:23 PM"
+ */
+export const formatTimeIST = (value, fallback = '') => {
+  const date = parseServerDate(value);
+  if (!date) return fallback;
+  return IST_TIME_FORMATTER.format(date);
+};
+
 /**
  * Formats a date string or Date object into DD/MM/YYYY format.
  * Examples: 

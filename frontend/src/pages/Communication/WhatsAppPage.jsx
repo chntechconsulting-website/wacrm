@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import API from '../../services/api';
 import WhatsAppChatPanel from '../../components/WhatsApp/WhatsAppChatPanel';
 import { whatsAppDisplayName } from '../../utils/whatsapp';
+import { formatTimeIST } from '../../utils/dateUtils';
 import { 
   MessageCircle, 
   Search, 
@@ -210,7 +211,7 @@ const WhatsAppPage = () => {
                         )}
                       </span>
                       <span style={{ fontSize: '0.7rem', color: '#64748b', flexShrink: 0 }}>
-                        {new Date(conv.last_message_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {formatTimeIST(conv.last_message_at)}
                       </span>
                     </div>
 
