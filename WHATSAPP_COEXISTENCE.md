@@ -76,6 +76,7 @@ All endpoints require an administrator token.
 | `GET` | `/api/whatsapp/coexistence/templates` | List message templates on the connected WABA |
 | `POST` | `/api/whatsapp/coexistence/templates` | Create a template on the connected WABA |
 | `GET` | `/api/whatsapp/coexistence/events` | Recent session/webhook events (no raw payloads) |
+| `POST` | `/api/whatsapp/conversations/backfill-leads` | Admin-only repair: link legacy inbox conversations to leads by normalized phone |
 
 `POST /exchange` accepts `waba_id` plus an optional `phone_number_id`. When
 Meta's session event returns only `waba_id`, the backend resolves the number
@@ -283,7 +284,7 @@ skip it because the Business App number is already registered.
 | `smb_app_state_sync` | Upserts Business App contacts into `whatsapp_smb_contacts`; updates conversation display names; never creates leads |
 | `smb_message_echoes` | Mirrors Business App outbound messages as `OUTBOUND` inbox messages; handles revoke/edit; never sends anything back |
 | `account_update` | `PARTNER_REMOVED` / `ACCOUNT_OFFBOARDED` mark the connection disconnected; `ACCOUNT_RECONNECTED` restores connected status; resolves the real WABA from `value.waba_info.waba_id` when `entry.id` is the partner business ID |
-| `messages` | Continues through the existing WhatsApp inbox and Click-to-WhatsApp lead pipeline. The first inbound message from a new contact creates **one** normal CRM lead with source `WHATSAPP` and links the conversation plus its messages. Later messages reuse that lead, so the inbox never creates one lead per message. |
+| `messages` | Continues through the existing WhatsApp inbox and Click-to-WhatsApp lead pipeline. The first inbound message from a new contact creates **one** normal CRM lead with source `WHATSAPP` and links the conversation plus its messages. Later messages reuse that lead, so the inbox never creates one lead per message. Lead matching normalizes spaces, dashes, country codes, and trunk prefixes, so Excel-style phones such as `99433 11556` are reused instead of duplicated. |
 
 Event keys make repeated deliveries idempotent. History messages are also
 deduplicated by provider message ID, and a content fingerprint prevents a
@@ -330,7 +331,7 @@ Run the shared regressions:
   tests.test_followup_visibility -v
 ```
 
-Expected: **42 tests pass**.
+Expected: **45 tests pass**.
 
 Frontend:
 
@@ -350,6 +351,8 @@ Covered by the coexistence suite:
 - session-log codes redacted;
 - history import and duplicate suppression;
 - first inbound message creates exactly one `WHATSAPP` lead and backfills `lead_id`;
+- existing leads with spaced/formatted phones are reused without duplicates;
+- admin backfill links legacy conversations and creates a lead only for inbound chats;
 - punctuation-only profile names fall back to the phone number;
 - a forced history retry calls Meta again without extending the sync deadline;
 - re-onboarding clears the previous one-time sync request state and asks Meta again;
