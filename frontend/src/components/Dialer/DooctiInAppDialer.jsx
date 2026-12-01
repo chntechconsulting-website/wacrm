@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import './DooctiInAppDialer.css';
 import { formatLeadReceived } from '../../utils/dateUtils';
+import { getCurrentEmployeeId } from '../../utils/incomingCallRouting';
 import PingoMascot from '../Common/PingoMascot';
 
 // Default configuration loaded dynamically from server with verified DooCTI defaults
@@ -210,6 +211,7 @@ const getAvatarColor = (name) => {
 
 const DooctiInAppDialer = () => {
   const { user } = useAuth();
+  const currentEmployeeId = getCurrentEmployeeId(user);
 
   // Floating Window State
   const [isMinimized, setIsMinimized] = useState(() => {
@@ -244,10 +246,15 @@ const DooctiInAppDialer = () => {
           let matchedExt = null;
           let matchedData = null;
           for (const [ext, info] of Object.entries(mapping)) {
+            const mappedEmployeeId = Number(info.employee_id);
+            const usernameMatches = Boolean(
+              info.username &&
+              user.username &&
+              info.username.toLowerCase() === user.username.toLowerCase()
+            );
             if (
-              info.employee_id === user.employee_id ||
-              info.employee_id === user.id ||
-              (info.username && info.username.toLowerCase() === (user.username || '').toLowerCase())
+              (currentEmployeeId && mappedEmployeeId === currentEmployeeId) ||
+              usernameMatches
             ) {
               matchedExt = ext;
               matchedData = info;
@@ -294,7 +301,7 @@ const DooctiInAppDialer = () => {
         }
       })
       .catch(() => {});
-  }, [user]);
+  }, [user, currentEmployeeId]);
 
   // Keypad & Number State
   const [dialNumber, setDialNumber] = useState('');
@@ -764,7 +771,7 @@ const DooctiInAppDialer = () => {
       contactData: resolvedContactData,
       startTime: Date.now(),
       answeredAt: null,
-      employeeId: user?.employee_id || user?.id,
+      employeeId: currentEmployeeId,
       agentName: user?.name,
       agentEmail: user?.email,
       direction: 'OUTBOUND',
@@ -942,7 +949,7 @@ const DooctiInAppDialer = () => {
         station: userExt,
         agent: user?.name || config.userEmail,
         agent_email: user?.email || config.userEmail,
-        employee_id: user?.employee_id || user?.id || null,
+        employee_id: currentEmployeeId,
         status: finalStatus,
         duration: talkDuration,
         call_direction: session?.direction || (isDirectionInbound ? 'INBOUND' : 'OUTBOUND'),
@@ -971,6 +978,9 @@ const DooctiInAppDialer = () => {
         uniqueid: session?.callId,
         phone_number: targetPhone,
         customer_phone: targetPhone,
+        employee_id: currentEmployeeId,
+        station: userExt,
+        agent_email: user?.email || config.userEmail || '',
         status: finalStatus,
         duration: talkDuration,
         call_direction: session?.direction || (isDirectionInbound ? 'INBOUND' : 'OUTBOUND'),
@@ -1140,6 +1150,23 @@ const DooctiInAppDialer = () => {
           setActiveCall(updatedCallObj);
           return;
         } else {
+          // The embedded WebPhone can outlive a CRM login on a shared browser.
+          // When the provider event identifies its receiving station, reject
+          // calls ringing another extension instead of showing them here.
+          const eventStation = String(
+            msg.station || msg.agent_number || msg.extension || msg.ext ||
+            (msg.data && (msg.data.station || msg.data.agent_number || msg.data.extension || msg.data.ext)) ||
+            ''
+          ).replace(/[^0-9]/g, '');
+          const myStation = String(config.userNumber || '').replace(/[^0-9]/g, '');
+          if (eventStation && myStation && eventStation.length <= 6 && eventStation !== myStation) {
+            console.warn('[Doocti] Ignoring inbound ring for another extension', {
+              eventStation,
+              myStation
+            });
+            return;
+          }
+
           // INBOUND CALL ARRIVAL! (e.g. Doocti sending { type: "Ringing", phone_number: m })
           setIsRinging(true);
           toggleMinimize(false);
@@ -1200,7 +1227,7 @@ const DooctiInAppDialer = () => {
                     station: config.userNumber || '',
                     agent: user?.name || config.userEmail,
                     agent_email: user?.email || config.userEmail,
-                    employee_id: user?.employee_id || user?.id,
+                    employee_id: currentEmployeeId,
                     entity_id: lead?.id || null,
                     status: 'RINGING',
                     call_direction: 'INBOUND',
@@ -1217,6 +1244,9 @@ const DooctiInAppDialer = () => {
                     detail: {
                       id: activeSessionRef.current?.dbCallId || null,
                       provider_call_id: realCallId,
+                      employee_id: currentEmployeeId,
+                      station: config.userNumber || '',
+                      agent_email: user?.email || config.userEmail || '',
                       customer_phone: inNum || rawNum,
                       from_number: inNum || rawNum,
                       lead_name: leadName,
@@ -1236,7 +1266,7 @@ const DooctiInAppDialer = () => {
                     station: config.userNumber || '',
                     agent: user?.name || config.userEmail,
                     agent_email: user?.email || config.userEmail,
-                    employee_id: user?.employee_id || user?.id,
+                    employee_id: currentEmployeeId,
                     status: 'RINGING',
                     call_direction: 'INBOUND',
                     duration: 0,
@@ -1251,6 +1281,9 @@ const DooctiInAppDialer = () => {
                     detail: {
                       id: null,
                       provider_call_id: realCallId,
+                      employee_id: currentEmployeeId,
+                      station: config.userNumber || '',
+                      agent_email: user?.email || config.userEmail || '',
                       customer_phone: inNum || rawNum,
                       from_number: inNum || rawNum,
                       lead_name: msg.customer_name || 'Incoming Caller',
@@ -1270,7 +1303,7 @@ const DooctiInAppDialer = () => {
                 station: config.userNumber || '',
                 agent: user?.name || config.userEmail,
                 agent_email: user?.email || config.userEmail,
-                employee_id: user?.employee_id || user?.id,
+                employee_id: currentEmployeeId,
                 status: 'RINGING',
                 call_direction: 'INBOUND',
                 duration: 0,
@@ -1285,6 +1318,9 @@ const DooctiInAppDialer = () => {
                 detail: {
                   id: null,
                   provider_call_id: realCallId,
+                  employee_id: currentEmployeeId,
+                  station: config.userNumber || '',
+                  agent_email: user?.email || config.userEmail || '',
                   customer_phone: rawNum || 'Unknown Caller',
                   from_number: rawNum || 'Unknown Caller',
                   lead_name: 'Incoming Caller',
@@ -1331,7 +1367,9 @@ const DooctiInAppDialer = () => {
         window.dispatchEvent(new CustomEvent('crm-call-answered', {
           detail: {
             callId: activeSessionRef.current?.callId,
-            dbCallId: activeSessionRef.current?.dbCallId
+            dbCallId: activeSessionRef.current?.dbCallId,
+            employee_id: currentEmployeeId,
+            station: config.userNumber || ''
           }
         }));
         return;
@@ -1397,7 +1435,7 @@ const DooctiInAppDialer = () => {
       window.removeEventListener('crm-doocti-dial', handleCustomDialEvent);
       window.removeEventListener('message', handleWindowMessage);
     };
-  }, [config, user, activeCall, callDuration, dialNumber]);
+  }, [config, user, currentEmployeeId, activeCall, callDuration, dialNumber]);
 
   // Filtered calls for Home screen
   const filteredRecentCalls = useMemo(() => {

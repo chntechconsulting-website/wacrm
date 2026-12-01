@@ -8,7 +8,7 @@ from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, field_validator
 from sqlalchemy.orm import Session
-from sqlalchemy import desc, asc, or_, and_, select
+from sqlalchemy import desc, asc, func, or_, and_, select
 
 from database import get_db
 from models import Lead, LeadActivity, Customer, Employee, CallLog, Followup
@@ -203,22 +203,31 @@ def resolve_employee_for_call(
     extension_map: Optional[Dict[str, Any]] = None
 ) -> Optional[int]:
     """
-    Accurately maps the call event to a WA!CRM Employee ID:
-    1. Explicit employee_id from payload (if valid)
-    2. Dynamic extension mapping from database configuration
-    3. Employee database email lookup
-    4. Employee database username or extension/phone lookup
+    Accurately maps a call event to a WA!CRM Employee ID.
+
+    Ownership priority is deliberate and narrow:
+    1. The receiving station/extension is authoritative. A WebPhone event can
+       carry a stale explicit employee_id or a lead-owner fallback, but the
+       extension that actually rang/placed the call owns it.
+    2. Explicit employee_id from a CRM-originated event.
+    3. Employee email.
+    4. Employee username/phone matching the station.
+    5. Agent name only when exactly one employee matches.
+
+    The lead owner is never consulted here: seeing a lead does not mean its
+    owner received or placed the call.
     """
     if explicit_emp_id and str(explicit_emp_id).isdigit():
-        emp = db.query(Employee).filter(Employee.id == int(explicit_emp_id)).first()
-        if emp:
-            return emp.id
+        explicit_id = int(explicit_emp_id)
+    else:
+        explicit_id = None
 
     ext_mapping = extension_map if extension_map is not None else get_doocti_config(db).get("extension_mapping", {})
     st_clean = str(station).strip() if station else ""
     st_digits = "".join(filter(str.isdigit, st_clean))
 
-    # 1. Match from extension mapping dictionary (exact or numeric digits)
+    # 1. Station -> extension mapping. This is the authoritative identity of
+    #    the device that actually received/placed the call.
     target_ext = st_clean if st_clean in ext_mapping else (st_digits if st_digits in ext_mapping else None)
     if target_ext:
         mapped_emp_id = ext_mapping[target_ext].get("employee_id")
@@ -227,14 +236,20 @@ def resolve_employee_for_call(
             if emp:
                 return emp.id
 
-    # 2. Match from agent_email
+    # 2. Explicit employee_id from a CRM-originated event.
+    if explicit_id is not None:
+        emp = db.query(Employee).filter(Employee.id == explicit_id).first()
+        if emp:
+            return emp.id
+
+    # 3. Match from agent_email
     if agent_email:
         clean_email = agent_email.strip().lower()
         emp = db.query(Employee).filter(Employee.email.ilike(clean_email)).first()
         if emp:
             return emp.id
 
-    # 3. Match from station / extension in Employee table (phone or username)
+    # 4. Match from station / extension in Employee table (phone or username)
     if st_clean:
         clean_st = clean_phone(st_clean)
         emp = db.query(Employee).filter(
@@ -247,20 +262,31 @@ def resolve_employee_for_call(
         if emp:
             return emp.id
 
-    # 4. Match from agent_name
+    # 5. Match from agent_name only when unambiguous. A partial name such as
+    #    "Shalini" must never pick one of several employees arbitrarily.
     if agent_name:
-        emp = db.query(Employee).filter(
-            or_(
-                Employee.name.ilike(f"%{agent_name.strip()}%"),
-                Employee.username.ilike(agent_name.strip())
-            )
-        ).first()
-        if emp:
-            return emp.id
-
-    # 5. Fallback mapping for recognized WebRTC extensions
-    if st_clean in ext_mapping:
-        return ext_mapping[st_clean].get("employee_id")
+        name_clean = agent_name.strip()
+        if name_clean:
+            matches = db.query(Employee).filter(
+                or_(
+                    func.lower(Employee.name) == name_clean.lower(),
+                    func.lower(Employee.username) == name_clean.lower(),
+                )
+            ).all()
+            if not matches:
+                matches = db.query(Employee).filter(
+                    or_(
+                        Employee.name.ilike(f"%{name_clean}%"),
+                        Employee.username.ilike(f"%{name_clean}%")
+                    )
+                ).all()
+            if len(matches) == 1:
+                return matches[0].id
+            if len(matches) > 1:
+                logger.warning(
+                    f"⚠️ [DOOCTI] Ambiguous agent name '{name_clean}' matches "
+                    f"Employee IDs {[m.id for m in matches]}; leaving owner unresolved."
+                )
 
     return None
 
@@ -1229,7 +1255,9 @@ async def push_doocti_call_log(
     elif any(k in raw_upper for k in ["SUCCESS", "ANSWERED", "CONNECTED"]):
         if not answered_at:
             answered_at = started_at or now_ist
-        if ended_at and answered_at and ended_at >= answered_at:
+        # Provider-reported talk time is authoritative. Only derive it from the
+        # timeline when the payload carried no positive duration.
+        if dur_sec <= 0 and ended_at and answered_at and ended_at >= answered_at:
             dur_sec = max(0, int((ended_at - answered_at).total_seconds()))
         # If the call has already ended or has duration, save final status as COMPLETED
         if ended_at or dur_sec > 0 or has_explicit_duration or rec_url:
@@ -1427,8 +1455,12 @@ async def push_doocti_call_log(
                     resolved_lead_id = new_lead.id
                     logger.info(f"✨ [DOOCTI CDR] Auto-created new Lead ID={resolved_lead_id} for incoming caller: {raw_display}")
 
-    # If employee still not resolved, check if lead is assigned to an employee
-    if not resolved_emp_id and resolved_lead_id:
+    # Lead ownership is NOT call ownership. An inbound call with no station or
+    # agent identity must stay unassigned; assigning it to the lead owner is
+    # what leaked another employee's call into the owner's popup. Outbound
+    # calls may still use the lead owner because the lead was usually created
+    # by the agent who placed the call.
+    if not resolved_emp_id and resolved_lead_id and call_dir != "INBOUND":
         target_lead = db.query(Lead).filter(Lead.id == resolved_lead_id).first()
         if target_lead and target_lead.assigned_to:
             resolved_emp_id = target_lead.assigned_to
@@ -1698,8 +1730,28 @@ async def push_doocti_call_log(
         if resolved_poc_id and not existing_log.customer_poc_id:
             existing_log.customer_poc_id = resolved_poc_id
         if resolved_emp_id:
-            # Update employee_id if previously unset, or if incoming event carries verified agent extension/email
-            if not existing_log.employee_id or (station_str or agent_email or explicit_emp_id):
+            # A non-answered event (RINGING / FAILED / MISSED / BUSY) must never
+            # steal an owner from an earlier authoritative event. Only a real
+            # answer (or a transfer that was actually answered) may reassign.
+            incoming_identity_verified = bool(station_str or agent_email or explicit_emp_id)
+            incoming_proves_answer = (
+                status_str in ["ANSWERED", "CONNECTED"]
+                or dur_sec > 0
+                or payload_answer is not None
+                or (status_str == "COMPLETED" and bool(rec_url))
+            )
+            if not existing_log.employee_id:
+                existing_log.employee_id = resolved_emp_id
+            elif (
+                existing_log.employee_id != resolved_emp_id
+                and incoming_proves_answer
+                and incoming_identity_verified
+            ):
+                logger.info(
+                    f"🔀 [DOOCTI CDR] Reassigning CallLog ID={existing_log.id} from "
+                    f"Employee ID={existing_log.employee_id} to {resolved_emp_id} "
+                    f"on answered transfer (station='{station_str}', agent='{agent_name}')"
+                )
                 existing_log.employee_id = resolved_emp_id
         db.commit()
         db.refresh(existing_log)

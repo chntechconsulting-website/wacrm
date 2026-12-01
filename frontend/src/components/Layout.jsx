@@ -10,6 +10,12 @@ import IncomingCallSupportPanel from './Support/IncomingCallSupportPanel';
 import PaymentConfirmedWonModal from './Sales/PaymentConfirmedWonModal';
 import { Menu, Building2, PhoneIncoming, X, ArrowRight, Bell } from 'lucide-react';
 import API from '../services/api';
+import {
+  callBelongsToEmployee,
+  callEventMatchesAlert,
+  getCurrentEmployeeId,
+  isIncomingRingForEmployee
+} from '../utils/incomingCallRouting';
 
 const Layout = () => {
   const [isMobileOpen, setIsMobileOpen] = useState(false);
@@ -23,6 +29,7 @@ const Layout = () => {
   const location = useLocation();
   const { user } = useAuth();
   const isMetaReviewer = user?.role === 'META_REVIEWER';
+  const currentEmployeeId = getCurrentEmployeeId(user);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
 
   useEffect(() => {
@@ -50,45 +57,67 @@ const Layout = () => {
 
   // Real-time Incoming Call Alert & Polling Management
   useEffect(() => {
-    if (isMetaReviewer) return undefined;
+    if (isMetaReviewer || !currentEmployeeId) {
+      setIncomingAlert(null);
+      return undefined;
+    }
 
     let isMounted = true;
+    isInitialMount.current = true;
+    lastCallIdRef.current = null;
+    setIncomingAlert(null);
 
-    // 1. Listen for immediate zero-lag real-time incoming call events from Doocti WebPhone
+    // 1. Listen for immediate zero-lag real-time incoming call events from Doocti WebPhone.
+    // A local browser event still carries the call owner: a stale/shared WebPhone
+    // session must never raise a popup for a different employee.
     const handleIncomingCallEvent = (e) => {
       if (!isMounted) return;
       const data = e.detail;
-      if (data) {
-        setIncomingAlert({
-          id: data.id || null,
-          provider_call_id: data.provider_call_id,
-          customer_phone: data.customer_phone || data.from_number,
-          from_number: data.from_number || data.customer_phone,
-          lead_name: data.lead_name || 'Incoming Caller',
-          company: data.company || '',
-          lead_status: data.lead_status || 'NEW LEAD',
-          employee_name: data.employee_name || 'Assigned Representative',
-          call_status: 'RINGING',
-          call_direction: 'INBOUND',
-          started_at: data.started_at || new Date().toISOString()
-        });
-      }
+      if (!data || !callBelongsToEmployee(data, currentEmployeeId)) return;
+
+      setIncomingAlert({
+        id: data.id || null,
+        provider_call_id: data.provider_call_id,
+        employee_id: data.employee_id,
+        customer_phone: data.customer_phone || data.from_number,
+        from_number: data.from_number || data.customer_phone,
+        lead_name: data.lead_name || 'Incoming Caller',
+        company: data.company || '',
+        lead_status: data.lead_status || 'NEW LEAD',
+        employee_name: data.employee_name || 'Assigned Representative',
+        call_status: 'RINGING',
+        call_direction: 'INBOUND',
+        started_at: data.started_at || new Date().toISOString()
+      });
     };
 
     const handleCallAnsweredEvent = (e) => {
       if (!isMounted) return;
-      setIncomingAlert(prev => prev ? ({ ...prev, call_status: 'CONNECTED', answered_at: Date.now() }) : null);
+      const detail = e.detail || {};
+      setIncomingAlert(prev => {
+        if (!prev || !callEventMatchesAlert(detail, prev)) return prev;
+        return ({ ...prev, call_status: 'CONNECTED', answered_at: Date.now() });
+      });
     };
 
     const handleCallEndedEvent = (e) => {
       if (!isMounted) return;
-      setIncomingAlert(null);
+      const detail = e.detail || {};
+      setIncomingAlert(prev => {
+        if (!prev || !callEventMatchesAlert(detail, prev)) return prev;
+        return null;
+      });
     };
 
     const handleCallCompletedDisposition = (e) => {
       if (!isMounted) return;
       const data = e.detail;
       if (!data) return;
+
+      // Only the employee who owns the call may be prompted to classify it.
+      if (!callBelongsToEmployee(data, currentEmployeeId)) {
+        return;
+      }
 
       // 1. Strict Genuine Completion Filter:
       // Ringing, connecting, failed, busy, or unanswered calls MUST NEVER open the form
@@ -149,45 +178,54 @@ const Layout = () => {
     window.addEventListener('crm-call-completed', handleCallEndedEvent);
     window.addEventListener('crm-call-completed', handleCallCompletedDisposition);
 
-    // 2. Resilient background polling: synchronizes active ringing/connected calls across tabs
+    // 2. Resilient background polling: synchronizes active ringing/connected calls across tabs.
+    // The backend filter is the security boundary: asking for this employee's calls
+    // excludes team calls returned to managers and unassigned inbound calls.
     const checkRecentCalls = async () => {
       try {
-        const res = await API.get('/ivr/calls?limit=1');
-        const latest = res.data?.items?.[0];
-        if (!latest || !isMounted) return;
-
-        if (isInitialMount.current) {
-          lastCallIdRef.current = latest.id;
-          isInitialMount.current = false;
-          // If already actively ringing on mount, show it
-          if (latest.call_direction === 'INBOUND' && (latest.call_status || '').toUpperCase() === 'RINGING') {
-            setIncomingAlert(latest);
-          }
+        const res = await API.get(`/ivr/calls?limit=10&employee_id=${currentEmployeeId}`);
+        const items = Array.isArray(res.data?.items) ? res.data.items : [];
+        if (!items.length || !isMounted) {
+          if (isInitialMount.current) isInitialMount.current = false;
           return;
         }
 
-        const latestStatus = (latest.call_status || '').toUpperCase();
-        const isLatestInbound = (latest.call_direction || '').toUpperCase() === 'INBOUND';
+        const latestRinging = items.find((item) =>
+          isIncomingRingForEmployee(item, currentEmployeeId)
+        );
+        const maxSeenId = items.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0);
 
-        // ONLY trigger new inbound alert if call is GENUINELY RINGING or CONNECTED (never for finished/failed calls)
-        if (latest.id > (lastCallIdRef.current || 0)) {
-          lastCallIdRef.current = latest.id;
-          if (isLatestInbound && latestStatus === 'RINGING') {
-            setIncomingAlert(latest);
-          }
-        } else if (incomingAlertRef.current) {
-          // If currently displaying this call, synchronize state transitions
-          const currentAlert = incomingAlertRef.current;
-          const matchesCurrent = (currentAlert.id && currentAlert.id === latest.id) ||
-                                 (currentAlert.provider_call_id && currentAlert.provider_call_id === latest.provider_call_id);
-          if (matchesCurrent) {
-            if (['ANSWERED', 'CONNECTED'].includes(latestStatus)) {
+        const currentAlert = incomingAlertRef.current;
+        if (currentAlert) {
+          const tracked = items.find((item) =>
+            (currentAlert.id && Number(item.id) === Number(currentAlert.id)) ||
+            (currentAlert.provider_call_id && item.provider_call_id === currentAlert.provider_call_id)
+          );
+          if (tracked) {
+            const trackedStatus = String(tracked.call_status || '').toUpperCase();
+            if (['ANSWERED', 'CONNECTED'].includes(trackedStatus)) {
               setIncomingAlert(prev => prev ? ({ ...prev, call_status: 'CONNECTED' }) : null);
-            } else if (['COMPLETED', 'MISSED', 'NO_ANSWER', 'FAILED', 'BUSY'].includes(latestStatus)) {
+            } else if (['COMPLETED', 'MISSED', 'NO_ANSWER', 'FAILED', 'BUSY'].includes(trackedStatus)) {
               // Terminal state reached: dismiss active popup
               setIncomingAlert(null);
             }
           }
+        }
+
+        if (isInitialMount.current) {
+          isInitialMount.current = false;
+          lastCallIdRef.current = maxSeenId;
+          // If already actively ringing for this employee on mount, show it
+          if (latestRinging) setIncomingAlert(latestRinging);
+          return;
+        }
+
+        // ONLY trigger a new inbound alert for this employee's own genuinely RINGING call
+        if (latestRinging && Number(latestRinging.id) > (lastCallIdRef.current || 0)) {
+          setIncomingAlert(latestRinging);
+        }
+        if (maxSeenId > (lastCallIdRef.current || 0)) {
+          lastCallIdRef.current = maxSeenId;
         }
       } catch (e) {
         // Silent fail on background polling
@@ -211,7 +249,7 @@ const Layout = () => {
       window.removeEventListener('crm-call-completed', handleCallEndedEvent);
       window.removeEventListener('crm-call-completed', handleCallCompletedDisposition);
     };
-  }, [isMetaReviewer]);
+  }, [isMetaReviewer, currentEmployeeId]);
 
   // The reviewer account is restricted to two screens. This is a UX guard;
   // the backend reviewer allowlist remains the security boundary.
