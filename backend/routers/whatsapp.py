@@ -311,6 +311,33 @@ def list_whatsapp_conversations(
 
     return [build_conversation_out(c) for c in convs]
 
+@router.post("/conversations/backfill-leads")
+def backfill_whatsapp_conversation_leads(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """One-time repair for inbox conversations created before lead linking."""
+    if current_user.role != "ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required.",
+        )
+
+    result = WhatsAppService.backfill_conversation_links(db)
+    log_audit(
+        db=db,
+        user_id=current_user.id,
+        username=current_user.username,
+        action="WHATSAPP_CONVERSATIONS_BACKFILLED",
+        entity_type="WHATSAPP",
+        details=(
+            "Linked WhatsApp inbox conversations to leads: "
+            f"scanned={result['scanned']}, linked={result['linked']}, "
+            f"created={result['created']}, skipped={result['skipped']}."
+        ),
+    )
+    return result
+
 @router.get("/conversations/by-lead/{lead_id}", response_model=ConversationDetailOut)
 def get_conversation_by_lead_id(
     lead_id: int,

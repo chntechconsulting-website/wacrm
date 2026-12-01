@@ -27,6 +27,7 @@ from sqlalchemy.pool import StaticPool
 
 import models  # noqa: F401 - registers every model on Base.metadata
 from database import Base, get_db
+from integrations.whatsapp.service import WhatsAppService
 from integrations.whatsapp_ads.router import router as crm_router
 from integrations.whatsapp_ads.service import verify_signature
 from integrations.whatsapp_ads.webhook import router as webhook_router
@@ -507,6 +508,200 @@ class WhatsAppAdLeadTests(unittest.TestCase):
                 .count(),
                 0,
             )
+        finally:
+            db.close()
+
+    def test_existing_formatted_phone_lead_is_reused_for_inbox_conversation(self):
+        db = self.Session()
+        try:
+            lead = Lead(
+                name="kamala kanna",
+                phone="99433 11556",
+                whatsapp_number="99433 11556",
+                source="EXCEL",
+                status="ASSIGNED",
+                total_enquiries=1,
+            )
+            db.add(lead)
+            db.commit()
+            lead_id = lead.id
+        finally:
+            db.close()
+
+        db = self.Session()
+        try:
+            conversation = WhatsAppService.get_or_create_conversation(
+                db, phone="919943311556"
+            )
+            self.assertEqual(conversation.lead_id, lead_id)
+            self.assertEqual(conversation.contact_name, "kamala kanna")
+            self.assertEqual(db.query(Lead).count(), 1)
+            self.assertEqual(db.query(Conversation).count(), 1)
+        finally:
+            db.close()
+
+    def test_ensure_lead_links_formatted_phone_and_backfills_messages(self):
+        db = self.Session()
+        try:
+            lead = Lead(
+                name="CALL BACK TMR",
+                phone="98848 30910",
+                whatsapp_number="98848 30910",
+                source="EXCEL",
+                status="ASSIGNED",
+                total_enquiries=1,
+            )
+            conversation = Conversation(
+                phone="919884830910",
+                contact_name="919884830910",
+                unread_count=0,
+                is_archived=False,
+            )
+            db.add_all([lead, conversation])
+            db.flush()
+            db.add(
+                WhatsAppMessage(
+                    conversation_id=conversation.id,
+                    direction="OUTBOUND",
+                    message_type="TEXT",
+                    body="Hello",
+                    status="SENT",
+                )
+            )
+            db.commit()
+            lead_id = lead.id
+            conversation_id = conversation.id
+        finally:
+            db.close()
+
+        db = self.Session()
+        try:
+            conversation = (
+                db.query(Conversation)
+                .filter(Conversation.id == conversation_id)
+                .one()
+            )
+            result = WhatsAppService.ensure_lead_for_conversation(
+                db,
+                conversation,
+                contact_name=conversation.contact_name,
+                message_text="Hello",
+            )
+            db.refresh(conversation)
+            self.assertEqual(result, lead_id)
+            self.assertEqual(conversation.lead_id, lead_id)
+            self.assertEqual(conversation.contact_name, "CALL BACK TMR")
+            self.assertEqual(db.query(Lead).count(), 1)
+            self.assertEqual(
+                db.query(WhatsAppMessage)
+                .filter(WhatsAppMessage.lead_id.is_(None))
+                .count(),
+                0,
+            )
+        finally:
+            db.close()
+
+    def test_backfill_links_existing_and_creates_only_for_inbound(self):
+        db = self.Session()
+        try:
+            existing = Lead(
+                name="PAVI BABHU",
+                phone="883 807 0299",
+                whatsapp_number="883 807 0299",
+                source="EXCEL",
+                status="ASSIGNED",
+                total_enquiries=1,
+            )
+            db.add(existing)
+            db.flush()
+
+            conv_existing = Conversation(
+                phone="918838070299",
+                contact_name="918838070299",
+                unread_count=0,
+                is_archived=False,
+            )
+            conv_inbound = Conversation(
+                phone="919000000001",
+                contact_name="919000000001",
+                unread_count=0,
+                is_archived=False,
+            )
+            conv_outbound = Conversation(
+                phone="919000000002",
+                contact_name="919000000002",
+                unread_count=0,
+                is_archived=False,
+            )
+            db.add_all([conv_existing, conv_inbound, conv_outbound])
+            db.flush()
+            db.add_all(
+                [
+                    WhatsAppMessage(
+                        conversation_id=conv_existing.id,
+                        direction="OUTBOUND",
+                        message_type="TEXT",
+                        body="Hi",
+                        status="SENT",
+                    ),
+                    WhatsAppMessage(
+                        conversation_id=conv_inbound.id,
+                        direction="INBOUND",
+                        message_type="TEXT",
+                        body="Need pricing",
+                        status="DELIVERED",
+                    ),
+                    WhatsAppMessage(
+                        conversation_id=conv_outbound.id,
+                        direction="OUTBOUND",
+                        message_type="TEXT",
+                        body="Hello",
+                        status="SENT",
+                    ),
+                ]
+            )
+            db.commit()
+            existing_id = existing.id
+            conv_existing_id = conv_existing.id
+            conv_inbound_id = conv_inbound.id
+            conv_outbound_id = conv_outbound.id
+        finally:
+            db.close()
+
+        db = self.Session()
+        try:
+            result = WhatsAppService.backfill_conversation_links(db)
+            self.assertEqual(result["scanned"], 3)
+            self.assertEqual(result["linked"], 1)
+            self.assertEqual(result["created"], 1)
+            self.assertEqual(result["skipped"], 1)
+
+            conv_existing = (
+                db.query(Conversation)
+                .filter(Conversation.id == conv_existing_id)
+                .one()
+            )
+            conv_inbound = (
+                db.query(Conversation)
+                .filter(Conversation.id == conv_inbound_id)
+                .one()
+            )
+            conv_outbound = (
+                db.query(Conversation)
+                .filter(Conversation.id == conv_outbound_id)
+                .one()
+            )
+            self.assertEqual(conv_existing.lead_id, existing_id)
+            self.assertIsNotNone(conv_inbound.lead_id)
+            self.assertIsNone(conv_outbound.lead_id)
+
+            created = (
+                db.query(Lead)
+                .filter(Lead.id == conv_inbound.lead_id)
+                .one()
+            )
+            self.assertEqual(created.source, "WHATSAPP")
+            self.assertEqual(db.query(Lead).count(), 2)
         finally:
             db.close()
 

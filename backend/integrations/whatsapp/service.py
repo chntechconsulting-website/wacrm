@@ -8,6 +8,7 @@ from models.lead import Lead
 from models.employee import Employee
 from models.activity import LeadActivity
 from models.whatsapp import Conversation, WhatsAppMessage
+from utils.phone import find_existing_lead_by_phone
 from .contacts import sanitize_contact_name
 from .schemas import SendMessageRequest
 from .config import WhatsAppConfig
@@ -44,12 +45,14 @@ class WhatsAppService:
         if not conv and clean_p:
             conv = db.query(Conversation).filter(Conversation.phone.like(f"%{clean_p[-10:]}")).first()
 
-        # 3. Match matching Lead if lead_id is missing
+        # 3. Match a Lead if lead_id is missing. Phone numbers imported from
+        # Excel are often stored with spaces or a country code, so compare the
+        # normalized digits instead of relying on a plain LIKE query.
         matched_lead = None
         if lead_id:
             matched_lead = db.query(Lead).filter(Lead.id == lead_id).first()
         elif clean_p:
-            matched_lead = db.query(Lead).filter(Lead.phone.like(f"%{clean_p[-10:]}")).first()
+            matched_lead = find_existing_lead_by_phone(db, clean_p)
 
         effective_lead_id = matched_lead.id if matched_lead else lead_id
         effective_assigned = matched_lead.assigned_to if (matched_lead and matched_lead.assigned_to) else assigned_to
@@ -86,6 +89,20 @@ class WhatsAppService:
         db.refresh(conv)
         return conv
 
+    @staticmethod
+    def _backfill_message_links(
+        db: Session, conversation_id: int, lead_id: int
+    ) -> None:
+        """Attach messages stored before the conversation had a lead."""
+        (
+            db.query(WhatsAppMessage)
+            .filter(
+                WhatsAppMessage.conversation_id == conversation_id,
+                WhatsAppMessage.lead_id.is_(None),
+            )
+            .update({WhatsAppMessage.lead_id: lead_id}, synchronize_session=False)
+        )
+
     @classmethod
     def ensure_lead_for_conversation(
         cls,
@@ -109,17 +126,7 @@ class WhatsAppService:
         if not phone:
             return None
 
-        lead = (
-            db.query(Lead)
-            .filter(
-                or_(
-                    Lead.phone.like(f"%{phone[-10:]}"),
-                    Lead.whatsapp_number.like(f"%{phone[-10:]}"),
-                )
-            )
-            .order_by(desc(Lead.id))
-            .first()
-        )
+        lead = find_existing_lead_by_phone(db, phone)
 
         if lead is None:
             from services.reinquiry_service import ReInquiryService
@@ -169,16 +176,77 @@ class WhatsAppService:
 
         # Backfill the link on messages that were stored before the lead existed
         # (including the message that triggered this call).
-        (
-            db.query(WhatsAppMessage)
-            .filter(
-                WhatsAppMessage.conversation_id == conversation.id,
-                WhatsAppMessage.lead_id.is_(None),
-            )
-            .update({WhatsAppMessage.lead_id: lead.id}, synchronize_session=False)
-        )
+        cls._backfill_message_links(db, conversation.id, lead.id)
         db.commit()
         return lead.id
+
+    @classmethod
+    def backfill_conversation_links(cls, db: Session) -> Dict[str, int]:
+        """Link existing inbox conversations to leads by normalized phone.
+
+        Existing leads are always preferred. A new WHATSAPP lead is created
+        only when the conversation already has an inbound message, matching the
+        live webhook behavior. Outbound-only chats without a matching lead stay
+        unlinked until the customer replies.
+        """
+        linked = 0
+        created = 0
+        skipped = 0
+        conversations = (
+            db.query(Conversation)
+            .filter(Conversation.lead_id.is_(None))
+            .order_by(Conversation.id.asc())
+            .all()
+        )
+
+        for conversation in conversations:
+            lead = find_existing_lead_by_phone(db, conversation.phone)
+            if lead is not None:
+                conversation.lead_id = lead.id
+                if not conversation.assigned_to and lead.assigned_to:
+                    conversation.assigned_to = lead.assigned_to
+
+                lead_name = sanitize_contact_name(lead.name, conversation.phone)
+                if lead_name and not sanitize_contact_name(
+                    conversation.contact_name, conversation.phone
+                ):
+                    conversation.contact_name = lead_name
+
+                cls._backfill_message_links(db, conversation.id, lead.id)
+                linked += 1
+                continue
+
+            first_inbound = (
+                db.query(WhatsAppMessage)
+                .filter(
+                    WhatsAppMessage.conversation_id == conversation.id,
+                    WhatsAppMessage.direction == "INBOUND",
+                )
+                .order_by(WhatsAppMessage.id.asc())
+                .first()
+            )
+            if first_inbound is None:
+                skipped += 1
+                continue
+
+            lead_id = cls.ensure_lead_for_conversation(
+                db,
+                conversation,
+                contact_name=conversation.contact_name,
+                message_text=first_inbound.body,
+            )
+            if lead_id:
+                created += 1
+            else:
+                skipped += 1
+
+        db.commit()
+        return {
+            "scanned": len(conversations),
+            "linked": linked,
+            "created": created,
+            "skipped": skipped,
+        }
 
     @classmethod
     def send_outbound_message(
