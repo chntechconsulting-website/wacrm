@@ -183,7 +183,7 @@ function App() {
               <Route path="/communication/calls" element={<CallLogsPage />} />
               <Route path="/communication/followups" element={<FollowupsPage />} />
               <Route path="/communication/activities" element={<ActivitiesPage />} />
-              <Route element={<ProtectedRoute requiredModule="whatsapp" />}>
+              <Route element={<ProtectedRoute requiredModule="whatsapp" whatsappInboxOnly />}>
                 <Route path="/communication/whatsapp" element={<WhatsAppPage />} />
               </Route>
 

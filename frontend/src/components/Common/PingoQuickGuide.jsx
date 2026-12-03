@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import PingoMascot from './PingoMascot';
+import { useAuth } from '../../context/AuthContext';
+import { canAccessWhatsAppInbox } from '../../utils/roleHome';
 import { 
   Sparkles, 
   X, 
@@ -27,6 +29,7 @@ const PingoQuickGuide = () => {
   const [tipIndex, setTipIndex] = useState(0);
   const dropdownRef = useRef(null);
   const navigate = useNavigate();
+  const { user } = useAuth();
 
   useEffect(() => {
     // Pick a daily tip based on day of month
@@ -152,19 +155,21 @@ const PingoQuickGuide = () => {
               </div>
             </button>
 
-            <button
-              type="button"
-              className="pingo-guide-action-item"
-              onClick={() => handleAction('/communication/whatsapp')}
-            >
-              <div className="pingo-action-icon bg-emerald">
-                <MessageCircle size={15} />
-              </div>
-              <div className="pingo-action-info">
-                <strong>WhatsApp Hub</strong>
-                <span>Unified team chat & templates</span>
-              </div>
-            </button>
+            {canAccessWhatsAppInbox(user) && (
+              <button
+                type="button"
+                className="pingo-guide-action-item"
+                onClick={() => handleAction('/communication/whatsapp')}
+              >
+                <div className="pingo-action-icon bg-emerald">
+                  <MessageCircle size={15} />
+                </div>
+                <div className="pingo-action-info">
+                  <strong>WhatsApp Hub</strong>
+                  <span>Unified team chat & templates</span>
+                </div>
+              </button>
+            )}
           </div>
 
           <div className="pingo-guide-footer">

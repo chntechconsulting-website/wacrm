@@ -19,6 +19,10 @@ from integrations.whatsapp.contacts import sanitize_contact_name
 from integrations.whatsapp.config import WhatsAppConfig
 from services.auth import get_current_user
 from services.audit import log_audit
+from services.whatsapp_access import (
+    INBOX_DENIED_DETAIL,
+    can_access_whatsapp_inbox,
+)
 from services.business_development_service import (
     can_access_lead_department,
     ensure_lead_department_access,
@@ -31,6 +35,24 @@ router = APIRouter(prefix="/whatsapp", tags=["WhatsApp Module"])
 
 def get_employee_for_user(user: User, db: Session) -> Optional[Employee]:
     return db.query(Employee).filter(Employee.user_id == user.id).first()
+
+
+def require_whatsapp_inbox_access(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Gate the inbox itself, not the shared send/lead-chat endpoints.
+
+    Support tickets and lead drawers still use ``/whatsapp/send-message`` and
+    the per-lead conversation endpoint under their normal department scope.
+    Browsing the conversation list is reserved for Sales and administrators.
+    """
+    if not can_access_whatsapp_inbox(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=INBOX_DENIED_DETAIL,
+        )
+    return current_user
 
 
 def conversation_is_visible_to_user(
@@ -227,6 +249,9 @@ def send_whatsapp_message(
 ):
     """
     Sends an outbound WhatsApp message (Text, Template, or Media) to a customer/lead.
+
+    Intentionally not gated by ``require_whatsapp_inbox_access``: support
+    tickets and lead drawers send one-off messages through this endpoint.
     """
     current_emp = get_employee_for_user(current_user, db)
 
@@ -269,7 +294,7 @@ def list_whatsapp_conversations(
     tab: str = Query("all", description="all, unread, my, archived"),
     search: Optional[str] = None,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_whatsapp_inbox_access)
 ):
     """
     Lists WhatsApp conversations filtered by tab (All, Unread, My Conversations, Archived) and search text.
@@ -342,7 +367,7 @@ def backfill_whatsapp_conversation_leads(
 def get_conversation_by_lead_id(
     lead_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_whatsapp_inbox_access)
 ):
     """
     Gets or initializes the WhatsApp conversation associated with a specific lead_id.
@@ -373,7 +398,7 @@ def get_conversation_by_lead_id(
 def get_whatsapp_conversation_detail(
     conversation_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_whatsapp_inbox_access)
 ):
     """
     Retrieves full details and message history for a specific WhatsApp conversation.
@@ -403,7 +428,7 @@ def get_whatsapp_conversation_detail(
 def mark_whatsapp_conversation_read(
     conversation_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_whatsapp_inbox_access)
 ):
     conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     if not conv:
@@ -427,7 +452,7 @@ def archive_whatsapp_conversation(
     conversation_id: int,
     archive: bool = Query(True),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_whatsapp_inbox_access)
 ):
     conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     if not conv:

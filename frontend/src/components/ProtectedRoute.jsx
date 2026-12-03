@@ -1,10 +1,10 @@
 import React from 'react';
 import { Navigate, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { isBdOnlyUser } from '../utils/roleHome';
+import { isBdOnlyUser, canAccessWhatsAppInbox } from '../utils/roleHome';
 import { RefreshCw, AlertCircle, LogOut } from 'lucide-react';
 
-const ProtectedRoute = ({ allowedRoles = [], requiredModule = null, requiredAction = 'view', blockBd = false }) => {
+const ProtectedRoute = ({ allowedRoles = [], requiredModule = null, requiredAction = 'view', blockBd = false, whatsappInboxOnly = false }) => {
   const { user, loading, authError, retryAuth, logout } = useAuth();
 
   if (loading) {
@@ -159,6 +159,20 @@ const ProtectedRoute = ({ allowedRoles = [], requiredModule = null, requiredActi
   // only data surface it is allowed to use.
   if (user.role === 'META_REVIEWER' && requiredModule === 'dashboard') {
     return <Navigate to="/communication/whatsapp" replace />;
+  }
+
+  // The WhatsApp Business Inbox is a sales workspace. The shared send and
+  // lead-chat APIs stay available to other departments; this guard only blocks
+  // the inbox page itself.
+  if (whatsappInboxOnly && !canAccessWhatsAppInbox(user)) {
+    return (
+      <div className="unauthorized-container" style={{ padding: '60px 20px', textAlign: 'center' }}>
+        <h2 style={{ color: 'var(--danger)', marginBottom: '12px' }}>Access Denied (403 Forbidden)</h2>
+        <p style={{ color: 'var(--text-muted)', fontSize: '1rem' }}>
+          The WhatsApp Business Inbox is available only to the Sales team and administrators.
+        </p>
+      </div>
+    );
   }
 
   // Dynamic Module Permission Check with resilient role fallback

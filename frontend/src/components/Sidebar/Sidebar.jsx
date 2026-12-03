@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
-import { isBdOnlyUser, homePathForUser } from '../../utils/roleHome';
+import { isBdOnlyUser, homePathForUser, canAccessWhatsAppInbox } from '../../utils/roleHome';
 import SidebarSection from './SidebarSection';
 import SidebarItem from './SidebarItem';
 import SidebarUser from './SidebarUser';
@@ -475,6 +475,7 @@ const Sidebar = ({
   const isManager = isSalesManager || isSupportManager;
   const isSalesRole = isSalesManager || isSalesExec;
   const isSupportRole = isSupportManager || isSupportExec;
+  const canUseWhatsAppInbox = canAccessWhatsAppInbox(currentUser);
 
   // Dynamic DB Permission Helpers with resilient role fallbacks
   const hasModule = (moduleKey) => {
@@ -782,7 +783,7 @@ const Sidebar = ({
                   onClick={handleItemClick}
                 />
               )}
-              {hasModule('whatsapp') && (
+              {canUseWhatsAppInbox && hasModule('whatsapp') && (
                 <SidebarItem
                   to="/communication/whatsapp"
                   exactMatch={true}
