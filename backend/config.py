@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     # SaaS platform / Super Admin portal
     # ------------------------------------------------------------------
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
+    # Explicit opt-in for the employee-monitoring demo data endpoint. Leave
+    # false everywhere except disposable demo environments.
+    ENABLE_DEMO_SEED: bool = (
+        os.getenv("ENABLE_DEMO_SEED", "false").lower() == "true"
+    )
     # Separate signing key so a company CRM token can never authenticate a
     # Super Admin request (and vice versa). When empty, a key is derived from
     # SECRET_KEY; production deployments must set an independent value.

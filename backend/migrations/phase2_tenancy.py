@@ -112,6 +112,7 @@ TENANT_OWNED_TABLES: Tuple[str, ...] = (
     "channel_partner_webhook_rejections",
     "channel_partners",
     "conversations",
+    "crm_settings",
     "customer_pocs",
     "customer_subscriptions",
     "customers",

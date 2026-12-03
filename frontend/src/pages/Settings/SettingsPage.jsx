@@ -3,28 +3,18 @@ import { Link } from 'react-router-dom';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { 
-  Settings as SettingsIcon, 
   Sliders, 
-  Bell, 
   Key, 
   Globe, 
   Check, 
   Save,
   MessageCircle,
   Database,
-  Mail,
   Share2,
-  CheckCircle,
-  AlertCircle,
   ExternalLink,
-  HelpCircle,
-  RefreshCw,
-  Copy,
   PhoneCall,
   ShieldCheck,
-  Terminal,
-  Lock,
-  Zap,
+  AlertCircle,
   Clock
 } from 'lucide-react';
 import IntegrationsPage from './IntegrationsPage';
@@ -52,9 +42,9 @@ const SettingsPage = () => {
   const { user: currentUser } = useAuth();
   const [activeTab, setActiveTab] = useState('meta');
   const [saved, setSaved] = useState(false);
-  const [metaStatus, setMetaStatus] = useState(null);
-  const [loadingMeta, setLoadingMeta] = useState(false);
-  const [copiedField, setCopiedField] = useState(null);
+  const [generalLoading, setGeneralLoading] = useState(false);
+  const [generalSaving, setGeneralSaving] = useState(false);
+  const [generalError, setGeneralError] = useState('');
 
   // Auto-Assignment Configuration State
   const [autoAssignConfig, setAutoAssignConfig] = useState({
@@ -73,41 +63,31 @@ const SettingsPage = () => {
 
   const [generalSettings, setGeneralSettings] = useState({
     companyName: 'WaCRM Solutions Ltd',
-    currency: 'INR (₹)',
-    timezone: 'Asia/Kolkata (GMT+5:30)',
+    currency: 'INR',
+    timezone: 'Asia/Kolkata',
     dateFormat: 'DD/MM/YYYY',
     emailSender: 'support@wacrm.com'
   });
 
-  const [leadSettings, setLeadSettings] = useState({
-    autoAssign: true,
-    defaultStatus: 'NEW LEAD',
-    duplicateCheck: true,
-    autoWhatsAppGreeting: true,
-    leadScoreThreshold: '75'
-  });
-
-  const [apiSettings, setApiSettings] = useState({
-    metaAppId: '1009988776655',
-    metaAppSecret: '••••••••••••••••••••',
-    metaVerifyToken: 'wacrm_meta_verify_secret',
-    metaPageId: '1009988776655',
-    whatsappApiKey: 'wa_live_sec_8892183921938',
-    whatsappPhoneId: '10928392819',
-    ivrEndpoint: '/api/ivr/call',
-    smtpHost: 'smtp.gmail.com',
-    smtpPort: '587'
-  });
-
-  const fetchMetaStatus = async () => {
+  const fetchGeneralSettings = async () => {
     try {
-      setLoadingMeta(true);
-      const res = await API.get('/integrations/meta/status');
-      if (res.data) setMetaStatus(res.data);
+      setGeneralLoading(true);
+      setGeneralError('');
+      const res = await API.get('/crm-settings/general');
+      if (res.data) {
+        setGeneralSettings({
+          companyName: res.data.company_name ?? '',
+          currency: res.data.currency ?? 'INR',
+          timezone: res.data.timezone ?? 'Asia/Kolkata',
+          dateFormat: res.data.date_format ?? 'DD/MM/YYYY',
+          emailSender: res.data.email_sender ?? '',
+        });
+      }
     } catch (e) {
-      console.error("Failed to fetch Meta status:", e);
+      console.error('Failed to load organisation settings:', e);
+      setGeneralError('Could not load saved organisation settings. Showing defaults.');
     } finally {
-      setLoadingMeta(false);
+      setGeneralLoading(false);
     }
   };
 
@@ -156,23 +136,44 @@ const SettingsPage = () => {
   };
 
   useEffect(() => {
-    fetchMetaStatus();
+    fetchGeneralSettings();
     fetchAutoAssignConfig();
   }, []);
 
-  const handleSave = (e) => {
+  const handleSave = async (e) => {
     e.preventDefault();
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
+    if (currentUser?.role !== 'ADMIN') {
+      setGeneralError('Only System Administrators can change organisation settings.');
+      return;
+    }
+    try {
+      setGeneralSaving(true);
+      setGeneralError('');
+      const res = await API.put('/crm-settings/general', {
+        company_name: generalSettings.companyName,
+        currency: generalSettings.currency,
+        timezone: generalSettings.timezone,
+        date_format: generalSettings.dateFormat,
+        email_sender: generalSettings.emailSender,
+      });
+      if (res.data) {
+        setGeneralSettings({
+          companyName: res.data.company_name ?? '',
+          currency: res.data.currency ?? 'INR',
+          timezone: res.data.timezone ?? 'Asia/Kolkata',
+          dateFormat: res.data.date_format ?? 'DD/MM/YYYY',
+          emailSender: res.data.email_sender ?? '',
+        });
+      }
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err) {
+      console.error(err);
+      setGeneralError(err.response?.data?.detail || 'Failed to save organisation settings.');
+    } finally {
+      setGeneralSaving(false);
+    }
   };
-
-  const handleCopy = (text, fieldName) => {
-    navigator.clipboard.writeText(text);
-    setCopiedField(fieldName);
-    setTimeout(() => setCopiedField(null), 2000);
-  };
-
-  const webhookCallbackUrl = `${window.location.origin}/api/integrations/meta/webhook`;
 
   return (
     <div className="page-container" style={{ maxWidth: '1000px', margin: '0 auto', paddingBottom: '40px' }}>
@@ -340,198 +341,6 @@ const SettingsPage = () => {
           <MetaIntegrationPage />
         </div>
       )}
-      {false && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', width: '100%' }}>
-          {/* Status Banner Card */}
-          <div className="content-card" style={{ borderRadius: '18px', padding: '24px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                <div style={{ width: '48px', height: '48px', borderRadius: '14px', background: 'linear-gradient(135deg, #2563eb, #1d4ed8)', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 4px 12px rgba(37, 99, 235, 0.25)' }}>
-                  <Share2 size={24} />
-                </div>
-                <div>
-                  <h3 style={{ fontSize: '1.15rem', fontWeight: 800, color: '#0f172a', margin: 0 }}>Meta Lead Ads Integration</h3>
-                  <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '2px 0 0 0', fontWeight: 500 }}>
-                    Automatic real-time lead ingestion from Facebook & Instagram lead ad forms.
-                  </p>
-                </div>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <span style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '6px 14px',
-                  borderRadius: '20px',
-                  fontSize: '0.78rem',
-                  fontWeight: '800',
-                  backgroundColor: metaStatus?.configured ? '#d1fae5' : '#fef3c7',
-                  color: metaStatus?.configured ? '#047857' : '#d97706',
-                  border: metaStatus?.configured ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(217, 119, 6, 0.3)'
-                }}>
-                  <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: metaStatus?.configured ? '#10b981' : '#f59e0b' }} />
-                  {metaStatus?.configured ? 'CONNECTED & ACTIVE' : 'PENDING CONFIGURATION'}
-                </span>
-
-                <button 
-                  onClick={fetchMetaStatus} 
-                  className="btn btn-outline" 
-                  style={{ padding: '8px 14px', borderRadius: '10px', fontSize: '0.82rem', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '6px' }}
-                  title="Refresh Meta Webhook Status"
-                >
-                  <RefreshCw size={15} className={loadingMeta ? 'spin' : ''} />
-                  <span>Refresh</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Metrics Breakdown Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', marginTop: '20px' }}>
-              <div style={{ background: '#f8fafc', padding: '14px 16px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '600', display: 'block' }}>Facebook Page ID</span>
-                <span style={{ fontSize: '0.95rem', fontWeight: '800', color: '#0f172a', marginTop: '2px', display: 'block' }}>{metaStatus?.page_id || '1009988776655'}</span>
-              </div>
-              <div style={{ background: '#f8fafc', padding: '14px 16px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '600', display: 'block' }}>Graph API Version</span>
-                <span style={{ fontSize: '0.95rem', fontWeight: '800', color: '#2563eb', marginTop: '2px', display: 'block' }}>{metaStatus?.api_version || 'v26.0'}</span>
-              </div>
-              <div style={{ background: '#f8fafc', padding: '14px 16px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '600', display: 'block' }}>Total Meta Leads</span>
-                <span style={{ fontSize: '1.2rem', fontWeight: '800', color: '#059669', marginTop: '2px', display: 'block' }}>{metaStatus?.total_meta_leads || 2}</span>
-              </div>
-              <div style={{ background: '#f8fafc', padding: '14px 16px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: '600', display: 'block' }}>Last Webhook Activity</span>
-                <span style={{ fontSize: '0.82rem', fontWeight: '700', color: '#0f172a', marginTop: '4px', display: 'block' }}>
-                  {metaStatus?.last_webhook_received ? new Date(metaStatus.last_webhook_received).toLocaleString() : 'Active & Listening'}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Webhook Endpoint & Verify Token Card */}
-          <div className="content-card" style={{ borderRadius: '18px', padding: '24px' }}>
-            <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Zap size={20} style={{ color: '#2563eb' }} />
-              Webhook Connection Details
-            </h3>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', gap: '16px' }}>
-              <div className="form-group" style={{ margin: 0 }}>
-                <label style={{ fontSize: '0.82rem', fontWeight: '700', color: '#475569', marginBottom: '6px' }}>Webhook Callback URL</label>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input 
-                    type="text" 
-                    readOnly 
-                    value={webhookCallbackUrl}
-                    style={{ backgroundColor: '#f8fafc', fontWeight: '600', color: '#0f172a', fontSize: '0.84rem' }}
-                  />
-                  <button 
-                    type="button" 
-                    onClick={() => handleCopy(webhookCallbackUrl, 'url')}
-                    className="btn btn-outline"
-                    style={{ padding: '8px 14px', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem' }}
-                  >
-                    {copiedField === 'url' ? <Check size={16} style={{ color: '#10b981' }} /> : <Copy size={16} />}
-                    <span>{copiedField === 'url' ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="form-group" style={{ margin: 0 }}>
-                <label style={{ fontSize: '0.82rem', fontWeight: '700', color: '#475569', marginBottom: '6px' }}>Verify Token (META_VERIFY_TOKEN)</label>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input 
-                    type="text" 
-                    readOnly 
-                    value={apiSettings.metaVerifyToken}
-                    style={{ backgroundColor: '#f8fafc', fontWeight: '600', color: '#0f172a', fontSize: '0.84rem' }}
-                  />
-                  <button 
-                    type="button" 
-                    onClick={() => handleCopy(apiSettings.metaVerifyToken, 'token')}
-                    className="btn btn-outline"
-                    style={{ padding: '8px 14px', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem' }}
-                  >
-                    {copiedField === 'token' ? <Check size={16} style={{ color: '#10b981' }} /> : <Copy size={16} />}
-                    <span>{copiedField === 'token' ? 'Copied' : 'Copy'}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Setup Instructions Card */}
-          <div className="content-card" style={{ borderRadius: '18px', padding: '24px' }}>
-            <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <HelpCircle size={20} style={{ color: '#2563eb' }} />
-              Step-by-Step Meta Lead Ads Integration Setup Guide
-            </h3>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div style={{ background: '#f8fafc', padding: '16px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
-                  <span style={{ width: '24px', height: '24px', borderRadius: '50%', backgroundColor: '#2563eb', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.78rem', fontWeight: '800' }}>1</span>
-                  <strong style={{ color: '#0f172a', fontSize: '0.92rem' }}>Step 1: Set Environment Variables in backend/.env</strong>
-                </div>
-                <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '4px 0 10px 34px' }}>
-                  Add your Meta app credentials to <code>backend/.env</code> on your FastAPI server:
-                </p>
-                <div style={{ marginLeft: '34px' }}>
-                  <pre style={{ backgroundColor: '#0f172a', color: '#38bdf8', padding: '14px 16px', borderRadius: '10px', fontSize: '0.82rem', fontFamily: 'monospace', overflowX: 'auto', margin: 0, border: '1px solid #1e293b' }}>
-{`META_APP_ID=1009988776655
-META_APP_SECRET=your_meta_app_secret
-META_ACCESS_TOKEN=EAABb... (Long-Lived Page Access Token)
-META_VERIFY_TOKEN=wacrm_meta_verify_secret
-META_PAGE_ID=1009988776655
-META_API_VERSION=v26.0`}
-                  </pre>
-                </div>
-              </div>
-
-              <div style={{ background: '#f8fafc', padding: '16px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '6px' }}>
-                  <span style={{ width: '24px', height: '24px', borderRadius: '50%', backgroundColor: '#2563eb', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.78rem', fontWeight: '800' }}>2</span>
-                  <strong style={{ color: '#0f172a', fontSize: '0.92rem' }}>Step 2: Configure Webhooks in Meta Developer App</strong>
-                </div>
-                <ol style={{ paddingLeft: '54px', margin: '6px 0 0 0', fontSize: '0.84rem', color: '#475569', lineHeight: '1.6' }}>
-                  <li>Open <strong>Meta Developer Dashboard</strong> &rarr; Add <strong>Webhooks</strong> product to your app.</li>
-                  <li>Select <strong>Page</strong> object from the dropdown &rarr; Click <strong>Subscribe to this object</strong>.</li>
-                  <li>Paste Callback URL: <code>{webhookCallbackUrl}</code></li>
-                  <li>Paste Verify Token: <code>wacrm_meta_verify_secret</code></li>
-                  <li>Subscribe to the <strong>leadgen</strong> field event.</li>
-                </ol>
-              </div>
-
-              <div style={{ background: '#f8fafc', padding: '16px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justify: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <span style={{ width: '24px', height: '24px', borderRadius: '50%', backgroundColor: '#2563eb', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.78rem', fontWeight: '800' }}>3</span>
-                    <div>
-                      <strong style={{ color: '#0f172a', fontSize: '0.92rem' }}>Step 3: Generate Test Leads with Meta Testing Tool</strong>
-                      <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '2px 0 0 0' }}>
-                        Use Meta's official Lead Ads Testing tool to send live test webhooks directly into your CRM.
-                      </p>
-                    </div>
-                  </div>
-
-                  <a 
-                    href="https://developers.facebook.com/tools/lead-ads-testing/" 
-                    target="_blank" 
-                    rel="noreferrer" 
-                    className="btn btn-outline"
-                    style={{ padding: '8px 14px', fontSize: '0.82rem', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '6px', color: '#2563eb', borderColor: '#bfdbfe' }}
-                  >
-                    <span>Open Meta Lead Testing Tool</span>
-                    <ExternalLink size={15} />
-                  </a>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* TAB 2: GENERAL PREFERENCES */}
       {activeTab === 'general' && (
         <div className="content-card" style={{ borderRadius: '18px', padding: '28px', width: '100%' }}>
@@ -539,6 +348,25 @@ META_API_VERSION=v26.0`}
             <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0f172a', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Globe size={20} style={{ color: '#2563eb' }} /> Organization Preferences & Regional Settings
             </h3>
+
+            {generalLoading && (
+              <div style={{ marginBottom: '18px', color: '#64748b', fontSize: '0.88rem', fontWeight: 600 }}>
+                Loading saved organisation settings...
+              </div>
+            )}
+
+            {generalError && (
+              <div className="alert alert-danger" style={{ backgroundColor: '#fee2e2', color: '#991b1b', padding: '12px 16px', borderRadius: '10px', marginBottom: '20px', fontSize: '0.88rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <AlertCircle size={18} />
+                <span>{generalError}</span>
+              </div>
+            )}
+
+            {currentUser?.role !== 'ADMIN' && (
+              <div style={{ backgroundColor: '#f1f5f9', color: '#475569', padding: '10px 14px', borderRadius: '10px', marginBottom: '18px', fontSize: '0.84rem', fontWeight: 600 }}>
+                View only. Only System Administrators can save organisation settings.
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
               <div className="form-group" style={{ margin: 0 }}>
@@ -557,9 +385,9 @@ META_API_VERSION=v26.0`}
                     value={generalSettings.currency}
                     onChange={(e) => setGeneralSettings({ ...generalSettings, currency: e.target.value })}
                   >
-                    <option value="INR (₹)">INR (₹) - Indian Rupee</option>
-                    <option value="USD ($)">USD ($) - US Dollar</option>
-                    <option value="EUR (€)">EUR (€) - Euro</option>
+                    <option value="INR">INR (₹) - Indian Rupee</option>
+                    <option value="USD">USD ($) - US Dollar</option>
+                    <option value="EUR">EUR (€) - Euro</option>
                   </select>
                 </div>
 
@@ -598,9 +426,20 @@ META_API_VERSION=v26.0`}
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '28px', paddingTop: '18px', borderTop: '1px solid #e2e8f0' }}>
-              <button type="submit" className="btn btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={currentUser?.role !== 'ADMIN' || generalSaving || generalLoading}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  backgroundColor: currentUser?.role === 'ADMIN' ? '#2563eb' : '#94a3b8',
+                  cursor: currentUser?.role === 'ADMIN' && !generalSaving ? 'pointer' : 'not-allowed'
+                }}
+              >
                 <Save size={18} />
-                <span>Save General Settings</span>
+                <span>{generalSaving ? 'Saving Settings...' : 'Save General Settings'}</span>
               </button>
             </div>
           </form>
@@ -871,85 +710,73 @@ META_API_VERSION=v26.0`}
       {/* TAB 4: API & INTEGRATIONS */}
       {activeTab === 'api' && (
         <div className="content-card" style={{ borderRadius: '18px', padding: '28px', width: '100%' }}>
-          <form onSubmit={handleSave}>
-            <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0f172a', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Key size={20} style={{ color: '#2563eb' }} /> Third-Party API Credentials & Endpoints
-            </h3>
+          <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0f172a', marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Key size={20} style={{ color: '#2563eb' }} /> API Credentials & Integration Endpoints
+          </h3>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-              {/* WhatsApp API Section */}
-              <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
-                <h4 style={{ fontSize: '0.95rem', fontWeight: '700', color: '#0f172a', margin: '0 0 14px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <MessageCircle size={18} style={{ color: '#25d366' }} /> WhatsApp Business Cloud API
-                </h4>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px' }}>
-                  <div className="form-group" style={{ margin: 0 }}>
-                    <label style={{ fontSize: '0.82rem', fontWeight: '700', color: '#475569', marginBottom: '6px' }}>WhatsApp Access Token</label>
-                    <input 
-                      type="password" 
-                      value={apiSettings.whatsappApiKey}
-                      onChange={(e) => setApiSettings({ ...apiSettings, whatsappApiKey: e.target.value })}
-                    />
-                  </div>
-                  <div className="form-group" style={{ margin: 0 }}>
-                    <label style={{ fontSize: '0.82rem', fontWeight: '700', color: '#475569', marginBottom: '6px' }}>Phone Number ID</label>
-                    <input 
-                      type="text" 
-                      value={apiSettings.whatsappPhoneId}
-                      onChange={(e) => setApiSettings({ ...apiSettings, whatsappPhoneId: e.target.value })}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* IVR Section */}
-              <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
-                <h4 style={{ fontSize: '0.95rem', fontWeight: '700', color: '#0f172a', margin: '0 0 14px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <PhoneCall size={18} style={{ color: '#2563eb' }} /> Click-to-Call IVR Provider Endpoint
-                </h4>
-                <div className="form-group" style={{ margin: 0 }}>
-                  <label style={{ fontSize: '0.82rem', fontWeight: '700', color: '#475569', marginBottom: '6px' }}>FastAPI Backend Endpoint</label>
-                  <input 
-                    type="text" 
-                    value={apiSettings.ivrEndpoint}
-                    onChange={(e) => setApiSettings({ ...apiSettings, ivrEndpoint: e.target.value })}
-                  />
-                </div>
-              </div>
-
-              {/* SMTP Email Server */}
-              <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
-                <h4 style={{ fontSize: '0.95rem', fontWeight: '700', color: '#0f172a', margin: '0 0 14px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <Mail size={18} style={{ color: '#f59e0b' }} /> SMTP Email Delivery Server
-                </h4>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
-                  <div className="form-group" style={{ margin: 0 }}>
-                    <label style={{ fontSize: '0.82rem', fontWeight: '700', color: '#475569', marginBottom: '6px' }}>SMTP Host</label>
-                    <input 
-                      type="text" 
-                      value={apiSettings.smtpHost}
-                      onChange={(e) => setApiSettings({ ...apiSettings, smtpHost: e.target.value })}
-                    />
-                  </div>
-                  <div className="form-group" style={{ margin: 0 }}>
-                    <label style={{ fontSize: '0.82rem', fontWeight: '700', color: '#475569', marginBottom: '6px' }}>SMTP Port</label>
-                    <input 
-                      type="text" 
-                      value={apiSettings.smtpPort}
-                      onChange={(e) => setApiSettings({ ...apiSettings, smtpPort: e.target.value })}
-                    />
-                  </div>
-                </div>
-              </div>
+          <div style={{ display: 'flex', gap: '14px', alignItems: 'flex-start', background: '#eff6ff', border: '1px solid #bfdbfe', padding: '18px', borderRadius: '14px', marginBottom: '22px' }}>
+            <ShieldCheck size={24} style={{ color: '#2563eb', flexShrink: 0 }} />
+            <div>
+              <strong style={{ display: 'block', color: '#0f172a', fontSize: '0.95rem', marginBottom: '4px' }}>
+                Credentials are managed in the Integration Hub
+              </strong>
+              <p style={{ margin: 0, fontSize: '0.86rem', color: '#475569', lineHeight: 1.55 }}>
+                Access tokens, API keys, SMTP passwords and webhook secrets are never shown or stored on this
+                Settings page. Use the Integration Hub so every provider credential stays in one protected place
+                with save, test and audit history.
+              </p>
             </div>
+          </div>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '28px', paddingTop: '18px', borderTop: '1px solid #e2e8f0' }}>
-              <button type="submit" className="btn btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Save size={18} />
-                <span>Save API Credentials</span>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
+            <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
+              <h4 style={{ fontSize: '0.95rem', fontWeight: '700', color: '#0f172a', margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <MessageCircle size={18} style={{ color: '#25d366' }} /> WhatsApp Business Cloud API
+              </h4>
+              <p style={{ fontSize: '0.84rem', color: '#64748b', margin: '0 0 14px 0', lineHeight: 1.5 }}>
+                Access token, phone number ID and webhook verification live in Integration Hub &rarr; WhatsApp.
+              </p>
+              <button type="button" className="btn btn-outline" onClick={() => setActiveTab('integrations')} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: 700 }}>
+                Open Integration Hub <ExternalLink size={14} />
               </button>
             </div>
-          </form>
+
+            <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
+              <h4 style={{ fontSize: '0.95rem', fontWeight: '700', color: '#0f172a', margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Share2 size={18} style={{ color: '#2563eb' }} /> Meta Lead Ads
+              </h4>
+              <p style={{ fontSize: '0.84rem', color: '#64748b', margin: '0 0 14px 0', lineHeight: 1.5 }}>
+                App ID, app secret, page ID and verify token are configured from the Meta Lead Ads tab.
+              </p>
+              <button type="button" className="btn btn-outline" onClick={() => setActiveTab('meta')} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: 700 }}>
+                Open Meta Settings <ExternalLink size={14} />
+              </button>
+            </div>
+
+            <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
+              <h4 style={{ fontSize: '0.95rem', fontWeight: '700', color: '#0f172a', margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <PhoneCall size={18} style={{ color: '#2563eb' }} /> IVR & Click-to-Call
+              </h4>
+              <p style={{ fontSize: '0.84rem', color: '#64748b', margin: '0 0 14px 0', lineHeight: 1.5 }}>
+                Telephony provider credentials and callback endpoints are managed in the Integration Hub.
+              </p>
+              <button type="button" className="btn btn-outline" onClick={() => setActiveTab('integrations')} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: 700 }}>
+                Open Integration Hub <ExternalLink size={14} />
+              </button>
+            </div>
+
+            <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
+              <h4 style={{ fontSize: '0.95rem', fontWeight: '700', color: '#0f172a', margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Database size={18} style={{ color: '#f59e0b' }} /> SMTP & Other Services
+              </h4>
+              <p style={{ fontSize: '0.84rem', color: '#64748b', margin: '0 0 14px 0', lineHeight: 1.5 }}>
+                Email delivery and remaining provider credentials are configured centrally, not in this form.
+              </p>
+              <button type="button" className="btn btn-outline" onClick={() => setActiveTab('integrations')} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: 700 }}>
+                Open Integration Hub <ExternalLink size={14} />
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

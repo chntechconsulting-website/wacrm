@@ -1,8 +1,9 @@
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from database import get_db
+from config import settings
 from models.user import User
 from models.employee import Employee
 from pydantic import BaseModel
@@ -25,8 +26,45 @@ def find_user_by_login(login_input: str, db: Session) -> User:
         return db.query(User).filter(User.id == emp.user_id).first()
     return None
 
+
+def _request_is_https(request: Request) -> bool:
+    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or forwarded == "https"
+
+
+def _set_auth_cookie(response: Response, request: Request, access_token: str) -> None:
+    """Store the CRM JWT in a hardened, HttpOnly cookie.
+
+    The browser frontend never persists the token in localStorage, so an XSS
+    payload cannot read it. The API still accepts a Bearer token for native
+    mobile clients, but the web session is cookie-only.
+    """
+    response.set_cookie(
+        key="crm_token",
+        value=access_token,
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        httponly=True,
+        secure=_request_is_https(request),
+        samesite="lax",
+        path="/",
+    )
+
+
+def _clear_auth_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key="crm_token",
+        path="/",
+        httponly=True,
+        samesite="lax",
+    )
+
 @router.post("/login", response_model=TokenResponse)
-def login(request_data: LoginRequest, request: Request, db: Session = Depends(get_db)):
+def login(
+    request_data: LoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     login_str = request_data.username.strip()
     password = request_data.password
 
@@ -100,6 +138,8 @@ def login(request_data: LoginRequest, request: Request, db: Session = Depends(ge
 
     user_out = build_user_out(user, db)
 
+    _set_auth_cookie(response, request, access_token)
+
     return TokenResponse(
         access_token=access_token,
         token_type="bearer",
@@ -107,7 +147,12 @@ def login(request_data: LoginRequest, request: Request, db: Session = Depends(ge
     )
 
 @router.post("/token", response_model=TokenResponse)
-def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), request: Request = None, db: Session = Depends(get_db)):
+def login_for_access_token(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    request: Request = None,
+    response: Response = None,
+    db: Session = Depends(get_db),
+):
     login_str = form_data.username.strip()
     user = find_user_by_login(login_str, db)
     if not user or not verify_password(form_data.password, user.hashed_password):
@@ -155,6 +200,9 @@ def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), req
 
     user_out = build_user_out(user, db)
 
+    if request is not None and response is not None:
+        _set_auth_cookie(response, request, access_token)
+
     return TokenResponse(
         access_token=access_token,
         token_type="bearer",
@@ -166,7 +214,11 @@ def get_me(current_user: User = Depends(get_current_user), db: Session = Depends
     return build_user_out(current_user, db)
 
 @router.post("/logout")
-def logout(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def logout(
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     log_audit(
         db=db,
         user_id=current_user.id,
@@ -176,6 +228,7 @@ def logout(current_user: User = Depends(get_current_user), db: Session = Depends
         entity_id=current_user.id,
         details=f"User {current_user.username} logged out."
     )
+    _clear_auth_cookie(response)
     return {"message": "Logged out successfully"}
 
 class ChangePasswordRequest(BaseModel):

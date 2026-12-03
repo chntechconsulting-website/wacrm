@@ -1,3 +1,4 @@
+import hmac
 import logging
 from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, Depends, Query, Response, HTTPException, status
@@ -72,11 +73,17 @@ def verify_meta_webhook(
     """
     expected_verify_token = MetaConfig.get_verify_token()
 
-    if hub_mode == "subscribe" and hub_verify_token == expected_verify_token:
-        logger.info(f"Meta webhook challenge verified successfully for token: {hub_verify_token}")
+    if (
+        expected_verify_token
+        and hub_mode == "subscribe"
+        and hub_verify_token
+        and hmac.compare_digest(str(hub_verify_token), str(expected_verify_token))
+    ):
+        logger.info("Meta webhook challenge verified successfully")
         return Response(content=hub_challenge, media_type="text/plain", status_code=200)
 
-    logger.warning(f"Meta webhook verification failed! Received token: {hub_verify_token}, expected: {expected_verify_token}")
+    # Never log the offered or expected token: it is a webhook secret.
+    logger.warning("Meta webhook verification failed")
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Verification token mismatch."

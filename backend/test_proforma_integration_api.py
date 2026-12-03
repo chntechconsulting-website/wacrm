@@ -14,9 +14,11 @@ from database import get_db, SessionLocal
 from models.quotation import Quotation
 from models.customer import Customer
 from models.integration import IntegrationConfig
-from integrations.proforma.auth import DEFAULT_INTEGRATION_KEY
 
 client = TestClient(app)
+
+# Test-only credential. The application has no built-in integration key.
+TEST_INTEGRATION_KEY = "wacrm_test_proforma_integration_key"
 
 
 class TestProformaExternalIntegrationAPI(unittest.TestCase):
@@ -25,9 +27,11 @@ class TestProformaExternalIntegrationAPI(unittest.TestCase):
     """
 
     def setUp(self):
+        self._previous_integration_key = os.environ.get("CRM_EXTERNAL_API_KEY")
+        os.environ["CRM_EXTERNAL_API_KEY"] = TEST_INTEGRATION_KEY
         self.db = SessionLocal()
         self.valid_headers = {
-            "X-API-Key": DEFAULT_INTEGRATION_KEY,
+            "X-API-Key": TEST_INTEGRATION_KEY,
             "Content-Type": "application/json"
         }
         self.test_suffix = f"test_{int(datetime.now(timezone.utc).timestamp())}"
@@ -41,6 +45,10 @@ class TestProformaExternalIntegrationAPI(unittest.TestCase):
             self.db.rollback()
         finally:
             self.db.close()
+            if self._previous_integration_key is None:
+                os.environ.pop("CRM_EXTERNAL_API_KEY", None)
+            else:
+                os.environ["CRM_EXTERNAL_API_KEY"] = self._previous_integration_key
 
     def test_missing_auth_returns_401(self):
         """Verifies that requests without API key header are rejected with 401 Unauthorized."""

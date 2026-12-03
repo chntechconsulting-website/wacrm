@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import httpx
 import base64
 from datetime import datetime
@@ -101,19 +102,19 @@ def get_or_create_config(db: Session, integration_type: str) -> IntegrationConfi
                 "api_version": WhatsAppConfig.get_api_version()
             }
         elif itype == "IVR":
-            initial_status = "CONNECTED"
+            initial_status = "CONNECTED" if os.getenv("EXOTEL_API_KEY") else "NOT_CONNECTED"
             initial_data = {
                 "provider": "EXOTEL",
-                "account_id": "chntechnologies1",
-                "api_key": "87a53dbe68e08daf13602496e7c380f0d252ef4ae9b2f615",
-                "api_secret": "f1a423ea03db8834b9ea2bf8bfaea22f6b58030b89b6f02a",
+                "account_id": os.getenv("EXOTEL_ACCOUNT_SID", ""),
+                "api_key": os.getenv("EXOTEL_API_KEY", ""),
+                "api_secret": os.getenv("EXOTEL_API_TOKEN", ""),
                 "subdomain": "api.exotel.com",
                 "phone_number": ""
             }
         elif itype == "WEBSITE":
-            initial_status = "CONNECTED"
+            initial_status = "CONNECTED" if os.getenv("WEBSITE_LEADS_API_KEY") else "NOT_CONNECTED"
             initial_data = {
-                "api_key": "wacrm_site_api_key_2026",
+                "api_key": os.getenv("WEBSITE_LEADS_API_KEY", ""),
                 "allowed_domains": ["http://localhost:5173", "http://127.0.0.1:5173", "https://company.com"]
             }
 
@@ -287,25 +288,29 @@ def test_integration_connection(
         elif itype == "IVR":
             provider_name = config_data.get("provider", "EXOTEL").upper()
             if provider_name == "EXOTEL":
-                acc_sid = config_data.get("account_id") or "chntechnologies1"
-                api_key = config_data.get("api_key") or "87a53dbe68e08daf13602496e7c380f0d252ef4ae9b2f615"
-                api_secret = config_data.get("api_secret") or "f1a423ea03db8834b9ea2bf8bfaea22f6b58030b89b6f02a"
+                acc_sid = (config_data.get("account_id") or os.getenv("EXOTEL_ACCOUNT_SID") or "").strip()
+                api_key = (config_data.get("api_key") or os.getenv("EXOTEL_API_KEY") or "").strip()
+                api_secret = (config_data.get("api_secret") or os.getenv("EXOTEL_API_TOKEN") or "").strip()
                 subdomain = config_data.get("subdomain") or "api.exotel.com"
-                
-                url = f"https://{subdomain}/v1/Accounts/{acc_sid}.json"
-                user_pass = f"{api_key}:{api_secret}"
-                b64_auth = base64.b64encode(user_pass.encode("utf-8")).decode("utf-8")
-                headers = {"Authorization": f"Basic {b64_auth}"}
 
-                with httpx.Client(timeout=10.0) as client:
-                    resp = client.get(url, headers=headers)
-                    if resp.status_code == 200:
-                        success = True
-                        message = f"Exotel Telephony API connected & verified! Account SID: {acc_sid}"
-                    else:
-                        success = False
-                        err_detail = resp.text
-                        message = f"Exotel API Test Failed ({resp.status_code})"
+                if not acc_sid or not api_key or not api_secret:
+                    success = False
+                    message = "Exotel Account SID, API Key or API Token is missing. Add them in Settings -> Integrations."
+                else:
+                    url = f"https://{subdomain}/v1/Accounts/{acc_sid}.json"
+                    user_pass = f"{api_key}:{api_secret}"
+                    b64_auth = base64.b64encode(user_pass.encode("utf-8")).decode("utf-8")
+                    headers = {"Authorization": f"Basic {b64_auth}"}
+
+                    with httpx.Client(timeout=10.0) as client:
+                        resp = client.get(url, headers=headers)
+                        if resp.status_code == 200:
+                            success = True
+                            message = f"Exotel Telephony API connected & verified! Account SID: {acc_sid}"
+                        else:
+                            success = False
+                            err_detail = resp.text
+                            message = f"Exotel API Test Failed ({resp.status_code})"
             elif provider_name == "TWILIO":
                 acc_sid = config_data.get("account_id") or os.getenv("TWILIO_ACCOUNT_SID") or ""
                 auth_tok = config_data.get("api_secret") or config_data.get("api_key") or os.getenv("TWILIO_AUTH_TOKEN")
@@ -328,7 +333,7 @@ def test_integration_connection(
                             success = False
                             err_detail = resp.text
             elif provider_name in ["SMARTFLO", "TATA_SMARTFLO", "TATA", "TATASMARTFLO"]:
-                sf_api_key = config_data.get("api_key") or "62c5d471-63a3-43c9-a12e-d1da29d46f05"
+                sf_api_key = (config_data.get("api_key") or os.getenv("SMARTFLO_API_KEY") or "").strip()
                 if not sf_api_key:
                     success = False
                     message = "Tata Smartflo API Key is missing. Please provide your Smartflo API Key."

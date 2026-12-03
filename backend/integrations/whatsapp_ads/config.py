@@ -36,7 +36,7 @@ class WhatsAppAdConfig:
 
             fallback = WhatsAppConfig.get_verify_token()
         except Exception:
-            fallback = "wa_crm_verify_token_2026"
+            fallback = ""
         return _env("WHATSAPP_AD_VERIFY_TOKEN", "WHATSAPP_VERIFY_TOKEN", default=fallback)
 
     @staticmethod

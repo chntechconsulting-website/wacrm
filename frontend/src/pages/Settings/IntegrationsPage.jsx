@@ -636,7 +636,14 @@ const IntegrationsPage = () => {
   };
 
   const generateNewWebsiteKey = () => {
-    const randomKey = 'wacrm_site_' + Math.random().toString(36).substring(2, 10) + '_' + Date.now().toString(36);
+    // Website keys are bearer credentials: generate them with the browser's
+    // cryptographically secure RNG instead of Math.random().
+    const bytes = new Uint8Array(24);
+    window.crypto.getRandomValues(bytes);
+    const randomKey = 'wacrm_site_' + Array.from(
+      bytes,
+      (byte) => byte.toString(16).padStart(2, '0')
+    ).join('');
     handleConfigChange('api_key', randomKey);
     showToast('success', 'New Website API Key generated! Click Save to apply.');
   };
@@ -1132,7 +1139,7 @@ const IntegrationsPage = () => {
                           type={showSecrets.verify_token ? 'text' : 'password'} 
                           value={modalState.config.verify_token || ''} 
                           onChange={(e) => handleConfigChange('verify_token', e.target.value)}
-                          placeholder="wacrm_meta_verify_secret"
+                          placeholder="Enter the verify token configured in Meta"
                         />
                         <button type="button" className="toggle-secret-btn" onClick={() => toggleSecretVisibility('verify_token')}>
                           {showSecrets.verify_token ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -1196,7 +1203,7 @@ const IntegrationsPage = () => {
                           type={showSecrets.verify_token ? 'text' : 'password'} 
                           value={modalState.config.verify_token || ''} 
                           onChange={(e) => handleConfigChange('verify_token', e.target.value)}
-                          placeholder="wacrm_wa_verify_secret"
+                          placeholder="Enter a long random verify token"
                         />
                         <button type="button" className="toggle-secret-btn" onClick={() => toggleSecretVisibility('verify_token')}>
                           {showSecrets.verify_token ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -1678,7 +1685,7 @@ const IntegrationsPage = () => {
                               type={showSecrets.api_key ? 'text' : 'password'} 
                               value={modalState.config.api_key || ''} 
                               onChange={(e) => handleConfigChange('api_key', e.target.value)}
-                              placeholder="e.g. 62c5d471-63a3-43c9-a12e-d1da29d46f05"
+                              placeholder="Enter your Tata Smartflo API key"
                             />
                             <button type="button" className="toggle-secret-btn" onClick={() => toggleSecretVisibility('api_key')}>
                               {showSecrets.api_key ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -1799,7 +1806,7 @@ const IntegrationsPage = () => {
                             type="text" 
                             value={modalState.config.account_id || ''} 
                             onChange={(e) => handleConfigChange('account_id', e.target.value)}
-                            placeholder="e.g. chntechnologies1"
+                            placeholder="Enter your Exotel account SID"
                           />
                         </div>
 
@@ -1810,7 +1817,7 @@ const IntegrationsPage = () => {
                               type={showSecrets.api_key ? 'text' : 'password'} 
                               value={modalState.config.api_key || ''} 
                               onChange={(e) => handleConfigChange('api_key', e.target.value)}
-                              placeholder="e.g. 87a53dbe68e08daf..."
+                              placeholder="Enter your Exotel API key"
                             />
                             <button type="button" className="toggle-secret-btn" onClick={() => toggleSecretVisibility('api_key')}>
                               {showSecrets.api_key ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -1825,7 +1832,7 @@ const IntegrationsPage = () => {
                               type={showSecrets.api_secret ? 'text' : 'password'} 
                               value={modalState.config.api_secret || ''} 
                               onChange={(e) => handleConfigChange('api_secret', e.target.value)}
-                              placeholder="e.g. f1a423ea03db8834..."
+                              placeholder="Enter your Exotel API token"
                             />
                             <button type="button" className="toggle-secret-btn" onClick={() => toggleSecretVisibility('api_secret')}>
                               {showSecrets.api_secret ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -1945,7 +1952,7 @@ const IntegrationsPage = () => {
                           type={showSecrets.api_key ? 'text' : 'password'} 
                           value={modalState.config.api_key || ''} 
                           onChange={(e) => handleConfigChange('api_key', e.target.value)}
-                          placeholder="wacrm_site_api_key_2026"
+                          placeholder="Enter your website leads API key"
                         />
                         <button type="button" className="toggle-secret-btn" onClick={() => toggleSecretVisibility('api_key')}>
                           {showSecrets.api_key ? <EyeOff size={16} /> : <Eye size={16} />}

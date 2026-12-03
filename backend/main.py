@@ -49,6 +49,7 @@ from routers import (
     brochure_enquiries,
     followups,
     reports,
+    crm_settings,
     integrations,
     ivr,
     whatsapp,
@@ -170,6 +171,44 @@ app.add_middleware(
     expose_headers=["X-Superadmin-Password-Change"],
 )
 
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    """Apply browser hardening headers to every FastAPI response.
+
+    The reverse proxy should add the same headers to static frontend assets;
+    this middleware guarantees API, documentation and error responses cannot
+    silently regress when a proxy config changes.
+    """
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(), microphone=(self), geolocation=(self), payment=()",
+    )
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+
+    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if request.url.scheme == "https" or forwarded == "https":
+        response.headers.setdefault(
+            "Strict-Transport-Security",
+            "max-age=31536000; includeSubDomains",
+        )
+
+    path = request.url.path
+    if path in ("/docs", "/redoc", "/openapi.json"):
+        # Swagger UI loads its own scripts; keep framing locked without
+        # breaking the interactive documentation page.
+        response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+    else:
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        )
+    return response
+
 # Only tenant-bound signed URLs may read tenant-owned files. The old static
 # mount is gone; stale public links fail closed instead of exposing files.
 _MEDIA_OWNER_MODELS = {
@@ -251,6 +290,7 @@ app.include_router(customers.router, prefix=settings.API_V1_STR)
 app.include_router(brochure_enquiries.router, prefix=settings.API_V1_STR)
 app.include_router(followups.router, prefix=settings.API_V1_STR)
 app.include_router(reports.router, prefix=settings.API_V1_STR)
+app.include_router(crm_settings.router, prefix=settings.API_V1_STR)
 app.include_router(export.router, prefix=settings.API_V1_STR)
 app.include_router(integrations.router, prefix=settings.API_V1_STR)
 app.include_router(ivr.router, prefix=settings.API_V1_STR)

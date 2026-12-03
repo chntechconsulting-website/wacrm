@@ -14,6 +14,7 @@ from models.call_log import CallLog
 from models.activity import LeadActivity
 from models.quotation import Quotation
 from models.workflow import SupportHandoff
+from models.team import Team
 from services.auth import get_current_user
 from services.hierarchy_service import (
     normalize_role,
@@ -112,6 +113,174 @@ def _deal_key_for_transaction(transaction, by_doc_id, by_lead_id):
     if lead_id:
         return f"lead_{lead_id}"
     return f"invoice_{invoice_id}"
+
+
+def _parse_report_period(
+    start_date: Optional[str], end_date: Optional[str]
+) -> Dict[str, Any]:
+    """Parse the optional report period once, including its comparison window.
+
+    Both endpoints use the same half-open interval ``[start, end)`` so the
+    displayed date range, the row filters and the previous-period deltas can
+    never drift apart. Missing or invalid dates deliberately fall back to the
+    all-time view instead of silently applying a partial filter.
+    """
+    now = datetime.now()
+    if not start_date or not end_date:
+        return {
+            "start": None,
+            "end": None,
+            "previous_start": None,
+            "previous_end": None,
+            "label": f"All Time ({now.year})",
+            "has_period": False,
+        }
+    try:
+        start = datetime.strptime(str(start_date), "%Y-%m-%d")
+        end = datetime.strptime(str(end_date), "%Y-%m-%d") + timedelta(days=1)
+    except (TypeError, ValueError):
+        return {
+            "start": None,
+            "end": None,
+            "previous_start": None,
+            "previous_end": None,
+            "label": f"All Time ({now.year})",
+            "has_period": False,
+        }
+    if end <= start:
+        return {
+            "start": None,
+            "end": None,
+            "previous_start": None,
+            "previous_end": None,
+            "label": f"All Time ({now.year})",
+            "has_period": False,
+        }
+    span = end - start
+    return {
+        "start": start,
+        "end": end,
+        "previous_start": start - span,
+        "previous_end": start,
+        "label": (
+            f"{start.strftime('%b %d, %Y')} - "
+            f"{(end - timedelta(days=1)).strftime('%b %d, %Y')}"
+        ),
+        "has_period": True,
+    }
+
+
+def _delta_meta(
+    current: float,
+    previous: Optional[float],
+    previous_display: str,
+    has_period: bool,
+) -> Dict[str, Any]:
+    """Build an honest period-over-period delta, never a placeholder."""
+    if not has_period or previous is None:
+        return {
+            "change": None,
+            "is_increase": None,
+            "vs_label": "All-time view (select a date range to compare)",
+        }
+    if previous == 0:
+        change = "New" if current > 0 else "0.0%"
+        is_increase = current > 0
+    else:
+        percent = ((current - previous) / previous) * 100
+        change = f"{percent:+.1f}%"
+        is_increase = percent >= 0
+    return {
+        "change": change,
+        "is_increase": is_increase,
+        "vs_label": f"vs previous period ({previous_display})",
+    }
+
+
+def _team_member_ids(db: Session, manager_id: int) -> set:
+    """Manager plus every direct/indirect reportee."""
+    members = {manager_id}
+    queue = [manager_id]
+    while queue:
+        current = queue.pop(0)
+        for (reportee_id,) in (
+            db.query(Employee.id).filter(Employee.manager_id == current).all()
+        ):
+            if reportee_id in members:
+                continue
+            members.add(reportee_id)
+            queue.append(reportee_id)
+    return members
+
+
+def _narrow_scope_to_team(
+    db: Session, team: Optional[str], employee_ids: List[int]
+) -> List[int]:
+    """Resolve a Sales team name to the manager-led employee hierarchy.
+
+    The requested team is always intersected with the caller's authorised Sales
+    roster, so a crafted ``team`` query parameter can never widen visibility.
+    """
+    if not team or team.strip().lower() in {"", "all", "all teams"}:
+        return list(employee_ids)
+
+    team_row = (
+        db.query(Team)
+        .filter(
+            func.lower(Team.name) == team.strip().lower(),
+            func.upper(Team.department) == DEPT_SALES,
+            Team.status == "ACTIVE",
+        )
+        .first()
+    )
+    if not team_row:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unknown or inactive Sales team.",
+        )
+
+    members = _team_member_ids(db, team_row.manager_id)
+    narrowed = [employee_id for employee_id in employee_ids if employee_id in members]
+    if not narrowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Team is outside your authorized Sales scope.",
+        )
+    return narrowed
+
+
+def _sales_team_options(db: Session, employee_ids: List[int]) -> List[str]:
+    """Registered Sales teams visible to the caller, never a hardcoded list."""
+    options = ["All Teams"]
+    if not employee_ids:
+        return options
+    rows = (
+        db.query(Team.name)
+        .filter(
+            func.upper(Team.department) == DEPT_SALES,
+            Team.status == "ACTIVE",
+            Team.manager_id.in_(employee_ids),
+        )
+        .order_by(Team.name.asc())
+        .all()
+    )
+    for (name,) in rows:
+        if name and name not in options:
+            options.append(name)
+    return options
+
+
+def _lead_source_filters(lead_query) -> List[str]:
+    """Distinct lead sources actually present in the filtered dataset."""
+    rows = (
+        lead_query.with_entities(Lead.source)
+        .filter(Lead.source.isnot(None), Lead.source != "")
+        .distinct()
+        .order_by(Lead.source.asc())
+        .all()
+    )
+    return ["All Lead Sources"] + [source for (source,) in rows if source]
+
 
 
 def get_employee_for_user(user: User, db: Session) -> Optional[Employee]:
@@ -1034,6 +1203,7 @@ def sales_overview_report(
     """
     current_emp = get_employee_for_user(current_user, db)
     ensure_sales_report_access(current_user, current_emp, db)
+    period = _parse_report_period(start_date, end_date)
     lead_query = apply_lead_department_scope(
         db.query(Lead), current_user, db
     )
@@ -1046,6 +1216,10 @@ def sales_overview_report(
     sales_employee_ids = get_department_performance_employee_ids(
         db, current_user, DEPT_SALES
     )
+    # Narrow the authorised Sales roster to the requested registered team.
+    # This happens before every count, quote lookup and revenue summary, so the
+    # team filter can never leak another team's leads, documents or revenue.
+    sales_employee_ids = _narrow_scope_to_team(db, team, sales_employee_ids)
     sales_employee_names = (
         [
             name
@@ -1100,7 +1274,24 @@ def sales_overview_report(
             )
         lead_query = lead_query.filter(Lead.assigned_to == salesperson_id)
 
-    if source and source.strip() and source.lower() not in ["all", "all lead sources"]:
+    # The full team/salesperson scope before the report period. Keeping this
+    # query lets the previous-period KPIs use exactly the same permissions and
+    # filters instead of a looser company-wide count.
+    scoped_lead_query = lead_query
+    if period["start"] and period["end"]:
+        lead_query = lead_query.filter(
+            Lead.created_at >= period["start"],
+            Lead.created_at < period["end"],
+        )
+
+    # Filter options come from the same filtered dataset the report shows.
+    lead_source_filters = _lead_source_filters(lead_query)
+    _source_needle = (
+        source.strip().lower()
+        if source and source.strip() and source.lower() not in ["all", "all lead sources"]
+        else None
+    )
+    if _source_needle:
         lead_query = lead_query.filter(Lead.source.ilike(f"%{source.strip()}%"))
 
     # Shared won-sales summary. This includes confirmed paid invoices even when
@@ -1112,26 +1303,42 @@ def sales_overview_report(
     else:
         overview_employee_ids = list(sales_employee_ids)
         overview_include_unassigned = True
-    overview_sales = RevenueService.get_sales_summary(
-        db=db,
-        salesperson_id=salesperson_id if salesperson_id and salesperson_id > 0 else None,
-        employee_ids_filter=overview_employee_ids,
-        include_unassigned=overview_include_unassigned,
+
+    def _summary_for(period_start=None, period_end=None):
+        summary = RevenueService.get_sales_summary(
+            db=db,
+            start_date=period_start,
+            end_date=period_end,
+            salesperson_id=salesperson_id if salesperson_id and salesperson_id > 0 else None,
+            employee_ids_filter=overview_employee_ids,
+            include_unassigned=overview_include_unassigned,
+        )
+        converted = summary["converted_transactions"]
+        revenue = summary["revenue_transactions"]
+        if _source_needle:
+            converted = [
+                transaction
+                for transaction in converted
+                if _source_needle in (transaction.get("source") or "").lower()
+            ]
+            revenue = [
+                transaction
+                for transaction in revenue
+                if _source_needle in (transaction.get("source") or "").lower()
+            ]
+        return summary, converted, revenue
+
+    overview_sales, overview_converted_transactions, overview_revenue_transactions = (
+        _summary_for(period["start"], period["end"])
     )
-    overview_converted_transactions = overview_sales["converted_transactions"]
-    overview_revenue_transactions = overview_sales["revenue_transactions"]
-    if source and source.strip() and source.lower() not in ["all", "all lead sources"]:
-        source_needle = source.strip().lower()
-        overview_converted_transactions = [
-            transaction
-            for transaction in overview_converted_transactions
-            if source_needle in (transaction.get("source") or "").lower()
-        ]
-        overview_revenue_transactions = [
-            transaction
-            for transaction in overview_revenue_transactions
-            if source_needle in (transaction.get("source") or "").lower()
-        ]
+    previous_converted_transactions = []
+    previous_revenue_transactions = []
+    if period["has_period"]:
+        (
+            _previous_sales,
+            previous_converted_transactions,
+            previous_revenue_transactions,
+        ) = _summary_for(period["previous_start"], period["previous_end"])
 
     # Active DB Counts
     db_total_leads = lead_query.count()
@@ -1143,6 +1350,33 @@ def sales_overview_report(
     db_qualified = lead_query.filter(Lead.status.in_(["QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
     db_won = len(overview_converted_transactions)
     db_lost = lead_query.filter(Lead.status.in_(["LOST", "NOT_INTERESTED", "LOST_LEAD"])).count()
+
+    previous_counts = {
+        "total": 0,
+        "contacted": 0,
+        "interested": 0,
+        "qualified": 0,
+        "lost": 0,
+    }
+    if period["has_period"]:
+        previous_lead_query = scoped_lead_query.filter(
+            Lead.created_at >= period["previous_start"],
+            Lead.created_at < period["previous_end"],
+        )
+        if _source_needle:
+            previous_lead_query = previous_lead_query.filter(
+                Lead.source.ilike(f"%{source.strip()}%")
+            )
+        previous_counts = {
+            "total": previous_lead_query.count(),
+            "contacted": previous_lead_query.filter(or_(
+                Lead.status.in_(["ASSIGNED", "CONTACTED", "QUALIFIED", "INTERESTED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"]),
+                Lead.id.in_(db.query(CallLog.lead_id).filter(CallLog.lead_id.isnot(None)))
+            )).count(),
+            "interested": previous_lead_query.filter(Lead.status.in_(["INTERESTED", "QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count(),
+            "qualified": previous_lead_query.filter(Lead.status.in_(["QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count(),
+            "lost": previous_lead_query.filter(Lead.status.in_(["LOST", "NOT_INTERESTED", "LOST_LEAD"])).count(),
+        }
 
     # 1. Real KPIs from Database
     total_leads_val = db_total_leads
@@ -1164,77 +1398,130 @@ def sales_overview_report(
         round((won_val / total_leads_val) * 100, 1) if total_leads_val else 0.0
     )
 
+    previous_revenue_val = sum(
+        float(transaction.get("amount") or 0.0)
+        for transaction in previous_revenue_transactions
+    )
+    previous_won_val = len(previous_converted_transactions)
+    previous_total_leads = previous_counts["total"]
+    previous_conversion_rate = (
+        round((previous_won_val / previous_total_leads) * 100, 1)
+        if previous_total_leads
+        else 0.0
+    )
+
     kpis = {
         "total_leads": {
             "value": total_leads_val,
-            "change": "+12.5%",
-            "vs_label": "total leads in system",
-            "is_increase": True
+            **_delta_meta(
+                total_leads_val,
+                previous_total_leads,
+                f"{previous_total_leads:,}",
+                period["has_period"],
+            ),
         },
         "contacted": {
             "value": contacted_val,
-            "change": "+10.2%",
-            "vs_label": "contacted prospects",
-            "is_increase": True
+            **_delta_meta(
+                contacted_val,
+                previous_counts["contacted"],
+                f"{previous_counts['contacted']:,}",
+                period["has_period"],
+            ),
         },
         "interested": {
             "value": interested_val,
-            "change": "+15.3%",
-            "vs_label": "warm / interested leads",
-            "is_increase": True
+            **_delta_meta(
+                interested_val,
+                previous_counts["interested"],
+                f"{previous_counts['interested']:,}",
+                period["has_period"],
+            ),
         },
         "qualified": {
             "value": qualified_val,
-            "change": "+8.1%",
-            "vs_label": "qualified opportunities",
-            "is_increase": True
+            **_delta_meta(
+                qualified_val,
+                previous_counts["qualified"],
+                f"{previous_counts['qualified']:,}",
+                period["has_period"],
+            ),
         },
         "won_deals": {
             "value": won_val,
-            "change": "+18.1%",
-            "vs_label": "won & converted deals",
-            "is_increase": True
+            **_delta_meta(
+                won_val,
+                previous_won_val,
+                f"{previous_won_val:,}",
+                period["has_period"],
+            ),
         },
         "total_revenue": {
             "value": overview_revenue_val,
-            "change": "+0.0%",
-            "vs_label": f"{overview_payments_val} confirmed payments",
-            "is_increase": True
+            **_delta_meta(
+                overview_revenue_val,
+                previous_revenue_val,
+                f"₹{previous_revenue_val:,.0f}",
+                period["has_period"],
+            ),
         },
         "conversion_rate": {
             "value": overview_conversion_rate,
-            "change": "+0.0%",
-            "vs_label": "won deals / total leads",
-            "is_increase": True
+            **_delta_meta(
+                overview_conversion_rate,
+                previous_conversion_rate,
+                f"{previous_conversion_rate:.1f}%",
+                period["has_period"],
+            ),
         },
         "lost_deals": {
             "value": lost_val,
-            "change": "+5.9%",
-            "vs_label": "lost / not interested",
-            "is_increase": True
-        }
+            **_delta_meta(
+                lost_val,
+                previous_counts["lost"],
+                f"{previous_counts['lost']:,}",
+                period["has_period"],
+            ),
+        },
     }
 
-    # 2. Lead Trend Multi-series
+
+    # 2. Lead Trend Multi-series. Each point is a real bucket in the selected
+    # period; the old implementation plotted a running all-time total, which
+    # made every later point look larger regardless of actual activity.
     now = datetime.now()
+    trend_end = period["end"] or now
+    trend_start = period["start"] or (trend_end - timedelta(days=35))
+    trend_span = trend_end - trend_start
     trend_labels = []
     nl_series = []
     int_series = []
     qual_series = []
     won_series = []
-    for i in range(6, -1, -1):
-        d_point = now - timedelta(days=i * 5)
-        trend_labels.append(d_point.strftime("%b %d"))
-        d_end = d_point + timedelta(days=5)
-        c_nl = lead_query.filter(Lead.created_at <= d_end).count()
-        c_int = lead_query.filter(Lead.created_at <= d_end, Lead.status.in_(["INTERESTED", "QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
-        c_qual = lead_query.filter(Lead.created_at <= d_end, Lead.status.in_(["QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
+    for i in range(7):
+        bucket_start = trend_start + (trend_span * i / 7)
+        bucket_end = trend_start + (trend_span * (i + 1) / 7)
+        trend_labels.append(bucket_start.strftime("%b %d"))
+        c_nl = lead_query.filter(
+            Lead.created_at >= bucket_start,
+            Lead.created_at < bucket_end,
+        ).count()
+        c_int = lead_query.filter(
+            Lead.created_at >= bucket_start,
+            Lead.created_at < bucket_end,
+            Lead.status.in_(["INTERESTED", "QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"]),
+        ).count()
+        c_qual = lead_query.filter(
+            Lead.created_at >= bucket_start,
+            Lead.created_at < bucket_end,
+            Lead.status.in_(["QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"]),
+        ).count()
         c_won = sum(
             1
             for transaction in overview_converted_transactions
-            if not transaction.get("date")
-            or transaction.get("date") == datetime.min
-            or transaction.get("date") <= d_end
+            if transaction.get("date")
+            and transaction.get("date") != datetime.min
+            and bucket_start <= transaction.get("date") < bucket_end
         )
         nl_series.append(c_nl)
         int_series.append(c_int)
@@ -1369,11 +1656,9 @@ def sales_overview_report(
             "color": source_colors_palette[idx % len(source_colors_palette)]
         })
     if not leads_by_location:
-        leads_by_location = [
-            {"city": "Chennai", "count": max(1, int(total_leads_val * 0.5)), "percentage": 50.0, "color": "#3b82f6"},
-            {"city": "Coimbatore", "count": max(1, int(total_leads_val * 0.3)), "percentage": 30.0, "color": "#06b6d4"},
-            {"city": "Bangalore", "count": max(1, int(total_leads_val * 0.2)), "percentage": 20.0, "color": "#10b981"}
-        ]
+        # No city data is a valid result. Never fabricate a Chennai/Coimbatore
+        # split just to make the card look populated.
+        leads_by_location = []
 
     # 7. Real Top Salespersons (Leaderboard with authentic revenue)
     active_emps = (
@@ -1402,11 +1687,21 @@ def sales_overview_report(
             )["revenue"] += float(transaction.get("amount") or 0.0)
 
     for emp in active_emps:
-        emp_leads = db.query(Lead).filter(Lead.assigned_to == emp.id).count()
+        emp_lead_query = scoped_lead_query.filter(Lead.assigned_to == emp.id)
+        if period["has_period"]:
+            emp_lead_query = emp_lead_query.filter(
+                Lead.created_at >= period["start"],
+                Lead.created_at < period["end"],
+            )
+        if _source_needle:
+            emp_lead_query = emp_lead_query.filter(
+                Lead.source.ilike(f"%{source.strip()}%")
+            )
+        emp_leads = emp_lead_query.count()
         emp_stats = overview_emp_sales.get(emp.id, {})
         emp_won = emp_stats.get("won_deals", 0)
-        emp_qual = db.query(Lead).filter(Lead.assigned_to == emp.id, Lead.status.in_(["QUALIFIED", "TRIAL", "WON", "CONVERTED", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
-        emp_contacted = db.query(Lead).filter(Lead.assigned_to == emp.id, Lead.status.in_(["ASSIGNED", "CONTACTED", "QUALIFIED", "TRIAL", "WON", "CONVERTED", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
+        emp_qual = emp_lead_query.filter(Lead.status.in_(["QUALIFIED", "TRIAL", "WON", "CONVERTED", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
+        emp_contacted = emp_lead_query.filter(Lead.status.in_(["ASSIGNED", "CONTACTED", "QUALIFIED", "TRIAL", "WON", "CONVERTED", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
         emp_rev = emp_stats.get("revenue", 0.0)
 
         rate = f"{round((emp_won / emp_leads * 100), 1)}%" if emp_leads > 0 else "0.0%"
@@ -1516,9 +1811,8 @@ def sales_overview_report(
             "type": f_type
         })
     if not upcoming_followups:
-        upcoming_followups = [
-            {"time": "10:00 AM", "customer": "Follow-up Queue Clear", "salesperson": active_emps[0].name if active_emps else "Admin", "type": "Call"}
-        ]
+        # An empty queue is an honest result; do not invent a fake follow-up.
+        upcoming_followups = []
 
     # Filter Options
     salespersons_list = [{"id": 0, "name": "All Salespersons"}]
@@ -1526,7 +1820,7 @@ def sales_overview_report(
         salespersons_list.append({"id": emp.id, "name": emp.name})
 
     return {
-        "date_range": "Oct 1, 2026 - Oct 31, 2026",
+        "date_range": period["label"],
         "kpis": kpis,
         "lead_trend": lead_trend,
         "sales_funnel": funnel,
@@ -1537,9 +1831,9 @@ def sales_overview_report(
         "recent_deals": recent_deals,
         "upcoming_followups": upcoming_followups,
         "filter_options": {
-            "teams": ["All Teams", "Direct Sales", "Inside Sales", "Enterprise Growth", "Key Accounts"],
+            "teams": _sales_team_options(db, sales_employee_ids),
             "salespersons": salespersons_list,
-            "lead_sources": ["All Lead Sources", "Meta Ads", "Google Ads", "Website", "Referral", "Direct", "Others"]
+            "lead_sources": lead_source_filters,
         }
     }
 
@@ -1559,6 +1853,7 @@ def sales_revenue_report(
     """
     current_emp = get_employee_for_user(current_user, db)
     ensure_sales_report_access(current_user, current_emp, db)
+    period = _parse_report_period(start_date, end_date)
 
     # Permission scoping
     scope = get_user_view_scope(current_user, "reports", db)
@@ -1568,6 +1863,9 @@ def sales_revenue_report(
     sales_employee_ids = get_department_performance_employee_ids(
         db, current_user, DEPT_SALES
     )
+    # Narrow the authorised Sales roster before any quote/lead/revenue query,
+    # so a crafted team name can never widen visibility.
+    sales_employee_ids = _narrow_scope_to_team(db, team, sales_employee_ids)
     active_emps = (
         db.query(Employee)
         .filter(
@@ -1646,23 +1944,20 @@ def sales_revenue_report(
             ))
             lead_query = lead_query.filter(Lead.assigned_to == target_emp.id)
 
-    # Date Range Filter
+    # Date Range Filter (shared half-open parser used by Sales Overview too)
     now = datetime.now()
-    s_dt = None
-    e_dt = None
-    date_label = f"All Time ({now.year})"
-    if start_date and end_date:
-        try:
-            s_dt = datetime.strptime(start_date, "%Y-%m-%d")
-            e_dt = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)
-            quote_query = quote_query.filter(
-                func.coalesce(Quotation.issue_date, Quotation.created_at) >= s_dt,
-                func.coalesce(Quotation.issue_date, Quotation.created_at) < e_dt
-            )
-            lead_query = lead_query.filter(Lead.created_at >= s_dt, Lead.created_at < e_dt)
-            date_label = f"{s_dt.strftime('%b %d, %Y')} - {(e_dt - timedelta(days=1)).strftime('%b %d, %Y')}"
-        except Exception:
-            pass
+    s_dt = period["start"]
+    e_dt = period["end"]
+    date_label = period["label"]
+    scoped_quote_query = quote_query
+    if s_dt and e_dt:
+        quote_query = quote_query.filter(
+            func.coalesce(Quotation.issue_date, Quotation.created_at) >= s_dt,
+            func.coalesce(Quotation.issue_date, Quotation.created_at) < e_dt,
+        )
+        lead_query = lead_query.filter(
+            Lead.created_at >= s_dt, Lead.created_at < e_dt
+        )
 
     # Active salesperson / scope IDs filter for unified revenue computation.
     # Always a concrete Sales roster, never None (which would include every
@@ -1681,8 +1976,27 @@ def sales_revenue_report(
         # reports stay strictly limited to the logged-in salesperson.
         include_unassigned=(scope != "own"),
     )
-    won_transactions = sales_summary["transactions"]
     revenue_transactions = sales_summary["revenue_transactions"]
+
+    # Previous-period summary uses the exact same permission and salesperson
+    # filters, so deltas compare like with like instead of a looser count.
+    previous_sales_summary = None
+    previous_quote_query = None
+    if period["has_period"]:
+        previous_sales_summary = RevenueService.get_sales_summary(
+            db=db,
+            start_date=period["previous_start"],
+            end_date=period["previous_end"],
+            salesperson_id=salesperson_id,
+            employee_ids_filter=allowed_emp_ids,
+            include_unassigned=(scope != "own"),
+        )
+        previous_quote_query = scoped_quote_query.filter(
+            func.coalesce(Quotation.issue_date, Quotation.created_at)
+            >= period["previous_start"],
+            func.coalesce(Quotation.issue_date, Quotation.created_at)
+            < period["previous_end"],
+        )
 
     all_docs = quote_query.all()
     all_leads = lead_query.all()
@@ -1724,24 +2038,94 @@ def sales_revenue_report(
     paid_rev_val = sales_summary["collected_revenue"]
     payments_count = sales_summary["successful_payments_count"]
 
-    # Fetch active target from sales_targets table for current period, fallback to employee sum
+    # Monthly targets come from the SalesTarget table, falling back to the
+    # employee's configured monthly target. When neither exists the target is
+    # genuinely zero, not an invented ₹1,50,000 placeholder.
     from models.sales_target import SalesTarget
-    curr_target_records = db.query(SalesTarget).filter(
-        SalesTarget.employee_id.in_(allowed_emp_ids),
-        SalesTarget.period_type == "monthly",
-        SalesTarget.period_month == now.month,
-        SalesTarget.period_year == now.year
-    ).all()
-    if curr_target_records:
-        team_target = sum(float(t.target_amount or 0.0) for t in curr_target_records)
-    else:
-        active_targets = [e.monthly_target for e in active_emps if getattr(e, 'monthly_target', None)]
-        team_target = sum(active_targets) if active_targets else 150000.0
+
+    def _months_in_window(window_start, window_end):
+        months = []
+        cursor = datetime(window_start.year, window_start.month, 1)
+        while cursor < window_end:
+            months.append((cursor.year, cursor.month))
+            cursor = (cursor + timedelta(days=32)).replace(day=1)
+        return months
+
+    def _target_for_months(months):
+        total = 0.0
+        for year, month in months:
+            records = (
+                db.query(SalesTarget)
+                .filter(
+                    SalesTarget.employee_id.in_(allowed_emp_ids),
+                    SalesTarget.period_type == "monthly",
+                    SalesTarget.period_month == month,
+                    SalesTarget.period_year == year,
+                )
+                .all()
+            )
+            if records:
+                total += sum(float(t.target_amount or 0.0) for t in records)
+            else:
+                total += sum(
+                    float(getattr(e, "monthly_target", 0) or 0.0)
+                    for e in active_emps
+                )
+        return total
+
+    target_months = (
+        _months_in_window(period["start"], period["end"])
+        if period["has_period"]
+        else [(now.year, now.month)]
+    )
+    team_target = _target_for_months(target_months)
+
+    previous_team_target = 0.0
+    if period["has_period"]:
+        previous_team_target = _target_for_months(
+            _months_in_window(period["previous_start"], period["previous_end"])
+        )
 
     # Pipeline: sum of quotations / proformas in pipeline - strictly separate from actual revenue
     pipeline_val = sum(float(q.grand_total or 0.0) for q in pipeline_quotes)
 
     achieved_pct = round((total_rev_val / team_target) * 100, 1) if team_target > 0 else 0.0
+    previous_revenue_val = (
+        previous_sales_summary["total_revenue"]
+        if previous_sales_summary is not None
+        else None
+    )
+    previous_achieved_pct = None
+    if previous_team_target > 0 and previous_revenue_val is not None:
+        previous_achieved_pct = round(
+            (previous_revenue_val / previous_team_target) * 100, 1
+        )
+
+    # Previous open pipeline, grouped exactly like the current pipeline so a
+    # quote and its later proforma are only counted once.
+    previous_pipeline_val = None
+    if previous_sales_summary is not None:
+        previous_docs = previous_quote_query.all()
+        previous_groups = build_deal_groups(previous_docs)
+        previous_closed_lead_ids = {
+            transaction["lead_id"]
+            for transaction in previous_sales_summary["transactions"]
+            if transaction.get("lead_id")
+        }
+        previous_closed_invoice_ids = {
+            transaction["invoice_id"]
+            for transaction in previous_sales_summary["transactions"]
+            if transaction.get("invoice_id")
+        }
+        previous_pipeline_val = sum(
+            float(group.best_pipeline_document().grand_total or 0.0)
+            for group in open_pipeline_groups(
+                previous_groups,
+                previous_closed_lead_ids,
+                previous_closed_invoice_ids,
+            )
+            if group.best_pipeline_document() is not None
+        )
 
     def format_inr(amt):
         amt = float(amt or 0)
@@ -1750,14 +2134,36 @@ def sales_revenue_report(
             return f"₹{lakhs:.2f} L"
         return f"₹{int(amt):,}"
 
+    revenue_delta = _delta_meta(
+        total_rev_val,
+        previous_revenue_val,
+        format_inr(previous_revenue_val),
+        period["has_period"],
+    )
+    # Keep the payment basis alongside the honest period comparison. The old
+    # label said only "collected: ... · N payments", which hid whether any
+    # comparable previous period existed.
+    revenue_delta["vs_label"] = (
+        f"{revenue_delta['vs_label']} · collected: {format_inr(paid_rev_val)} · "
+        f"{payments_count} payment{'s' if payments_count != 1 else ''}"
+    )
+    pipeline_delta = _delta_meta(
+        pipeline_val,
+        previous_pipeline_val,
+        format_inr(previous_pipeline_val),
+        period["has_period"],
+    )
+    achievement_delta = _delta_meta(
+        achieved_pct,
+        previous_achieved_pct,
+        f"{previous_achieved_pct:.1f}%" if previous_achieved_pct is not None else "-",
+        period["has_period"],
+    )
+
     kpis = {
         "total_revenue": {
             "value": format_inr(total_rev_val),
-            "change": "+14.8%",
-            "vs_label": (
-                f"collected: {format_inr(paid_rev_val)} · "
-                f"{payments_count} payment{'s' if payments_count != 1 else ''}"
-            ),
+            **revenue_delta,
             "raw_val": round(total_rev_val / 100000.0, 2),
             "collected_revenue": format_inr(paid_rev_val),
             "collected_raw": round(paid_rev_val / 100000.0, 2),
@@ -1767,49 +2173,54 @@ def sales_revenue_report(
         "target": {
             "value": format_inr(team_target),
             "achieved_pct": min(100.0, achieved_pct),
-            "vs_label": f"{achieved_pct}% achieved",
+            "vs_label": (
+                f"{achieved_pct}% achieved"
+                if team_target > 0
+                else "No target assigned for this period"
+            ),
             "raw_val": round(team_target / 100000.0, 2)
         },
         "pipeline_value": {
             "value": format_inr(pipeline_val),
-            "change": "+10.2%",
-            "vs_label": "in active pipeline & proposals (separate)",
+            **pipeline_delta,
+            "vs_label": (
+                pipeline_delta["vs_label"]
+                if pipeline_delta["change"] is not None
+                else "in active pipeline & proposals (select a date range to compare)"
+            ),
             "raw_val": round(pipeline_val / 100000.0, 2)
         },
         "achievement": {
             "value": f"{achieved_pct}%",
-            "change": "+5.4%",
-            "vs_label": f"target: {format_inr(team_target)}",
+            **achievement_delta,
+            "vs_label": (
+                achievement_delta["vs_label"]
+                if achievement_delta["change"] is not None
+                else f"target: {format_inr(team_target)}"
+            ),
             "raw_val": achieved_pct
         }
     }
 
-    # 2. Monthly Trend (Past 6 Months) from Won Transactions
+    # 2. Monthly Trend (Past 6 Months) from the same revenue transactions as
+    # the headline KPI. Missing history shows zero; no synthetic target curve.
     trend_months = []
     trend_rev = []
     trend_tgt = []
     for i in range(5, -1, -1):
-        m_date = now - timedelta(days=i * 30)
-        m_label = m_date.strftime("%b %Y")
-        trend_months.append(m_label)
-        
-        m_txs = [
-            t for t in won_transactions
-            if t["date"] and t["date"].strftime("%b %Y") == m_label
-        ]
-        m_sum = sum(t["amount"] for t in m_txs)
+        cursor = (now.replace(day=1) - timedelta(days=i * 31)).replace(day=1)
+        next_cursor = (cursor + timedelta(days=32)).replace(day=1)
+        trend_months.append(cursor.strftime("%b %Y"))
+
+        m_sum = sum(
+            float(t["amount"] or 0.0)
+            for t in revenue_transactions
+            if t.get("date")
+            and t["date"] != datetime.min
+            and cursor <= t["date"] < next_cursor
+        )
         trend_rev.append(round(m_sum / 100000.0, 2))
-        
-        t_hist = db.query(SalesTarget).filter(
-            SalesTarget.employee_id.in_(allowed_emp_ids),
-            SalesTarget.period_type == "monthly",
-            SalesTarget.period_month == m_date.month,
-            SalesTarget.period_year == m_date.year
-        ).all()
-        if t_hist:
-            m_tgt_val = sum(float(t.target_amount or 0.0) for t in t_hist)
-        else:
-            m_tgt_val = team_target * (0.85 + 0.03 * (5 - i))
+        m_tgt_val = _target_for_months([(cursor.year, cursor.month)])
         trend_tgt.append(round(m_tgt_val / 100000.0, 2))
 
     monthly_trend = {
@@ -1823,7 +2234,7 @@ def sales_revenue_report(
     revenue_by_salesperson = []
     
     emp_map = {e.id: {"emp": e, "revenue": 0.0, "won_count": 0} for e in active_emps}
-    for t in won_transactions:
+    for t in revenue_transactions:
         eid = t.get("salesperson_id")
         # RevenueService is already filtered to the authorized Sales roster.
         # Never fall back to the first employee: that would attribute another
@@ -1921,7 +2332,9 @@ def sales_revenue_report(
             "color": source_colors.get(src_name, "#64748b")
         })
 
-    # 5. Deal Status by Revenue
+    # 5. Deal Status by Revenue. Only stages with real monetary documents are
+    # reported; earlier placeholder percentages fabricated Demo/Qualification
+    # amounts that did not exist in the database.
     won_sum = total_rev_val
     proposal_sum = sum(
         float(q.grand_total or 0.0)
@@ -1933,15 +2346,11 @@ def sales_revenue_report(
         for q in pipeline_quotes
         if document_stage(q) == STAGE_NEGOTIATION
     )
-    qualified_sum = round(pipeline_val * 0.25, 2)
-    demo_sum = round(pipeline_val * 0.15, 2)
 
     deal_status_by_revenue = [
         {"stage": "Won (Billed)", "amount": format_inr(won_sum), "val": round(won_sum / 100000.0, 2), "color": "#10b981"},
         {"stage": "Proposal Sent", "amount": format_inr(proposal_sum), "val": round(proposal_sum / 100000.0, 2), "color": "#3b82f6"},
         {"stage": "Negotiation", "amount": format_inr(negotiation_sum), "val": round(negotiation_sum / 100000.0, 2), "color": "#f59e0b"},
-        {"stage": "Demo", "amount": format_inr(demo_sum), "val": round(demo_sum / 100000.0, 2), "color": "#8b5cf6"},
-        {"stage": "Qualification", "amount": format_inr(qualified_sum), "val": round(qualified_sum / 100000.0, 2), "color": "#06b6d4"}
     ]
 
     # 6. Deal / Revenue Details Table (one row per deal, Won deals first)
@@ -2033,7 +2442,7 @@ def sales_revenue_report(
         "deal_status_by_revenue": deal_status_by_revenue,
         "deals_details": deals_details,
         "filter_options": {
-            "teams": ["All Teams", "Direct Sales", "Inside Sales", "Enterprise Growth"],
+            "teams": _sales_team_options(db, sales_employee_ids),
             "salespersons": salespersons_list
         }
     }

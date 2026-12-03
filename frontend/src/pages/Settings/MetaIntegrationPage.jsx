@@ -177,7 +177,6 @@ const MetaIntegrationPage = () => {
   };
 
   const webhookUrl = `${window.location.origin}/api/integrations/meta/webhook`;
-  const verifyToken = 'wacrm_meta_verify_secret';
   const totalLeads = pages.reduce((sum, p) => sum + (p.lead_count || 0), 0) || (metaStatus?.total_meta_leads || 0);
   const activeCount = pages.filter(p => p.status === 'CONNECTED').length;
 
@@ -484,16 +483,20 @@ const MetaIntegrationPage = () => {
 
             <div className="meta-setup-field">
               <label className="meta-setup-label">Verify Token (hub.verify_token)</label>
-              <div className="meta-input-group">
-                <input type="text" readOnly value={verifyToken} />
-                <button 
-                  type="button" 
-                  className="meta-btn-copy"
-                  onClick={() => handleCopy(verifyToken, 'verifyToken')}
-                >
-                  {copiedField === 'verifyToken' ? <Check size={14} style={{ color: '#10b981' }} /> : <Copy size={14} />}
-                  <span>{copiedField === 'verifyToken' ? 'Copied' : 'Copy'}</span>
-                </button>
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+                padding: '12px 14px',
+                background: '#f0fdf4',
+                border: '1px solid #bbf7d0',
+                borderRadius: '10px',
+              }}>
+                <ShieldCheck size={18} style={{ color: '#16a34a', flexShrink: 0 }} />
+                <span style={{ fontSize: '0.82rem', color: '#166534' }}>
+                  Configured in the <Link to="/settings/integrations">Integration Hub</Link>.
+                  The token is stored server-side and is never displayed here.
+                </span>
               </div>
             </div>
 

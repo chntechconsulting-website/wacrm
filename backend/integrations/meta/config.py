@@ -49,7 +49,9 @@ class MetaConfig:
         val = os.getenv("META_VERIFY_TOKEN") or settings.META_VERIFY_TOKEN
         if not val:
             val = MetaConfig._get_db_config().get("verify_token", "")
-        return val or "wacrm_meta_verify_secret"
+        # No public fallback: an unset token must fail webhook verification
+        # rather than accepting a secret that is committed to the repository.
+        return val
 
     @staticmethod
     def get_page_id() -> str:

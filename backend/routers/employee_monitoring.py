@@ -4,6 +4,7 @@ from sqlalchemy import func, or_, and_, desc
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timedelta, date
 
+from config import settings
 from database import get_db
 from models.user import User
 from models.employee import Employee
@@ -11,7 +12,7 @@ from models.lead import Lead, LeadAssignment, LeadStatusHistory
 from models.call_log import CallLog
 from models.followup import Followup
 from models.monitoring import EmployeeActivityLog, EmployeePresence, FieldVisit, MonitoringSetting
-from services.auth import get_current_user
+from services.auth import get_current_user, require_roles
 from services.business_development_service import (
     apply_call_log_department_scope,
     apply_employee_activity_department_scope,
@@ -34,7 +35,7 @@ from services.hierarchy_service import (
     ROLE_SALES_MANAGER,
 )
 from services.revenue_service import RevenueService
-from routers.ivr import resolve_recording_url
+from routers.ivr import resolve_recording_url, _absolute_media_url
 
 router = APIRouter(prefix="/employee-monitoring", tags=["Employee Monitoring"])
 
@@ -452,7 +453,9 @@ def get_all_employee_call_records(
         emp_role = c.employee.role if c.employee else "Agent"
         
         # Resolve real cloud recording URL for valid calls
-        rec_url = resolve_recording_url(c.recording_url, db) if (c.duration_seconds and c.duration_seconds > 0) else None
+        rec_url = _absolute_media_url(
+            resolve_recording_url(c.recording_url, db)
+        ) if (c.duration_seconds and c.duration_seconds > 0) else None
         
         result.append({
             "id": c.id,
@@ -512,7 +515,9 @@ def get_employee_call_history(
         lead_name = c.lead.name if c.lead else "Customer Prospect"
         emp_name = c.employee.name if c.employee else "Sales Executive"
         # Resolve real cloud recording URL for valid calls
-        rec_url = resolve_recording_url(c.recording_url, db) if (c.duration_seconds and c.duration_seconds > 0) else None
+        rec_url = _absolute_media_url(
+            resolve_recording_url(c.recording_url, db)
+        ) if (c.duration_seconds and c.duration_seconds > 0) else None
         result.append({
             "id": c.id,
             "lead_id": c.lead_id,
@@ -921,9 +926,16 @@ def get_employee_detail(
 @router.post("/seed-sample-data")
 def seed_monitoring_sample_data(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_roles(["ADMIN"]))
 ):
-    """Seed realistic sample data into monitoring, calls, leads, and presence tables."""
+    """Seed demo data into monitoring, calls, leads, and presence tables.
+
+    This is explicitly demo-only: it writes fabricated employees, calls and
+    leads, so it is disabled unless ENABLE_DEMO_SEED=true and is restricted to
+    organisation admins.
+    """
+    if not settings.ENABLE_DEMO_SEED:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     now = datetime.utcnow()
     
     # 1. Ensure sample employees exist
@@ -1031,7 +1043,9 @@ def seed_monitoring_sample_data(
             call_direction=direction,
             call_status=status_val,
             duration_seconds=duration,
-            recording_url="https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3" if duration > 0 else None,
+            # Demo calls must not point at third-party audio: a missing
+            # recording is honest, a fake one corrupts call-history trust.
+            recording_url=None,
             transcript=trans_text,
             ai_summary=summary_text,
             sentiment=sent_val,

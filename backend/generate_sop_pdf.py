@@ -181,8 +181,8 @@ def generate_pdf(output_paths):
     cred_table_data = [
         [Paragraph("Parameter", table_cell_bold), Paragraph("Value", table_cell_bold), Paragraph("Notes", table_cell_bold)],
         [Paragraph("Base URL", table_cell), Paragraph("<b>http://www.wapluscrm.in</b>", table_cell_code), Paragraph("Production endpoint", table_cell)],
-        [Paragraph("Header Option A", table_cell), Paragraph("<b>X-API-Key: wacrm_ext_live_8849204128f73a0e691823c91</b>", table_cell_code), Paragraph("Recommended header", table_cell)],
-        [Paragraph("Header Option B", table_cell), Paragraph("<b>Authorization: Bearer wacrm_ext_live_8849204128f73a0e691823c91</b>", table_cell_code), Paragraph("Standard OAuth Bearer format", table_cell)],
+        [Paragraph("Header Option A", table_cell), Paragraph("<b>X-API-Key: YOUR_CRM_EXTERNAL_API_KEY</b>", table_cell_code), Paragraph("Recommended header", table_cell)],
+        [Paragraph("Header Option B", table_cell), Paragraph("<b>Authorization: Bearer YOUR_CRM_EXTERNAL_API_KEY</b>", table_cell_code), Paragraph("Standard OAuth Bearer format", table_cell)],
         [Paragraph("Rate Limit", table_cell), Paragraph("<b>120 req / minute</b>", table_cell), Paragraph("Sliding window per IP/key (HTTP 429 on breach)", table_cell)],
         [Paragraph("Interactive Docs", table_cell), Paragraph("<b>http://www.wapluscrm.in/docs</b>", table_cell_code), Paragraph("Live Swagger sandbox to test endpoints", table_cell)]
     ]
@@ -270,7 +270,7 @@ def generate_pdf(output_paths):
     req_lines = [
         "POST /api/integrations/proforma HTTP/1.1",
         "Host: www.wapluscrm.in",
-        "X-API-Key: wacrm_ext_live_8849204128f73a0e691823c91",
+        "X-API-Key: YOUR_CRM_EXTERNAL_API_KEY",
         "X-Idempotency-Key: idem_req_20261017_001",
         "Content-Type: application/json",
         "",
@@ -360,7 +360,7 @@ def generate_pdf(output_paths):
         "  companyName: 'Acme Corp', contactPerson: 'Ravi', phone: '+91 9876543210',",
         "  lineItems: [{ name: 'WAHRMS Software', qty: 1, rate: 50000, gstRate: 0.18 }]",
         "}, {",
-        "  headers: { 'X-API-Key': 'wacrm_ext_live_8849204128f73a0e691823c91', 'Content-Type': 'application/json' }",
+        "  headers: { 'X-API-Key': 'YOUR_CRM_EXTERNAL_API_KEY', 'Content-Type': 'application/json' }",
         "});",
         "console.log('Invoice #:', response.data.proformaNumber, 'Grand Total:', response.data.authoritativeSummary.grandTotal);"
     ]
@@ -378,7 +378,7 @@ def generate_pdf(output_paths):
     story.append(Paragraph("<b>cURL (Terminal One-Liner):</b>", body_bold))
     curl_lines = [
         'curl -X POST "http://www.wapluscrm.in/api/integrations/proforma" \\',
-        '  -H "X-API-Key: wacrm_ext_live_8849204128f73a0e691823c91" \\',
+        '  -H "X-API-Key: YOUR_CRM_EXTERNAL_API_KEY" \\',
         '  -H "Content-Type: application/json" \\',
         '  -d \'{"companyName":"Test Client","contactPerson":"Ravi","phone":"9876543210","lineItems":[{"name":"WAHRMS","rate":50000,"qty":1,"gstRate":0.18}]}\''
     ]
@@ -397,7 +397,7 @@ def generate_pdf(output_paths):
     story.append(Paragraph("8. HTTP Status Codes & Troubleshooting", h1_style))
     err_data = [
         [Paragraph("HTTP Code", table_cell_bold), Paragraph("Error / Cause", table_cell_bold), Paragraph("Action Required", table_cell_bold)],
-        [Paragraph("401", table_cell_code), Paragraph("Missing server-to-server authentication...", table_cell), Paragraph("Add header <code>X-API-Key: wacrm_ext_live_8849204128f73a0e691823c91</code>", table_cell)],
+        [Paragraph("401", table_cell_code), Paragraph("Missing server-to-server authentication...", table_cell), Paragraph("Add header <code>X-API-Key: YOUR_CRM_EXTERNAL_API_KEY</code>", table_cell)],
         [Paragraph("403", table_cell_code), Paragraph("Invalid API key or unauthorized credential", table_cell), Paragraph("Verify API key characters. Check for trailing whitespace or typos.", table_cell)],
         [Paragraph("422", table_cell_code), Paragraph("Validation error (missing company/items)", table_cell), Paragraph("Ensure <code>companyName</code> or <code>contactPerson</code> and <code>lineItems</code> are non-empty.", table_cell)],
         [Paragraph("429", table_cell_code), Paragraph("Rate limit exceeded (120 req/min)", table_cell), Paragraph("Reduce call frequency or implement exponential backoff.", table_cell)]

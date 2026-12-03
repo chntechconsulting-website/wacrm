@@ -1,3 +1,4 @@
+import hmac
 import logging
 import httpx
 from typing import Dict, Any, Optional
@@ -136,6 +137,11 @@ class MetaWhatsAppCloudProvider(BaseWhatsAppProvider):
 
     def verify_webhook(self, mode: str, token: str, challenge: str) -> Optional[str]:
         expected_token = WhatsAppConfig.get_verify_token()
-        if mode == "subscribe" and token == expected_token:
+        if (
+            expected_token
+            and mode == "subscribe"
+            and token
+            and hmac.compare_digest(str(token), str(expected_token))
+        ):
             return challenge
         return None

@@ -5,7 +5,9 @@ from sqlalchemy.orm import Session
 from models.integration import IntegrationConfig
 
 DEFAULT_WAQUOTE_BASE_URL = "https://waquote.chnindia.com"
-DEFAULT_WAQUOTE_API_KEY = "ed_live_e7c33a36531eeb16290b183b7f6a90e40da8e6f6f8d81efc"
+# No built-in credential: configure WAQUOTE_API_KEY in the environment or save
+# it in the Integration Hub. An unset key makes the integration fail closed.
+DEFAULT_WAQUOTE_API_KEY = ""
 
 class WAQuoteConfig:
     """

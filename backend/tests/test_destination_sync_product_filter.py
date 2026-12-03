@@ -248,6 +248,13 @@ class TestDestinationSyncServiceProductExclusion(unittest.TestCase):
                 db.commit()
             db.close()
 
+    @patch.dict(
+        os.environ,
+        {
+            "DESTINATION_ERP_BASE_URL": "https://erp.test",
+            "DESTINATION_ERP_API_KEY": "test-destination-key",
+        },
+    )
     @patch("httpx.Client")
     def test_wahrms_only_document_triggers_sync_with_idempotency(self, mock_client_cls):
         """Pure WAHRMS documents must be synchronized with idempotency key and licence count."""

@@ -34,7 +34,6 @@ import models  # noqa: E402,F401 - registers every table on Base.metadata
 import services.activity_visibility_service  # noqa: E402,F401 - listeners
 from config import settings  # noqa: E402
 from database import Base, get_db  # noqa: E402
-from integrations.proforma.auth import DEFAULT_INTEGRATION_KEY  # noqa: E402
 from main import app  # noqa: E402
 from models.audit_log import AuditLog  # noqa: E402
 from models.customer import Customer  # noqa: E402
@@ -46,6 +45,11 @@ from models.quotation import Quotation  # noqa: E402
 from models.user import User  # noqa: E402
 from models.workflow import FinanceHandoff, SupportHandoff  # noqa: E402
 from services.auth import get_current_user  # noqa: E402
+
+
+# Test-only credential. The application has no built-in integration key, so the
+# suite configures one through the same environment variable production uses.
+TEST_INTEGRATION_KEY = "wacrm_test_proforma_integration_key"
 
 
 class ProformaPaymentModeWorkflowTests(unittest.TestCase):
@@ -66,6 +70,8 @@ class ProformaPaymentModeWorkflowTests(unittest.TestCase):
         shutil.rmtree(cls.upload_dir, ignore_errors=True)
 
     def setUp(self):
+        self._previous_integration_key = os.environ.get("CRM_EXTERNAL_API_KEY")
+        os.environ["CRM_EXTERNAL_API_KEY"] = TEST_INTEGRATION_KEY
         Base.metadata.drop_all(bind=self.engine)
         Base.metadata.create_all(bind=self.engine)
         self.Session = sessionmaker(
@@ -77,11 +83,15 @@ class ProformaPaymentModeWorkflowTests(unittest.TestCase):
         self.client = TestClient(app)
         self._as(self.admin_user)
         self.integration_headers = {
-            "X-API-Key": DEFAULT_INTEGRATION_KEY,
+            "X-API-Key": TEST_INTEGRATION_KEY,
             "Content-Type": "application/json",
         }
 
     def tearDown(self):
+        if self._previous_integration_key is None:
+            os.environ.pop("CRM_EXTERNAL_API_KEY", None)
+        else:
+            os.environ["CRM_EXTERNAL_API_KEY"] = self._previous_integration_key
         app.dependency_overrides.pop(get_db, None)
         app.dependency_overrides.pop(get_current_user, None)
         self.client.close()

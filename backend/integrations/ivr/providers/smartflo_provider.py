@@ -22,7 +22,7 @@ class SmartfloIVRProvider(BaseIVRProvider):
 
     def __init__(
         self,
-        api_key: str = "62c5d471-63a3-43c9-a12e-d1da29d46f05",
+        api_key: str = "",
         api_token: str = "",
         caller_id: str = "",
         api_url: str = "https://api-smartflo.tatateleservices.com/v1/click_to_call"

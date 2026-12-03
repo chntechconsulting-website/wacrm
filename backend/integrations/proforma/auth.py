@@ -14,8 +14,10 @@ from models.integration import IntegrationConfig
 
 logger = logging.getLogger("proforma_api_auth")
 
-# Default developer fallback key (used if no environment variable or DB config is set)
-DEFAULT_INTEGRATION_KEY = "wacrm_ext_live_8849204128f73a0e691823c91"
+# External integrations must supply their own credential through an environment
+# variable or the Integration Hub. There is deliberately no built-in key: when
+# nothing is configured, server-to-server calls are rejected (fail closed).
+DEFAULT_INTEGRATION_KEY = ""
 
 # In-memory sliding window rate limiter: client_id -> list of timestamps
 _RATE_LIMIT_BUCKETS = defaultdict(list)
@@ -40,7 +42,7 @@ def get_authorized_keys(db: Optional[Session] = None) -> list:
     Checks:
     1. Environment variables: CRM_EXTERNAL_API_KEY, INTEGRATION_API_KEY, DESTINATION_ERP_API_KEY, WAQUOTE_API_KEY
     2. Database IntegrationConfig: EXTERNAL_API, PROFORMA_API, DESTINATION_ERP, WAQUOTE
-    3. Default system fallback
+    3. No built-in fallback: unconfigured installations reject external calls
     """
     keys = []
     
@@ -68,10 +70,8 @@ def get_authorized_keys(db: Optional[Session] = None) -> list:
         except Exception as e:
             logger.warning(f"Error reading integration keys from DB: {e}")
 
-    # 3. Default fallback if nothing configured
-    if not keys:
-        keys.append(DEFAULT_INTEGRATION_KEY)
-
+    # 3. No default fallback. An installation with no configured key rejects
+    # every external call instead of accepting a credential shipped in source.
     return list(set(keys))
 
 

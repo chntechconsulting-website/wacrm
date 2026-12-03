@@ -803,12 +803,39 @@ class FinanceService:
         Generates and saves a statutory Tax Invoice in the CRM database.
         Calculates CGST, SGST, IGST, subtotal, and round off.
         """
-        # Next sequence number
-        last_inv = db.query(Quotation).filter(
-            Quotation.doc_type == "invoice"
-        ).order_by(desc(Quotation.id)).first()
-        seq = (last_inv.id + 1) if last_inv else 1
-        invoice_number = data.get("invoice_number") or f"CHN/INV/26/{seq:04d}"
+        # Next sequence number. Numbering is derived from the existing document
+        # numbers for the current year, not from the row id: quoting/proforma
+        # rows used to push the first invoice to 0002. Existing numbers are
+        # scanned and any collision is skipped so the series stays continuous.
+        year_suffix = datetime.utcnow().strftime("%y")
+        invoice_prefix = f"CHN/INV/{year_suffix}/"
+        existing_numbers = [
+            number
+            for (number,) in db.query(Quotation.doc_number)
+            .filter(
+                Quotation.doc_type == "invoice",
+                Quotation.doc_number.like(f"{invoice_prefix}%"),
+            )
+            .all()
+            if number
+        ]
+        max_seq = 0
+        for number in existing_numbers:
+            tail = str(number).rsplit("/", 1)[-1]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+        seq = max_seq + 1
+
+        invoice_number = data.get("invoice_number")
+        if not invoice_number:
+            invoice_number = f"{invoice_prefix}{seq:04d}"
+            while (
+                db.query(Quotation.id)
+                .filter(Quotation.doc_number == invoice_number)
+                .first()
+            ):
+                seq += 1
+                invoice_number = f"{invoice_prefix}{seq:04d}"
 
         # Subtotal calculation from line items
         line_items = data.get("line_items") or []

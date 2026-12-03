@@ -25,9 +25,9 @@ export const FollowupReminderProvider = ({ children }) => {
   const alarmIntervalRef = useRef(null);
 
   const fetchActiveReminders = useCallback(async () => {
-    // Only fetch if authenticated and user session exists
-    const token = localStorage.getItem('crm_token');
-    if (!token || !user || isMetaReviewer) {
+    // Only fetch if authenticated and user session exists. Authentication is
+    // carried by the HttpOnly cookie, so there is no token to read here.
+    if (!user || isMetaReviewer) {
       setActiveReminders([]);
       return;
     }

@@ -21,7 +21,10 @@ from services.tenant_entitlements import (
     module_for_path,
 )
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(
+    tokenUrl=f"{settings.API_V1_STR}/auth/login",
+    auto_error=False,
+)
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     try:
@@ -109,9 +112,19 @@ def get_user_from_token(
 
 def get_current_user(
     request: Request,
-    token: str = Depends(oauth2_scheme),
+    token: Optional[str] = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ) -> User:
+    # Native mobile clients keep using Authorization: Bearer. The web frontend
+    # sends no JavaScript-readable token at all; its HttpOnly cookie is read
+    # here, so an XSS payload cannot exfiltrate the session.
+    token = token or request.cookies.get("crm_token")
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate authentication token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return get_user_from_token(token, db, request=request)
 
 def require_admin(current_user: User = Depends(get_current_user)):

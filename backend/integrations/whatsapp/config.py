@@ -105,7 +105,9 @@ class WhatsAppConfig:
         val = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
         if not val:
             val = WhatsAppConfig._get_db_config().get("verify_token", "")
-        return val or "wa_crm_verify_token_2026"
+        # Never fall back to a known, committed token. Verification fails
+        # closed until an operator configures a real secret.
+        return val
 
     @staticmethod
     def get_api_version() -> str:

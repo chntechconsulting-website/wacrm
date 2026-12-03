@@ -11,6 +11,7 @@ from models.trial_reminder import TrialReminderDelivery
 from models.call_log import CallLog
 from models.whatsapp import Conversation, WhatsAppMessage
 from models.integration import IntegrationConfig, IntegrationLog
+from models.crm_setting import CrmSetting
 from models.audit_log import AuditLog
 from models.monitoring import EmployeeActivityLog, EmployeePresence, FieldVisit, MonitoringSetting
 from models.deletion_request import DeletionRequest
@@ -105,6 +106,7 @@ __all__ = [
     "WhatsAppMessage",
     "IntegrationConfig",
     "IntegrationLog",
+    "CrmSetting",
     "AuditLog",
     "EmployeeActivityLog",
     "EmployeePresence",

@@ -40,6 +40,7 @@ from database import Base
 from models.audit_log import AuditLog
 from models.customer import Customer
 from models.employee import Employee
+from models.finance import Payment
 from models.lead import Lead, LeadStatusHistory
 from models.notification import Notification
 from models.user import User
@@ -281,6 +282,21 @@ class PaymentConfirmedWonConversionTests(unittest.TestCase):
             .count()
         )
         self.assertEqual(won_history, 1)
+
+        # The verified receipt is reconciled into the Finance payment ledger.
+        # One handoff produces exactly one Payment row, linked to the invoice
+        # and the handoff so the dashboard never counts the deal twice.
+        ledger_rows = (
+            self.db.query(Payment)
+            .filter(Payment.finance_handoff_id == handoff.id)
+            .all()
+        )
+        self.assertEqual(len(ledger_rows), 1)
+        self.assertEqual(float(ledger_rows[0].amount), 100000.0)
+        self.assertEqual(ledger_rows[0].status, "PAID")
+        self.assertEqual(ledger_rows[0].payment_method, "BANK_TRANSFER")
+        self.assertEqual(ledger_rows[0].lead_id, lead.id)
+        self.assertIsNotNone(ledger_rows[0].invoice_id)
 
     # ------------------------------------------------------------------
     # 2. Exact persistent notification and recipient scope

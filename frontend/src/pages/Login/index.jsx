@@ -98,7 +98,7 @@ const Login = () => {
   useEffect(() => {
     // If user is already authenticated, redirect immediately without showing
     // the login form. Reviewers never land on the real CRM dashboard.
-    if (user && localStorage.getItem('crm_token')) {
+    if (user) {
       navigate(homePathForUser(user), { replace: true });
     }
   }, [user, navigate]);

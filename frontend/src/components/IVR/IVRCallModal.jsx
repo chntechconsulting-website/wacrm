@@ -199,10 +199,11 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
     setEndingCall(true);
     try {
       const finalDuration = timerSeconds || activeCall.duration_seconds || 0;
+      // Do not fabricate a recording URL here. Real recordings are written by
+      // the IVR provider callback; sending a demo MP3 would overwrite it.
       const res = await API.post(`/ivr/calls/${activeCall.id || activeCall.provider_call_id}/update-status`, {
         call_status: 'COMPLETED',
         duration_seconds: finalDuration,
-        recording_url: `https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3`,
         notes: callNotes
       });
 

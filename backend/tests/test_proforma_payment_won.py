@@ -36,7 +36,11 @@ from models.notification import Notification  # noqa: E402
 from models.quotation import Quotation  # noqa: E402
 from models.user import User  # noqa: E402
 from models.workflow import FinanceHandoff, SupportHandoff  # noqa: E402
-from integrations.proforma.auth import DEFAULT_INTEGRATION_KEY  # noqa: E402
+
+
+# Test-only credential. The application has no built-in integration key, so the
+# suite configures one through the same environment variable production uses.
+TEST_INTEGRATION_KEY = "wacrm_test_proforma_integration_key"
 
 
 class ProformaPaymentWonTests(unittest.TestCase):
@@ -53,6 +57,8 @@ class ProformaPaymentWonTests(unittest.TestCase):
         )
 
     def setUp(self):
+        self._previous_integration_key = os.environ.get("CRM_EXTERNAL_API_KEY")
+        os.environ["CRM_EXTERNAL_API_KEY"] = TEST_INTEGRATION_KEY
         # The in-memory engine uses a single shared connection (StaticPool),
         # so reset the schema for every test to keep them isolated.
         Base.metadata.drop_all(bind=self.engine)
@@ -62,11 +68,15 @@ class ProformaPaymentWonTests(unittest.TestCase):
         app.dependency_overrides[get_db] = self._override_db
         self.client = TestClient(app)
         self.headers = {
-            "X-API-Key": DEFAULT_INTEGRATION_KEY,
+            "X-API-Key": TEST_INTEGRATION_KEY,
             "Content-Type": "application/json",
         }
 
     def tearDown(self):
+        if self._previous_integration_key is None:
+            os.environ.pop("CRM_EXTERNAL_API_KEY", None)
+        else:
+            os.environ["CRM_EXTERNAL_API_KEY"] = self._previous_integration_key
         app.dependency_overrides.pop(get_db, None)
         self.client.close()
         self.db.close()

@@ -4,7 +4,9 @@ Isolated in-memory SQLite only. These tests cover the two sources of truth the
 Finance dashboard must reconcile:
 
 * Payment ledger rows (manual / gateway payments)
-* Workflow-confirmed invoices and Finance handoffs (no Payment row is created)
+* Workflow-confirmed invoices and Finance handoffs. A confirmed handoff now
+  also writes one Payment row, linked to the invoice and handoff. The dashboard
+  treats that Payment as the receipt and skips the invoice/handoff it covers.
 
 The same deal must never be counted twice.
 """

@@ -24,7 +24,7 @@ class QuoteTaskConfig:
             "base_url": os.getenv("QUOTETASK_BASE_URL", "https://api.quotetask.app"),
             "api_key": os.getenv("QUOTETASK_API_KEY", ""),
             "company_id": os.getenv("QUOTETASK_COMPANY_ID", "default_company"),
-            "webhook_secret": os.getenv("QUOTETASK_WEBHOOK_SECRET", "qt_webhook_sec_secret123")
+            "webhook_secret": os.getenv("QUOTETASK_WEBHOOK_SECRET", "")
         }
 
     @staticmethod
@@ -45,7 +45,8 @@ class QuoteTaskConfig:
     @staticmethod
     def get_webhook_secret(db: Optional[Session] = None) -> str:
         data = QuoteTaskConfig.get_config_data(db)
-        return data.get("webhook_secret") or "qt_webhook_sec_secret123"
+        # No built-in secret: an unset value rejects unverifiable webhooks.
+        return data.get("webhook_secret") or os.getenv("QUOTETASK_WEBHOOK_SECRET", "")
 
     @staticmethod
     def is_configured(db: Optional[Session] = None) -> bool:

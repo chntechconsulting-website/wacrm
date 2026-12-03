@@ -12,14 +12,11 @@ import {
   XCircle,
   X,
   Calendar,
-  Filter,
   RefreshCw,
   PhoneCall,
   Video,
   MessageCircle,
   Mail,
-  ChevronDown,
-  ArrowUpRight,
   TrendingUp,
   LayoutDashboard
 } from 'lucide-react';
@@ -33,33 +30,55 @@ const SalesOverviewReport = () => {
   const [selectedTeam, setSelectedTeam] = useState('All Teams');
   const [selectedSalesperson, setSelectedSalesperson] = useState(0);
   const [selectedSource, setSelectedSource] = useState('All Lead Sources');
-  const [dateRange, setDateRange] = useState('Oct 01, 2026 - Oct 31, 2026');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
 
   const hasActiveFilters = Boolean(
     (selectedTeam && selectedTeam !== 'All Teams') ||
     (selectedSalesperson && selectedSalesperson !== 0) ||
-    (selectedSource && selectedSource !== 'All Lead Sources')
+    (selectedSource && selectedSource !== 'All Lead Sources') ||
+    startDate ||
+    endDate
   );
 
   const handleClearFilters = () => {
     setSelectedTeam('All Teams');
     setSelectedSalesperson(0);
     setSelectedSource('All Lead Sources');
-    API.get('/reports/sales-overview', { params: {} })
-      .then(res => { if (res.data) setData(res.data); })
-      .catch(() => {});
+    setStartDate('');
+    setEndDate('');
+    fetchOverview({
+      selectedTeam: 'All Teams',
+      selectedSalesperson: 0,
+      selectedSource: 'All Lead Sources',
+      startDate: '',
+      endDate: ''
+    });
   };
 
   // Interactive Hover states for Chart
   const [hoveredPoint, setHoveredPoint] = useState(null);
 
-  const fetchOverview = async () => {
+  const fetchOverview = async (filters = null) => {
+    const cur = filters || {
+      selectedTeam,
+      selectedSalesperson,
+      selectedSource,
+      startDate,
+      endDate
+    };
     try {
       setLoading(true);
       const params = {};
-      if (selectedTeam && selectedTeam !== 'All Teams') params.team = selectedTeam;
-      if (selectedSalesperson && selectedSalesperson !== 0) params.salesperson_id = selectedSalesperson;
-      if (selectedSource && selectedSource !== 'All Lead Sources') params.source = selectedSource;
+      if (cur.selectedTeam && cur.selectedTeam !== 'All Teams') params.team = cur.selectedTeam;
+      if (cur.selectedSalesperson && cur.selectedSalesperson !== 0) params.salesperson_id = cur.selectedSalesperson;
+      if (cur.selectedSource && cur.selectedSource !== 'All Lead Sources') params.source = cur.selectedSource;
+      // The API treats the period as [start, end) and only applies it when both
+      // dates are present; a half-filled range intentionally stays all-time.
+      if (cur.startDate && cur.endDate) {
+        params.start_date = cur.startDate;
+        params.end_date = cur.endDate;
+      }
 
       const res = await API.get('/reports/sales-overview', { params });
       if (res.data) {
@@ -207,7 +226,6 @@ const SalesOverviewReport = () => {
 
     const chartW = width - padding.left - padding.right;
     const chartH = height - padding.top - padding.bottom;
-    const maxVal = 200;
 
     const seriesConfig = [
       { key: 'new_leads', name: 'New Leads', color: '#2563eb', gradient: 'gradBlue' },
@@ -216,9 +234,21 @@ const SalesOverviewReport = () => {
       { key: 'won', name: 'Won', color: '#8b5cf6', gradient: 'gradPurple' }
     ];
 
-    const numPoints = trend.series.new_leads?.length || 7;
-    const getX = (idx) => padding.left + (idx / (numPoints - 1)) * chartW;
-    const getY = (val) => padding.top + chartH - (val / maxVal) * chartH;
+    // Scale the Y axis to the real data. The previous fixed max of 200 made
+    // small teams look flat and clipped any genuine spike above 200.
+    const allValues = seriesConfig.flatMap((sc) => trend.series[sc.key] || []);
+    const dataMax = Math.max(0, ...allValues);
+    const step = Math.max(1, Math.ceil((dataMax * 1.15) / 4));
+    const maxVal = step * 4;
+
+    const numPoints = trend.series.new_leads?.length || 0;
+    if (numPoints === 0) return null;
+    const getX = (idx) => (
+      numPoints > 1
+        ? padding.left + (idx / (numPoints - 1)) * chartW
+        : padding.left + chartW / 2
+    );
+    const getY = (val) => padding.top + chartH - (Math.max(0, val) / maxVal) * chartH;
 
     // Build smooth cubic Bezier curve string
     const buildSmoothPath = (values) => {
@@ -251,8 +281,8 @@ const SalesOverviewReport = () => {
       return `${lineD} L ${lastX} ${bottomY} L ${firstX} ${bottomY} Z`;
     };
 
-    const gridLines = [0, 50, 100, 150, 200];
-    const xLabels = trend.labels || ["Oct 1", "Oct 5", "Oct 10", "Oct 15", "Oct 20", "Oct 25", "Oct 31"];
+    const gridLines = [0, step, step * 2, step * 3, step * 4];
+    const xLabels = trend.labels || [];
 
     return (
       <svg viewBox={`0 0 ${width} ${height}`} className="so-chart-svg">
@@ -305,7 +335,11 @@ const SalesOverviewReport = () => {
 
         {/* X-Axis labels */}
         {xLabels.map((lbl, idx) => {
-          const x = padding.left + (idx / (xLabels.length - 1)) * chartW;
+          const x = (
+            xLabels.length > 1
+              ? padding.left + (idx / (xLabels.length - 1)) * chartW
+              : padding.left + chartW / 2
+          );
           return (
             <text
               key={idx}
@@ -384,8 +418,42 @@ const SalesOverviewReport = () => {
     lead_sources: ['All Lead Sources']
   };
 
-  const totalSourceLeads = leadsBySource.reduce((acc, curr) => acc + curr.count, 0) || 1240;
-  const totalStatusLeads = leadsByStatus.reduce((acc, curr) => acc + curr.count, 0) || 1240;
+  const totalSourceLeads = leadsBySource.reduce((acc, curr) => acc + curr.count, 0);
+  const totalStatusLeads = leadsByStatus.reduce((acc, curr) => acc + curr.count, 0);
+  const maxLocationCount = Math.max(
+    1,
+    ...leadsByLocation.map((loc) => Number(loc.count) || 0)
+  );
+
+  // Honest delta rendering: show a comparison only when the API had a real
+  // previous period. With an all-time view (or no comparable data) show the
+  // explanatory label instead of a fabricated percentage.
+  const renderKpiDelta = (kpi) => {
+    if (!kpi || kpi.change === null || kpi.change === undefined) {
+      return (
+        <div className="so-kpi-footer">
+          <span className="so-delta-label">
+            {kpi?.vs_label || 'Select a date range to compare periods'}
+          </span>
+        </div>
+      );
+    }
+    const increase = kpi.is_increase !== false;
+    return (
+      <div className="so-kpi-footer">
+        <span
+          className="so-delta-badge"
+          style={{
+            color: increase ? '#047857' : '#b91c1c',
+            backgroundColor: increase ? '#ecfdf5' : '#fef2f2'
+          }}
+        >
+          {increase ? '\u2191' : '\u2193'} {kpi.change}
+        </span>
+        <span className="so-delta-label">{kpi.vs_label}</span>
+      </div>
+    );
+  };
 
   return (
     <div className="sales-overview-container">
@@ -413,14 +481,32 @@ const SalesOverviewReport = () => {
           </div>
           <div className="so-title-text">
             <h1>Sales Overview Report</h1>
-            <p className="so-subtitle">{data?.date_range || 'Oct 1, 2026 - Oct 31, 2026'}</p>
+            <p className="so-subtitle">{data?.date_range || 'All Time'}</p>
           </div>
         </div>
 
         <div className="so-filters-bar">
-          <div className="so-date-btn">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <Calendar size={15} color="#3b82f6" />
-            <span>{dateRange}</span>
+            <span style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 600 }}>From:</span>
+            <input
+              type="date"
+              className="so-filter-select"
+              style={{ padding: '6px 10px' }}
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+            />
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 600 }}>To:</span>
+            <input
+              type="date"
+              className="so-filter-select"
+              style={{ padding: '6px 10px' }}
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+            />
           </div>
 
           <select
@@ -500,13 +586,10 @@ const SalesOverviewReport = () => {
             </div>
             <div className="so-kpi-meta">
               <span className="so-kpi-label">Total Leads</span>
-              <span className="so-kpi-val">{kpis.total_leads?.value?.toLocaleString() || '1,240'}</span>
+              <span className="so-kpi-val">{kpis.total_leads?.value?.toLocaleString() ?? '0'}</span>
             </div>
           </div>
-          <div className="so-kpi-footer">
-            <span className="so-delta-badge">&uarr; {kpis.total_leads?.change || '+12.5%'}</span>
-            <span className="so-delta-label">{kpis.total_leads?.vs_label || 'vs last month (1,102)'}</span>
-          </div>
+          {renderKpiDelta(kpis.total_leads)}
         </div>
 
         {/* Contacted */}
@@ -517,13 +600,10 @@ const SalesOverviewReport = () => {
             </div>
             <div className="so-kpi-meta">
               <span className="so-kpi-label">Contacted</span>
-              <span className="so-kpi-val">{kpis.contacted?.value?.toLocaleString() || '980'}</span>
+              <span className="so-kpi-val">{kpis.contacted?.value?.toLocaleString() ?? '0'}</span>
             </div>
           </div>
-          <div className="so-kpi-footer">
-            <span className="so-delta-badge">&uarr; {kpis.contacted?.change || '+10.2%'}</span>
-            <span className="so-delta-label">{kpis.contacted?.vs_label || 'vs last month (889)'}</span>
-          </div>
+          {renderKpiDelta(kpis.contacted)}
         </div>
 
         {/* Interested */}
@@ -534,13 +614,10 @@ const SalesOverviewReport = () => {
             </div>
             <div className="so-kpi-meta">
               <span className="so-kpi-label">Interested</span>
-              <span className="so-kpi-val">{kpis.interested?.value?.toLocaleString() || '620'}</span>
+              <span className="so-kpi-val">{kpis.interested?.value?.toLocaleString() ?? '0'}</span>
             </div>
           </div>
-          <div className="so-kpi-footer">
-            <span className="so-delta-badge">&uarr; {kpis.interested?.change || '+15.3%'}</span>
-            <span className="so-delta-label">{kpis.interested?.vs_label || 'vs last month (538)'}</span>
-          </div>
+          {renderKpiDelta(kpis.interested)}
         </div>
 
         {/* Qualified */}
@@ -551,13 +628,10 @@ const SalesOverviewReport = () => {
             </div>
             <div className="so-kpi-meta">
               <span className="so-kpi-label">Qualified</span>
-              <span className="so-kpi-val">{kpis.qualified?.value?.toLocaleString() || '420'}</span>
+              <span className="so-kpi-val">{kpis.qualified?.value?.toLocaleString() ?? '0'}</span>
             </div>
           </div>
-          <div className="so-kpi-footer">
-            <span className="so-delta-badge">&uarr; {kpis.qualified?.change || '+8.1%'}</span>
-            <span className="so-delta-label">{kpis.qualified?.vs_label || 'vs last month (388)'}</span>
-          </div>
+          {renderKpiDelta(kpis.qualified)}
         </div>
 
         {/* Won Deals */}
@@ -568,13 +642,10 @@ const SalesOverviewReport = () => {
             </div>
             <div className="so-kpi-meta">
               <span className="so-kpi-label">Won Deals</span>
-              <span className="so-kpi-val">{kpis.won_deals?.value?.toLocaleString() || '98'}</span>
+              <span className="so-kpi-val">{kpis.won_deals?.value?.toLocaleString() ?? '0'}</span>
             </div>
           </div>
-          <div className="so-kpi-footer">
-            <span className="so-delta-badge">&uarr; {kpis.won_deals?.change || '+18.1%'}</span>
-            <span className="so-delta-label">{kpis.won_deals?.vs_label || 'vs last month (83)'}</span>
-          </div>
+          {renderKpiDelta(kpis.won_deals)}
         </div>
 
         {/* Lost Deals */}
@@ -585,13 +656,10 @@ const SalesOverviewReport = () => {
             </div>
             <div className="so-kpi-meta">
               <span className="so-kpi-label">Lost Deals</span>
-              <span className="so-kpi-val">{kpis.lost_deals?.value?.toLocaleString() || '72'}</span>
+              <span className="so-kpi-val">{kpis.lost_deals?.value?.toLocaleString() ?? '0'}</span>
             </div>
           </div>
-          <div className="so-kpi-footer">
-            <span className="so-delta-badge">&uarr; {kpis.lost_deals?.change || '+5.9%'}</span>
-            <span className="so-delta-label">{kpis.lost_deals?.vs_label || 'vs last month (68)'}</span>
-          </div>
+          {renderKpiDelta(kpis.lost_deals)}
         </div>
       </div>
 
@@ -707,8 +775,7 @@ const SalesOverviewReport = () => {
           </div>
           <div className="so-location-list">
             {leadsByLocation.map((loc, idx) => {
-              const maxLoc = 320;
-              const fillPct = Math.min(100, Math.round((loc.count / maxLoc) * 100));
+              const fillPct = Math.min(100, Math.round((loc.count / maxLocationCount) * 100));
               return (
                 <div key={idx} className="so-location-row">
                   <span className="so-loc-name">{loc.city}</span>

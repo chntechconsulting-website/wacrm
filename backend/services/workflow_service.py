@@ -13,6 +13,7 @@ from models.quotation import Quotation
 from models.notification import Notification
 from models.activity import LeadActivity
 from models.workflow import FinanceHandoff, SupportHandoff, WorkflowTimelineEvent
+from models.finance import Payment
 from models.audit_log import AuditLog
 from services.billing_catalog import get_default_bundle
 from services.billing_terms import default_terms_for_category
@@ -669,6 +670,61 @@ class WorkflowService:
 
         handoff.quotation_number = invoice_doc.doc_number
         handoff.invoice_url = f"/api/integrations/waquote/invoices/{invoice_doc.id}/download"
+
+        # Record the verified receipt in the Finance payment ledger. The
+        # dashboard treats a linked Payment as the canonical receipt and skips
+        # the invoice/handoff it represents, so the same money is counted once.
+        # The handoff link is the idempotency key; a retry never inserts a
+        # second ledger row.
+        existing_payment = (
+            db.query(Payment)
+            .filter(Payment.finance_handoff_id == handoff.id)
+            .first()
+        )
+        if existing_payment is None:
+            ledger_method = (
+                "RAZORPAY"
+                if payment_mode == PAYMENT_MODE_ONLINE_LINK
+                else "BANK_TRANSFER"
+            )
+            base_payment_number = f"PAY-{now.year}-FH{handoff.id:05d}"
+            payment_number = base_payment_number
+            suffix = 2
+            while (
+                db.query(Payment.id)
+                .filter(Payment.payment_number == payment_number)
+                .first()
+            ):
+                payment_number = f"{base_payment_number}-{suffix:02d}"
+                suffix += 1
+
+            db.add(
+                Payment(
+                    payment_number=payment_number,
+                    customer_id=handoff.customer_id,
+                    invoice_id=invoice_doc.id,
+                    proforma_id=handoff.proforma_id or (
+                        source_proforma.id if source_proforma else None
+                    ),
+                    finance_handoff_id=handoff.id,
+                    lead_id=handoff.lead_id,
+                    amount=paid_amount,
+                    currency="INR",
+                    payment_method=ledger_method,
+                    payment_type=(
+                        "ONLINE"
+                        if payment_mode == PAYMENT_MODE_ONLINE_LINK
+                        else "MANUAL"
+                    ),
+                    status="PAID",
+                    transaction_reference=payment_reference or bank_reference,
+                    bank_name=bank_name,
+                    payment_date=payment_date,
+                    notes=internal_finance_notes,
+                    recorded_by_id=current_user.id,
+                    created_at=now,
+                )
+            )
 
         # Record AuditLog for Tax Invoice issuance
         audit_log = AuditLog(

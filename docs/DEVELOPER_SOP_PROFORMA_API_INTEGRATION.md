@@ -27,7 +27,7 @@ By following this SOP, external systems can securely:
 | **Protocol** | HTTPS (Strictly Enforced) | HTTP / HTTPS |
 | **Base URL** | `http://www.wapluscrm.in` | `http://localhost:8000` |
 | **Authentication Scheme** | API Key Header (`X-API-Key`) | API Key Header (`X-API-Key`) |
-| **API Key** | `wacrm_ext_live_8849204128f73a0e691823c91` | `wacrm_ext_live_8849204128f73a0e691823c91` |
+| **API Key** | `YOUR_CRM_EXTERNAL_API_KEY` | `YOUR_CRM_EXTERNAL_API_KEY` |
 | **Data Format** | JSON (`application/json; charset=utf-8`) | JSON |
 | **Interactive Docs** | `http://www.wapluscrm.in/docs` | `http://localhost:8000/docs` |
 
@@ -54,12 +54,12 @@ Every outbound request from your server MUST include the authentication header. 
 
 **Format A (Recommended):**
 ```http
-X-API-Key: wacrm_ext_live_8849204128f73a0e691823c91
+X-API-Key: YOUR_CRM_EXTERNAL_API_KEY
 ```
 
 **Format B (Standard Bearer):**
 ```http
-Authorization: Bearer wacrm_ext_live_8849204128f73a0e691823c91
+Authorization: Bearer YOUR_CRM_EXTERNAL_API_KEY
 ```
 
 *If this header is omitted or incorrect, the API immediately returns `HTTP 401 Unauthorized` or `HTTP 403 Forbidden`.*
@@ -120,7 +120,7 @@ The CRM automatically determines GST compliance based on the client's state code
 ```http
 POST /api/integrations/proforma HTTP/1.1
 Host: www.wapluscrm.in
-X-API-Key: wacrm_ext_live_8849204128f73a0e691823c91
+X-API-Key: YOUR_CRM_EXTERNAL_API_KEY
 X-Idempotency-Key: idem_7b8a1c92-34ef-4b21-8809-5a9e32bf1014
 Content-Type: application/json
 
@@ -199,7 +199,7 @@ const axios = require('axios');
 const crypto = require('crypto');
 
 const CRM_BASE_URL = 'http://www.wapluscrm.in';
-const CRM_API_KEY = process.env.CRM_EXTERNAL_API_KEY || 'wacrm_ext_live_8849204128f73a0e691823c91';
+const CRM_API_KEY = process.env.CRM_EXTERNAL_API_KEY || 'YOUR_CRM_EXTERNAL_API_KEY';
 
 async function sendProformaToCrm(orderData) {
   const idempotencyKey = `idem_${crypto.randomUUID()}`;
@@ -260,7 +260,7 @@ import uuid
 import httpx
 
 CRM_BASE_URL = "http://www.wapluscrm.in"
-CRM_API_KEY = os.getenv("CRM_EXTERNAL_API_KEY", "wacrm_ext_live_8849204128f73a0e691823c91")
+CRM_API_KEY = os.getenv("CRM_EXTERNAL_API_KEY", "YOUR_CRM_EXTERNAL_API_KEY")
 
 def issue_proforma_in_crm(order_data: dict) -> dict:
     idempotency_key = f"idem_{uuid.uuid4()}"
@@ -316,7 +316,7 @@ def issue_proforma_in_crm(order_data: dict) -> dict:
 
 function syncProformaToCrm($orderData) {
     $baseUrl = 'http://www.wapluscrm.in';
-    $apiKey  = 'wacrm_ext_live_8849204128f73a0e691823c91';
+    $apiKey  = 'YOUR_CRM_EXTERNAL_API_KEY';
     $idemKey = 'idem_' . bin2hex(random_bytes(16));
 
     $payload = [
@@ -368,7 +368,7 @@ function syncProformaToCrm($orderData) {
 | HTTP Status Code | Meaning | Cause & Resolution |
 | :---: | :--- | :--- |
 | **`401 Unauthorized`** | Missing Authentication Header | Header `X-API-Key` or `Authorization: Bearer <KEY>` was not passed. Add the header. |
-| **`403 Forbidden`** | Invalid API Key | The passed key did not match the configured secret. Verify that you are sending `wacrm_ext_live_8849204128f73a0e691823c91`. |
+| **`403 Forbidden`** | Invalid API Key | The passed key did not match the configured secret. Verify that you are sending `YOUR_CRM_EXTERNAL_API_KEY`. |
 | **`422 Unprocessable`** | Missing Required Fields | `companyName`/`contactPerson` or `lineItems` was missing or empty. |
 | **`429 Too Many Requests`** | Rate Limit Exceeded | Client exceeded 120 requests/minute. Implement exponential backoff. |
 | **`500 Internal Error`** | Server Exception | Check request syntax or contact CRM Integration Support. |

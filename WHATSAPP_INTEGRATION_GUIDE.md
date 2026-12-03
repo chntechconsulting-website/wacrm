@@ -53,7 +53,7 @@ Open the `.env` file in your `backend/` folder (or create one if it doesn't exis
 WHATSAPP_API_TOKEN=EAAG...YOUR_ACCESS_TOKEN_HERE...
 WHATSAPP_PHONE_NUMBER_ID=100609346387084
 WHATSAPP_BUSINESS_ACCOUNT_ID=104928374829102
-WHATSAPP_VERIFY_TOKEN=wa_crm_verify_token_2026
+WHATSAPP_VERIFY_TOKEN=replace-with-a-long-random-token
 WHATSAPP_API_VERSION=v26.0
 ```
 
@@ -69,7 +69,7 @@ To receive incoming WhatsApp messages from customers automatically inside the CR
 2. Under **Webhook**, click **Edit**.
 3. Fill in:
    - **Callback URL**: `https://your-crm-domain.com/api/whatsapp/webhook`
-   - **Verify Token**: `wa_crm_verify_token_2026` *(or whatever value you set in `.env`)*
+   - **Verify Token**: the same value you set in `WHATSAPP_VERIFY_TOKEN` *(generate a long random value; never reuse an example)*
 4. Click **Verify and Save**.
 5. Under **Webhook Fields**, click **Manage** and subscribe to **`messages`**.
 

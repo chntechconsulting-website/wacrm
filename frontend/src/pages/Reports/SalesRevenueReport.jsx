@@ -545,6 +545,29 @@ const SalesRevenueReport = () => {
     salespersons: [{ id: 0, name: 'All Salespersons' }]
   };
 
+  // Honest delta rendering: all-time views and missing comparison periods show
+  // an explanation, never a placeholder percentage.
+  const renderRevenueDelta = (kpi) => {
+    if (!kpi || kpi.change === null || kpi.change === undefined) {
+      return (
+        <div className="sr-kpi-footer">
+          <span className="label">
+            {kpi?.vs_label || 'Select a date range to compare periods'}
+          </span>
+        </div>
+      );
+    }
+    const increase = kpi.is_increase !== false;
+    return (
+      <div className="sr-kpi-footer">
+        <span style={{ color: increase ? '#047857' : '#b91c1c' }}>
+          {increase ? '\u2191' : '\u2193'} {kpi.change}
+        </span>
+        <span className="label">{kpi.vs_label}</span>
+      </div>
+    );
+  };
+
   return (
     <div className="sales-revenue-container">
       {/* Report Switcher Tabs */}
@@ -571,7 +594,7 @@ const SalesRevenueReport = () => {
           </div>
           <div className="sr-title-text">
             <h1>Sales Revenue Report</h1>
-            <p className="sr-subtitle">{data?.date_range || 'Oct 1, 2026 - Oct 31, 2026'}</p>
+            <p className="sr-subtitle">{data?.date_range || 'All Time'}</p>
           </div>
         </div>
 
@@ -668,10 +691,7 @@ const SalesRevenueReport = () => {
               <span className="sr-kpi-val" style={{ color: '#059669' }}>{kpis.total_revenue?.value || '₹0'}</span>
             </div>
           </div>
-          <div className="sr-kpi-footer">
-            <span>&uarr; {kpis.total_revenue?.change || '0%'}</span>
-            <span className="label">{kpis.total_revenue?.vs_label || 'vs last month'}</span>
-          </div>
+          {renderRevenueDelta(kpis.total_revenue)}
         </div>
 
         {/* Target */}
@@ -707,10 +727,7 @@ const SalesRevenueReport = () => {
               <span className="sr-kpi-val" style={{ color: '#7e22ce' }}>{kpis.pipeline_value?.value || '₹0'}</span>
             </div>
           </div>
-          <div className="sr-kpi-footer">
-            <span>&uarr; {kpis.pipeline_value?.change || '0%'}</span>
-            <span className="label">{kpis.pipeline_value?.vs_label || 'vs last month'}</span>
-          </div>
+          {renderRevenueDelta(kpis.pipeline_value)}
         </div>
 
         {/* Achievement */}
@@ -724,10 +741,7 @@ const SalesRevenueReport = () => {
               <span className="sr-kpi-val" style={{ color: '#ea580c' }}>{kpis.achievement?.value || '0%'}</span>
             </div>
           </div>
-          <div className="sr-kpi-footer">
-            <span>&uarr; {kpis.achievement?.change || '0%'}</span>
-            <span className="label">{kpis.achievement?.vs_label || 'vs last month'}</span>
-          </div>
+          {renderRevenueDelta(kpis.achievement)}
         </div>
       </div>
 

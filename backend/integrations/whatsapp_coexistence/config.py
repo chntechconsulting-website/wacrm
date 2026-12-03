@@ -114,7 +114,7 @@ class WhatsAppCoexistenceConfig:
 
             fallback = WhatsAppAdConfig.get_verify_token()
         except Exception:
-            fallback = "wa_crm_verify_token_2026"
+            fallback = ""
         return _env(
             "WHATSAPP_COEXISTENCE_VERIFY_TOKEN",
             "WHATSAPP_AD_VERIFY_TOKEN",

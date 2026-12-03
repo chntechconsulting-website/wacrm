@@ -149,9 +149,9 @@ class IVRService:
             return TwilioIVRProvider(account_sid=tw_account_sid, auth_token=tw_auth_token, from_number=tw_from_number)
 
         elif provider_name == "EXOTEL":
-            ex_account_sid = data.get("account_id") or data.get("account_sid") or os.getenv("EXOTEL_ACCOUNT_SID") or "chntechnologies1"
-            ex_api_key = data.get("api_key") or os.getenv("EXOTEL_API_KEY") or "87a53dbe68e08daf13602496e7c380f0d252ef4ae9b2f615"
-            ex_api_token = data.get("api_secret") or data.get("api_token") or os.getenv("EXOTEL_API_TOKEN") or "f1a423ea03db8834b9ea2bf8bfaea22f6b58030b89b6f02a"
+            ex_account_sid = data.get("account_id") or data.get("account_sid") or os.getenv("EXOTEL_ACCOUNT_SID") or ""
+            ex_api_key = data.get("api_key") or os.getenv("EXOTEL_API_KEY") or ""
+            ex_api_token = data.get("api_secret") or data.get("api_token") or os.getenv("EXOTEL_API_TOKEN") or ""
             ex_from_number = data.get("phone_number") or from_number or os.getenv("EXOTEL_CALLER_ID") or ""
             ex_subdomain = data.get("subdomain") or os.getenv("EXOTEL_SUBDOMAIN") or "api.exotel.com"
 
@@ -182,7 +182,7 @@ class IVRService:
 
         elif provider_name in ["SMARTFLO", "TATA_SMARTFLO", "TATA", "TATASMARTFLO", "TATA_TELESERVICES"]:
             data_dict = data if "data" in locals() and isinstance(data, dict) else {}
-            sf_api_key = data_dict.get("api_key") or data_dict.get("api_secret") or os.getenv("SMARTFLO_API_KEY") or auth_token or "62c5d471-63a3-43c9-a12e-d1da29d46f05"
+            sf_api_key = data_dict.get("api_key") or data_dict.get("api_secret") or os.getenv("SMARTFLO_API_KEY") or auth_token or ""
             sf_api_token = data_dict.get("api_token") or data_dict.get("access_token") or os.getenv("SMARTFLO_API_TOKEN") or ""
             sf_caller_id = data_dict.get("phone_number") or data_dict.get("caller_id") or os.getenv("SMARTFLO_CALLER_ID") or from_number or ""
             sf_api_url = data_dict.get("api_url") or os.getenv("SMARTFLO_API_URL") or "https://api-smartflo.tatateleservices.com/v1/click_to_call"

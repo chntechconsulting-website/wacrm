@@ -104,17 +104,10 @@ API.defaults.adapter = async (config) => {
   return request;
 };
 
-// Add request interceptor to attach JWT token
-API.interceptors.request.use(
-  (config) => {
-    const token = localStorage.getItem('crm_token');
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-    return config;
-  },
-  (error) => Promise.reject(error)
-);
+// The browser authenticates with the backend's HttpOnly `crm_token` cookie,
+// which axios sends automatically on same-origin requests. No JWT is stored in
+// or read from JavaScript. Native mobile clients call the API directly with
+// their own Bearer token and are unaffected by this client.
 
 // Add response interceptor to handle token expiration
 API.interceptors.response.use(
@@ -134,7 +127,6 @@ API.interceptors.response.use(
     
     // Only handle 401 for authenticated core CRM endpoints, never for login or external integration webhooks
     if (!isExcludedFromLogout && error.response && error.response.status === 401) {
-      localStorage.removeItem('crm_token');
       localStorage.removeItem('crm_user');
       invalidateApiCache();
       
