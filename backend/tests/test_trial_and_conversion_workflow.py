@@ -5,7 +5,8 @@ Isolated in-memory SQLite only. No live CRM record is read or written.
 The ten scenarios map directly to the requested acceptance criteria:
 1.  TRIAL is a first-class Sales status (display/filter/stats aliases).
 2.  Sales projections expose the read-only Sales Manager and Support owner.
-3.  Manual Sales assignment accepts only active Sales Managers.
+3.  Manual Sales assignment follows the Sales reporting hierarchy and rejects
+    employees outside the assigner's scope.
 4.  Support assignment lists active Support Executives by default and accepts
     active Support Managers as explicit owners.
 5.  WON stays a Sales milestone: no Support owner and no Support notification.
@@ -301,20 +302,27 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
         self.assertEqual(projection.assigned_to, self.sales_exec_emp.id)
 
     # ------------------------------------------------------------------
-    # 3. Manual Sales assignment is Manager-only
+    # 3. Manual Sales assignment follows the reporting hierarchy
     # ------------------------------------------------------------------
-    def test_03_sales_assignment_accepts_only_active_sales_managers(self):
-        managers = get_sales_managers(db=self.db, current_user=self.admin_user)
-        manager_ids = [m["id"] for m in managers]
-        self.assertIn(self.sales_manager_emp.id, manager_ids)
-        self.assertNotIn(self.inactive_sales_manager_emp.id, manager_ids)
-        self.assertNotIn(self.sales_exec_emp.id, manager_ids)
-        self.assertNotIn(self.support_manager_emp.id, manager_ids)
+    def test_03_sales_assignment_uses_reporting_hierarchy(self):
+        admin_options = get_sales_managers(db=self.db, current_user=self.admin_user)
+        admin_ids = [m["id"] for m in admin_options]
+        self.assertIn(self.sales_manager_emp.id, admin_ids)
+        self.assertIn(self.sales_exec_emp.id, admin_ids)
+        self.assertNotIn(self.inactive_sales_manager_emp.id, admin_ids)
+        self.assertNotIn(self.support_manager_emp.id, admin_ids)
 
+        manager_options = get_sales_managers(
+            db=self.db, current_user=self.sales_manager_user
+        )
+        manager_ids = [m["id"] for m in manager_options]
+        self.assertEqual(manager_ids, [self.sales_exec_emp.id])
+        self.assertNotIn(self.sales_manager_emp.id, manager_ids)
+
+        # Admin keeps company-wide access, including Sales Executives, but
+        # Support and inactive employees remain invalid.
         lead = self._make_lead()
-
         for invalid_employee in (
-            self.sales_exec_emp,
             self.support_manager_emp,
             self.inactive_sales_manager_emp,
         ):
@@ -329,12 +337,50 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
 
         assigned = assign_lead(
             lead_id=lead.id,
-            assign_req=LeadAssignRequest(assigned_to=self.sales_manager_emp.id),
+            assign_req=LeadAssignRequest(assigned_to=self.sales_exec_emp.id),
             db=self.db,
             current_user=self.admin_user,
         )
-        self.assertEqual(assigned.assigned_to, self.sales_manager_emp.id)
+        self.assertEqual(assigned.assigned_to, self.sales_exec_emp.id)
         self.assertEqual(assigned.sales_manager_id, self.sales_manager_emp.id)
+
+        # A Sales Manager can assign only their own reportee, never themselves
+        # or an employee reporting to another Sales Manager.
+        _, other_manager_emp = self._make_person(
+            "conv_other_sales_mgr", "SALES_MANAGER", "SALES"
+        )
+        _, other_exec_emp = self._make_person(
+            "conv_other_sales_exec",
+            "SALES_EXECUTIVE",
+            "SALES",
+            manager_emp=other_manager_emp,
+        )
+
+        team_lead = self._make_lead()
+        manager_assigned = assign_lead(
+            lead_id=team_lead.id,
+            assign_req=LeadAssignRequest(assigned_to=self.sales_exec_emp.id),
+            db=self.db,
+            current_user=self.sales_manager_user,
+        )
+        self.assertEqual(manager_assigned.assigned_to, self.sales_exec_emp.id)
+
+        for invalid_target in (
+            self.sales_manager_emp,
+            other_manager_emp,
+            other_exec_emp,
+        ):
+            blocked_lead = self._make_lead()
+            with self.assertRaises(HTTPException) as blocked:
+                assign_lead(
+                    lead_id=blocked_lead.id,
+                    assign_req=LeadAssignRequest(assigned_to=invalid_target.id),
+                    db=self.db,
+                    current_user=self.sales_manager_user,
+                )
+            self.assertEqual(blocked.exception.status_code, 400)
+            self.db.refresh(blocked_lead)
+            self.assertIsNone(blocked_lead.assigned_to)
 
     # ------------------------------------------------------------------
     # 4. Support assignment lists Executives and accepts Managers

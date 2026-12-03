@@ -276,6 +276,13 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   const canCallLead = currentUser?.role === 'ADMIN' || Boolean(currentUser?.permissions?.leads?.can_call);
   const canWhatsAppLead = currentUser?.role === 'ADMIN' || Boolean(currentUser?.permissions?.leads?.can_whatsapp);
   const normalizedRole = (currentUser?.role || '').toUpperCase();
+  const assignmentScopeHint = bdMode
+    ? 'Only active Business Development employees in your scope are eligible.'
+    : ['ADMIN', 'SUPER_ADMIN', 'SUPERADMIN'].includes(normalizedRole)
+      ? 'All active Sales employees (Managers and Executives) are eligible.'
+      : ['SALES_MANAGER', 'MANAGER'].includes(normalizedRole)
+        ? 'Only active Sales employees reporting under you are eligible.'
+        : 'Only active Sales employees in your assignment scope are eligible.';
   const canConvertToSupport = !bdMode && [
     'ADMIN',
     'SALES_MANAGER',
@@ -968,14 +975,15 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
         return;
       }
       const res = await API.get('/leads/sales-managers');
-      setEmployees(res.data);
+      setEmployees(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
       console.error(err);
     }
   };
 
-  // Bulk assignment can target any active Sales employee, not only managers.
-  // Keep this list separate from the manager-only single-assignment lookup.
+  // Bulk assignment can target any active Sales employee in the assigner's
+  // scope. Keep this list separate from the single-assignment lookup so each
+  // endpoint can enforce its own role-specific rules.
   const fetchBulkAssignees = async () => {
     try {
       const res = await API.get('/leads/assignees', {
@@ -1105,7 +1113,11 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
 
   const handleOpenAssignModal = (lead) => {
     setSelectedLead(lead);
-    setAssigneeId(lead.assigned_to || '');
+    const currentAssignee = lead.assigned_to ?? lead.sales_employee_id ?? '';
+    const isAssigneeAvailable = currentAssignee !== '' && employees.some(
+      emp => String(emp.id) === String(currentAssignee)
+    );
+    setAssigneeId(isAssigneeAvailable ? String(currentAssignee) : '');
     setError('');
     setShowAssignModal(true);
   };
@@ -2407,8 +2419,8 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     && leads.some(lead => selectedLeadIdSet.has(lead.id));
   const leadsTableColumnCount = canAssignLead ? 11 : 10;
 
-  // /leads/assignees includes Sales Executives. Fall back to the manager-only
-  // list until that lookup finishes (or if it is unavailable).
+  // /leads/assignees includes Sales Executives. Fall back to the scoped
+  // single-assignment list until that lookup finishes (or if it is unavailable).
   const bulkAssigneeChoices = bulkAssignees.length > 0 ? bulkAssignees : employees;
 
   // Support assignment / reassignment projections for the conversion modal.
@@ -5682,15 +5694,15 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                   onChange={(e) => setAssigneeId(e.target.value)}
                   style={{ width: '100%', padding: '10px 14px', borderRadius: '8px', border: '1px solid var(--border-color)' }}
                 >
-                  <option value="">Select employee...</option>
+                  <option value="">
+                    {employees.length === 0 ? 'No employees available' : 'Select employee...'}
+                  </option>
                   {employees.map(emp => (
                     <option key={emp.id} value={emp.id}>{emp.name} ({emp.role})</option>
                   ))}
                 </select>
                 <small style={{ color: '#64748b', fontSize: '0.74rem', marginTop: '4px', display: 'block' }}>
-                  {bdMode
-                    ? 'Only active Business Development employees in your scope are eligible.'
-                    : 'Only active Sales Managers are eligible. Sales Executives, Support users and inactive employees are excluded.'}
+                  {assignmentScopeHint}
                 </small>
               </div>
 
@@ -5775,13 +5787,15 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                   onChange={(e) => setBulkAssigneeId(e.target.value)}
                   style={{ width: '100%', padding: '10px 14px', borderRadius: '8px', border: '1px solid var(--border-color)' }}
                 >
-                  <option value="">Select employee...</option>
+                  <option value="">
+                    {bulkAssigneeChoices.length === 0 ? 'No employees available' : 'Select employee...'}
+                  </option>
                   {bulkAssigneeChoices.map(emp => (
                     <option key={emp.id} value={emp.id}>{emp.name} ({emp.role})</option>
                   ))}
                 </select>
                 <small style={{ color: '#64748b', fontSize: '0.74rem', marginTop: '4px', display: 'block' }}>
-                  Only active Sales employees are eligible. Sales Managers and Sales Executives are included; Support, Finance and inactive employees are not.
+                  {assignmentScopeHint}
                 </small>
               </div>
 

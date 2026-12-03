@@ -1,8 +1,9 @@
 """Bulk lead assignment regression coverage.
 
-Admin and Manager users can select several leads in the Leads table and assign
-them to one active Sales employee (Sales Manager or Sales Executive) in a
-single action. The bulk endpoint must behave like repeated manual assignment:
+Admin users can select several leads in the Leads table and assign them to one
+active Sales employee (Sales Manager or Sales Executive) in a single action.
+Sales Managers are restricted to active Sales employees in their own reporting
+hierarchy. The bulk endpoint must behave like repeated manual assignment:
 every lead receives a MANUAL assignment record and an activity entry, initial
 NEW statuses move to ASSIGNED, and an invalid target or missing lead rejects
 the whole batch without partial writes.
@@ -71,6 +72,12 @@ class BulkLeadAssignmentTests(unittest.TestCase):
             "SALES",
             manager_emp=self.manager_emp,
         )
+        self.other_exec_user, self.other_exec_emp = self._make_person(
+            "bulk_sales_exec_b",
+            "SALES_EXECUTIVE",
+            "SALES",
+            manager_emp=self.other_manager_emp,
+        )
         self.support_user, self.support_emp = self._make_person(
             "bulk_support_exec", "SUPPORT_EXECUTIVE", "SUPPORT"
         )
@@ -79,6 +86,7 @@ class BulkLeadAssignmentTests(unittest.TestCase):
             "SALES_EXECUTIVE",
             "SALES",
             status="INACTIVE",
+            manager_emp=self.manager_emp,
         )
 
     def tearDown(self):
@@ -237,7 +245,7 @@ class BulkLeadAssignmentTests(unittest.TestCase):
         result = self._assign(
             self.manager_user,
             [first.id, first.id, second.id],
-            self.other_manager_emp.id,
+            self.exec_emp.id,
         )
 
         self.assertEqual(result["assigned_count"], 2)
@@ -248,11 +256,26 @@ class BulkLeadAssignmentTests(unittest.TestCase):
             assignments = self._assignments(lead_id)
             self.assertEqual(len(assignments), 1)
             self.assertEqual(
-                assignments[0].assigned_to, self.other_manager_emp.id
+                assignments[0].assigned_to, self.exec_emp.id
             )
             self.assertEqual(
                 assignments[0].assigned_by, self.manager_emp.id
             )
+
+    def test_manager_cannot_bulk_assign_outside_own_team(self):
+        for target in (
+            self.other_manager_emp,
+            self.other_exec_emp,
+            self.manager_emp,
+            self.inactive_exec_emp,
+        ):
+            lead = self._make_lead()
+            with self.assertRaises(HTTPException) as context:
+                self._assign(self.manager_user, [lead.id], target.id)
+            self.assertEqual(context.exception.status_code, 400)
+            self.db.refresh(lead)
+            self.assertIsNone(lead.assigned_to)
+            self.assertEqual(self._assignments(lead.id), [])
 
     def test_sales_executive_can_be_a_bulk_assignment_target(self):
         first = self._make_lead()
@@ -284,9 +307,57 @@ class BulkLeadAssignmentTests(unittest.TestCase):
         self.assertIn(self.manager_emp.id, ids)
         self.assertIn(self.other_manager_emp.id, ids)
         self.assertIn(self.exec_emp.id, ids)
+        self.assertIn(self.other_exec_emp.id, ids)
         self.assertNotIn(self.admin_emp.id, ids)
         self.assertNotIn(self.support_emp.id, ids)
         self.assertNotIn(self.inactive_exec_emp.id, ids)
+
+    def test_assignee_lookup_scopes_sales_manager_to_own_team(self):
+        rows = get_lead_assignees(db=self.db, current_user=self.manager_user)
+        ids = {row["id"] for row in rows}
+
+        self.assertEqual(ids, {self.exec_emp.id})
+        self.assertNotIn(self.manager_emp.id, ids)
+        self.assertNotIn(self.other_manager_emp.id, ids)
+        self.assertNotIn(self.other_exec_emp.id, ids)
+        self.assertNotIn(self.inactive_exec_emp.id, ids)
+        self.assertNotIn(self.support_emp.id, ids)
+
+    def test_assignee_lookup_is_empty_for_manager_without_team(self):
+        empty_manager_user, _ = self._make_person(
+            "bulk_empty_sales_manager", "SALES_MANAGER", "SALES"
+        )
+
+        rows = get_lead_assignees(db=self.db, current_user=empty_manager_user)
+
+        self.assertEqual(rows, [])
+
+    def test_assignee_lookup_follows_employee_and_user_reporting_links(self):
+        _, nested_emp = self._make_person(
+            "bulk_nested_exec",
+            "SALES_EXECUTIVE",
+            "SALES",
+            manager_emp=self.exec_emp,
+        )
+        _, employee_link_emp = self._make_person(
+            "bulk_employee_link_exec", "SALES_EXECUTIVE", "SALES"
+        )
+        employee_link_emp.reporting_manager_id = self.manager_emp.id
+        user_link_user, user_link_emp = self._make_person(
+            "bulk_user_link_exec", "SALES_EXECUTIVE", "SALES"
+        )
+        user_link_user.reporting_manager_id = self.manager_user.id
+        self.db.commit()
+
+        rows = get_lead_assignees(db=self.db, current_user=self.manager_user)
+        ids = {row["id"] for row in rows}
+
+        self.assertIn(self.exec_emp.id, ids)
+        self.assertIn(nested_emp.id, ids)
+        self.assertIn(employee_link_emp.id, ids)
+        self.assertIn(user_link_emp.id, ids)
+        self.assertNotIn(self.other_exec_emp.id, ids)
+        self.assertNotIn(self.manager_emp.id, ids)
 
     def test_imported_lead_can_be_reassigned_by_admin_or_manager(self):
         batch = ExcelImportBatch(

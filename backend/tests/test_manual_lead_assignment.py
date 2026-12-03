@@ -1,9 +1,10 @@
 """Manual lead assignment regression coverage.
 
 Every lead created through the authenticated manual-create endpoint must have
-an owner. The creator is the default owner; an authorized user may choose a
-different active Sales Manager. Re-inquiries preserve an existing owner and
-fill in the creator only when the original lead was never assigned.
+an owner. The creator is the default owner; an authorized user may choose an
+active Sales employee within their assignment scope. Re-inquiries preserve an
+existing owner and fill in the creator only when the original lead was never
+assigned.
 
 Isolated in-memory SQLite only. No live CRM record is read or written.
 """
@@ -225,14 +226,39 @@ class ManualLeadAssignmentTests(unittest.TestCase):
             0,
         )
 
-    def test_authorized_manager_can_assign_another_active_manager_on_create(self):
+    def test_manager_can_assign_own_team_member_on_create(self):
         result = self._create(
             self.manager_user,
-            assigned_to=self.other_manager_emp.id,
+            assigned_to=self.exec_a_emp.id,
         )
 
-        self.assertEqual(result.assigned_to, self.other_manager_emp.id)
-        self.assertEqual(result.assigned_employee_name, self.other_manager_emp.name)
+        self.assertEqual(result.assigned_to, self.exec_a_emp.id)
+        self.assertEqual(result.assigned_employee_name, self.exec_a_emp.name)
+
+    def test_manager_cannot_assign_another_manager_on_create(self):
+        phone = self._next_phone()
+
+        with self.assertRaises(HTTPException) as context:
+            self._create(
+                self.manager_user,
+                assigned_to=self.other_manager_emp.id,
+                phone=phone,
+            )
+
+        self.assertEqual(context.exception.status_code, 400)
+        self.assertEqual(
+            self.db.query(Lead).filter(Lead.phone == phone).count(),
+            0,
+        )
+
+    def test_admin_can_assign_any_active_sales_employee_on_create(self):
+        result = self._create(
+            self.admin_user,
+            assigned_to=self.exec_b_emp.id,
+        )
+
+        self.assertEqual(result.assigned_to, self.exec_b_emp.id)
+        self.assertEqual(result.assigned_employee_name, self.exec_b_emp.name)
 
     def test_sales_exec_cannot_assign_another_employee_on_create(self):
         result = self._create(

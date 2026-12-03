@@ -275,7 +275,7 @@ const CreateLeadPage = ({ bdMode = false }) => {
           console.error(
             bdMode
               ? 'Failed to load active Business Development employees:'
-              : 'Failed to load active Sales Managers:',
+              : 'Failed to load assignable Sales employees:',
             managerErr
           );
         }
@@ -557,7 +557,7 @@ const CreateLeadPage = ({ bdMode = false }) => {
   };
 
   // The logged-in employee must always be selectable, even when their role is
-  // not part of the assignable Sales Manager list returned by the API.
+  // not part of the assignable Sales employee list returned by the API.
   const loggedInEmployeeId = currentUser?.employee_id ? String(currentUser.employee_id) : '';
   const loggedInEmployeeName =
     currentUser?.employee_name || currentUser?.name || currentUser?.username || '';
@@ -964,7 +964,11 @@ const CreateLeadPage = ({ bdMode = false }) => {
                     value={formData.assigned_to} 
                     onChange={(e) => setFormData({ ...formData, assigned_to: e.target.value })}
                   >
-                    <option value="">-- Select Employee (defaults to you) --</option>
+                    <option value="">
+                      {assigneeOptions.length === 0
+                        ? 'No employees available'
+                        : '-- Select Employee (defaults to you) --'}
+                    </option>
                     {assigneeOptions.map(emp => (
                       <option key={emp.id} value={emp.id}>
                         {emp.name}

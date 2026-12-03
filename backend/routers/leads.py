@@ -166,10 +166,11 @@ def _query_bool(value, default: bool = False) -> bool:
 
 
 def is_active_sales_manager(emp: Optional[Employee], db: Session) -> bool:
-    """Manual Sales assignment targets must be active Sales Managers.
+    """Fallback target rule for non-Sales-Manager/non-Admin assigners.
 
     Sales Executives, Support Managers/Executives, Admins and inactive
-    employees are not valid Sales owners for the manual assignment workflow.
+    employees are not valid Sales owners under this legacy rule. Admin and
+    Sales Manager assignment paths use ``can_assign_sales_employee`` instead.
     """
     if not emp:
         return False
@@ -196,6 +197,157 @@ def is_active_sales_employee(emp: Optional[Employee], db: Session) -> bool:
         return False
     dept = (emp.department or "").strip().upper()
     return dept in ("", "SALES", "SALE")
+
+
+SUPER_ADMIN_ROLES = {"SUPER_ADMIN", "SUPERADMIN", "SUPER ADMIN"}
+
+
+def _is_assignment_admin(user: Optional[User]) -> bool:
+    """Admins (including a platform Super Admin login) keep company-wide access."""
+    if not user:
+        return False
+    raw_role = (user.role or "").strip().upper()
+    return normalize_role(raw_role) == ROLE_ADMIN or raw_role in SUPER_ADMIN_ROLES
+
+
+def get_sales_team_employee_ids(
+    manager_emp: Optional[Employee], db: Session
+) -> set:
+    """Resolve every direct/indirect reportee under a Sales Manager.
+
+    Production data stores ``Employee.manager_id`` and
+    ``Employee.reporting_manager_id`` as employee ids, while
+    ``User.reporting_manager_id`` stores a user id. All three reporting links
+    are followed so a team is resolved from the database hierarchy rather than
+    from a hardcoded list. Cycles are ignored and the manager is never returned
+    as their own reportee.
+    """
+    if not manager_emp:
+        return set()
+
+    reportee_ids = set()
+    visited_employee_ids = set()
+    queue = [manager_emp]
+
+    while queue:
+        current = queue.pop(0)
+        if current.id in visited_employee_ids:
+            continue
+        visited_employee_ids.add(current.id)
+
+        reportees = (
+            db.query(Employee)
+            .filter(
+                or_(
+                    Employee.manager_id == current.id,
+                    Employee.reporting_manager_id == current.id,
+                )
+            )
+            .all()
+        )
+
+        if current.user_id:
+            # Legacy rows may only carry the user-level reporting link.
+            report_user_ids = [
+                user_id
+                for (user_id,) in db.query(User.id)
+                .filter(User.reporting_manager_id == current.user_id)
+                .all()
+            ]
+            if report_user_ids:
+                reportees.extend(
+                    db.query(Employee)
+                    .filter(Employee.user_id.in_(report_user_ids))
+                    .all()
+                )
+            reportees.extend(
+                db.query(Employee)
+                .filter(Employee.reporting_manager_id == current.user_id)
+                .all()
+            )
+
+        for reportee in reportees:
+            if reportee.id == manager_emp.id or reportee.id in reportee_ids:
+                continue
+            reportee_ids.add(reportee.id)
+            if reportee.id not in visited_employee_ids:
+                queue.append(reportee)
+
+    return reportee_ids
+
+
+def get_assignable_sales_employees(
+    current_user: User, db: Session
+) -> List[Employee]:
+    """Active Sales employees the authenticated user may assign leads to.
+
+    Admin/Super Admin keep company-wide access to every active Sales employee.
+    A Sales Manager only receives active Sales employees in their own reporting
+    team. Other departments use their own assignment endpoints, so they never
+    receive the Sales list.
+    """
+    if _is_assignment_admin(current_user):
+        candidates = (
+            db.query(Employee)
+            .filter(Employee.status == "ACTIVE")
+            .order_by(Employee.name.asc())
+            .all()
+        )
+    elif normalize_role(current_user.role) == ROLE_SALES_MANAGER:
+        manager_emp = get_employee_for_user(current_user, db)
+        team_ids = get_sales_team_employee_ids(manager_emp, db)
+        if not team_ids:
+            return []
+        candidates = (
+            db.query(Employee)
+            .filter(
+                Employee.id.in_(team_ids),
+                Employee.status == "ACTIVE",
+            )
+            .order_by(Employee.name.asc())
+            .all()
+        )
+    else:
+        return []
+
+    result = []
+    for emp in candidates:
+        if employee_is_bd(emp):
+            continue
+        if not is_active_sales_employee(emp, db):
+            continue
+        result.append(emp)
+    return result
+
+
+def can_assign_sales_employee(
+    current_user: User,
+    target_emp: Optional[Employee],
+    db: Session,
+    allow_any_sales_for_other_roles: bool = False,
+) -> bool:
+    """Authorize a Sales lead assignment target for the current user.
+
+    Admin/Super Admin may assign any active Sales employee. A Sales Manager may
+    only assign an active Sales employee from their own reporting team. Other
+    roles keep the previous target rules so their existing permissions are not
+    changed by the Sales hierarchy fix.
+    """
+    if not target_emp:
+        return False
+
+    if _is_assignment_admin(current_user):
+        return is_active_sales_employee(target_emp, db)
+
+    if normalize_role(current_user.role) == ROLE_SALES_MANAGER:
+        if not is_active_sales_employee(target_emp, db):
+            return False
+        manager_emp = get_employee_for_user(current_user, db)
+        return target_emp.id in get_sales_team_employee_ids(manager_emp, db)
+
+    if allow_any_sales_for_other_roles:
+        return is_active_sales_employee(target_emp, db)
+    return is_active_sales_manager(target_emp, db)
 
 
 def is_active_support_executive(emp: Optional[Employee], db: Session) -> bool:
@@ -2267,9 +2419,10 @@ def create_lead(
             lead_data["assigned_to"] = creator_emp_id
         elif target_id:
             # The logged-in creator is always a valid default owner for the lead
-            # they are creating. Any other manual Sales assignment remains
-            # Manager-only: Sales Executives, Support users, Admins and inactive
-            # employees are rejected explicitly.
+            # they are creating. Any other manual Sales assignment follows the
+            # same hierarchy rule as the assignment dropdown: Admin/Super Admin
+            # may target any active Sales employee, while a Sales Manager may
+            # only target an active Sales employee from their own team.
             target_emp = db.query(Employee).filter(Employee.id == target_id).first()
             if not target_emp:
                 raise HTTPException(status_code=404, detail="Target employee not found")
@@ -2281,12 +2434,15 @@ def create_lead(
             is_creator_self_assignment = (
                 creator_emp_id is not None and target_emp.id == creator_emp_id
             )
-            if not is_creator_self_assignment and not is_active_sales_manager(target_emp, db):
+            if not is_creator_self_assignment and not can_assign_sales_employee(
+                current_user, target_emp, db
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=(
-                        "Manual Sales assignment allows only the logged-in creator "
-                        "or an active Sales Manager. Other employees are not eligible."
+                        "Manual Sales assignment allows only the logged-in "
+                        "creator, an Admin/Super Admin, or an active Sales "
+                        "employee in the Sales Manager's own team."
                     )
                 )
         else:
@@ -2860,27 +3016,23 @@ def get_sales_managers(
     current_user: User = Depends(get_current_user)
 ):
     """
-    Returns the assignable Sales Managers for the manual Sales assignment
-    dropdown. Only active Manager-level Sales employees are returned.
-    """
-    managers = db.query(Employee).filter(
-        Employee.role.in_(["SALES_MANAGER", "MANAGER"]),
-        Employee.status == "ACTIVE"
-    ).order_by(Employee.name.asc()).all()
+    Returns the assignable Sales employees for the manual assignment dropdown.
 
-    result = []
-    for emp in managers:
-        if not is_active_sales_manager(emp, db):
-            continue
-        result.append({
+    A Sales Manager sees only the active Sales employees reporting under them in
+    the database hierarchy. Admin/Super Admin keep company-wide access. The
+    historical route name is retained for frontend/API compatibility.
+    """
+    return [
+        {
             "id": emp.id,
             "name": emp.name,
             "role": emp.role,
             "department": emp.department,
             "manager_id": emp.manager_id,
             "status": emp.status
-        })
-    return result
+        }
+        for emp in get_assignable_sales_employees(current_user, db)
+    ]
 
 
 @router.get("/assignees")
@@ -2891,9 +3043,11 @@ def get_lead_assignees(
 ):
     """Return active employees available for lead assignment.
 
-    Normal Sales assignment returns only Sales employees. The BD section
-    (``bd_only=true``) returns only BD employees in the authenticated user's
-    BD scope, so a BD lead can never be assigned to a Sales/Support employee.
+    Normal Sales assignment returns the same hierarchy-scoped Sales list as the
+    single-lead dropdown: a Sales Manager gets their own active team, while
+    Admin/Super Admin get every active Sales employee. The BD section
+    (``bd_only=true``) returns only BD employees in the authenticated user's BD
+    scope, so a BD lead can never be assigned to a Sales/Support employee.
     """
     bd_only = _query_bool(bd_only)
     wants_bd = bd_only or user_is_bd(current_user, db)
@@ -2930,28 +3084,17 @@ def get_lead_assignees(
             for emp in employees
         ]
 
-    employees = (
-        db.query(Employee)
-        .filter(Employee.status == "ACTIVE")
-        .order_by(Employee.name.asc())
-        .all()
-    )
-
-    result = []
-    for emp in employees:
-        if employee_is_bd(emp):
-            continue
-        if not is_active_sales_employee(emp, db):
-            continue
-        result.append({
+    return [
+        {
             "id": emp.id,
             "name": emp.name,
             "role": emp.role,
             "department": emp.department,
             "manager_id": emp.manager_id,
             "status": emp.status
-        })
-    return result
+        }
+        for emp in get_assignable_sales_employees(current_user, db)
+    ]
 
 
 @router.get("/trial/support-options")
@@ -3854,13 +3997,18 @@ def bulk_assign_leads(
                     "Access denied: this lead belongs to another department."
                 ),
             )
-        if not is_active_sales_employee(target_emp, db):
+        if not can_assign_sales_employee(
+            current_user,
+            target_emp,
+            db,
+            allow_any_sales_for_other_roles=True,
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
-                    "Bulk assignment allows only active Sales Managers and Sales "
-                    "Executives. Support, Finance, Admin and inactive employees "
-                    "are not eligible."
+                    "Bulk assignment allows only active Sales employees. A Sales "
+                    "Manager can assign only their own team; Admin/Super Admin "
+                    "can assign any active Sales employee."
                 )
             )
 
@@ -3935,13 +4083,13 @@ def assign_lead(
     target_emp = db.query(Employee).filter(Employee.id == assign_req.assigned_to).first()
     if not target_emp:
         raise HTTPException(status_code=404, detail="Target employee not found")
-    if not is_active_sales_manager(target_emp, db):
+    if not can_assign_sales_employee(current_user, target_emp, db):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                "Manual Sales assignment allows only active Sales Managers. "
-                "Sales Executives, Support users, Managers/Admins and inactive "
-                "employees are not eligible."
+                "Manual Sales assignment allows only active Sales employees "
+                "in the assigner's scope. A Sales Manager can assign only their "
+                "own team; Admin/Super Admin can assign any active Sales employee."
             )
         )
 

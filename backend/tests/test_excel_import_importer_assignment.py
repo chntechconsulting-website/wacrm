@@ -416,7 +416,7 @@ class ExcelImportImporterAssignmentTests(unittest.TestCase):
             0,
         )
 
-    def test_admin_and_manager_reassignment_still_works(self):
+    def test_admin_and_manager_reassignment_respects_scope(self):
         phones = self._next_phones(2)
         result = self._import(self.exec_a_user, phones, label="reassign")
         leads = self._batch_leads(result["batch_id"])
@@ -429,15 +429,23 @@ class ExcelImportImporterAssignmentTests(unittest.TestCase):
         )
         self.assertEqual(admin_result.assigned_to, self.target_manager_emp.id)
 
+        # A Sales Manager may reassign only within their own team.
         manager_result = assign_lead(
             lead_id=leads[1].id,
-            assign_req=LeadAssignRequest(assigned_to=self.target_manager_emp.id),
+            assign_req=LeadAssignRequest(assigned_to=self.exec_a_emp.id),
             db=self.db,
             current_user=self.manager_user,
         )
-        self.assertEqual(
-            manager_result.assigned_to, self.target_manager_emp.id
-        )
+        self.assertEqual(manager_result.assigned_to, self.exec_a_emp.id)
+
+        with self.assertRaises(HTTPException) as blocked:
+            assign_lead(
+                lead_id=leads[1].id,
+                assign_req=LeadAssignRequest(assigned_to=self.target_manager_emp.id),
+                db=self.db,
+                current_user=self.manager_user,
+            )
+        self.assertEqual(blocked.exception.status_code, 400)
 
         self.db.expire_all()
         reassigned = self.db.query(Lead).filter(
@@ -445,14 +453,13 @@ class ExcelImportImporterAssignmentTests(unittest.TestCase):
         ).all()
         self.assertEqual(
             {lead.assigned_to for lead in reassigned},
-            {self.target_manager_emp.id},
+            {self.target_manager_emp.id, self.exec_a_emp.id},
         )
         manual_count = (
             self.db.query(LeadAssignment)
             .filter(
                 LeadAssignment.lead_id.in_([leads[0].id, leads[1].id]),
                 LeadAssignment.assignment_method == "MANUAL",
-                LeadAssignment.assigned_to == self.target_manager_emp.id,
             )
             .count()
         )
