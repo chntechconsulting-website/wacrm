@@ -720,7 +720,9 @@ class SuperAdminDashboardTests(PlatformTestBase):
         self.assertEqual(body["crm"]["followups"], 1)
         self.assertEqual(body["crm"]["call_logs"], 1)
         self.assertEqual(body["crm"]["excel_imports"], 0)
-        self.assertFalse(body["billing"]["available"])
+        # Platform billing is a first-class module; availability no longer
+        # depends on legacy CRM Finance rows.
+        self.assertTrue(body["billing"]["available"])
         self.assertEqual(body["billing"]["active_subscriptions"], 0)
         self.assertGreaterEqual(body["storage"]["bytes"], 0)
         self.assertEqual(len(body["recent_companies"]), 4)

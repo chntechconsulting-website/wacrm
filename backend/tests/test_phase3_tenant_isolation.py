@@ -5,6 +5,7 @@ session per HTTP request, matching the production request/session boundary.
 No production table or row is touched.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -32,6 +33,7 @@ from models.employee import Employee
 from models.excel_import import ExcelImportBatch
 from models.finance import CustomerSubscription, Payment, RefundRequest
 from models.followup import Followup
+from models.integration import IntegrationConfig
 from models.lead import Lead, AutoAssignConfig
 from models.meta_page import MetaPage
 from models.monitoring import FieldVisit
@@ -598,7 +600,7 @@ class Phase3TenantIsolationTests(unittest.TestCase):
         finally:
             db.close()
 
-    def test_meta_pages_are_scoped_and_hub_is_legacy_gated(self):
+    def test_meta_pages_and_hub_are_tenant_scoped(self):
         db = self.Session()
         try:
             page_b = MetaPage(
@@ -650,11 +652,13 @@ class Phase3TenantIsolationTests(unittest.TestCase):
         self.assertEqual(refresh.status_code, 200, refresh.text)
         self.assertFalse(refresh.json()["success"], refresh.text)
 
+        # Phase 6 replaced the legacy gate with per-tenant credentials. Tenant A
+        # may manage its own META config, but that must never create or modify
+        # tenant B's configuration.
         for action, payload in (
-            ("configure", {"config_data": {"page_id": "hijack"}}),
+            ("configure", {"config_data": {"page_id": "tenant-a-only"}}),
             ("connect", None),
             ("disconnect", None),
-            ("test", None),
         ):
             response = self.client.post(
                 f"/api/integrations/hub/meta/{action}",
@@ -662,8 +666,25 @@ class Phase3TenantIsolationTests(unittest.TestCase):
                 json=payload,
             )
             self.assertEqual(
-                response.status_code, 403, f"{action}: {response.text}"
+                response.status_code, 200, f"{action}: {response.text}"
             )
+
+        db = self.Session()
+        try:
+            configs = {
+                row.tenant_id: row
+                for row in db.query(IntegrationConfig)
+                .filter(IntegrationConfig.integration_type == "META")
+                .all()
+            }
+            self.assertIn("tnt_a", configs)
+            self.assertNotIn("tnt_b", configs)
+            self.assertEqual(
+                json.loads(configs["tnt_a"].config_data),
+                {"page_id": "tenant-a-only"},
+            )
+        finally:
+            db.close()
 
         db = self.Session()
         try:
@@ -3237,10 +3258,17 @@ class Phase3TenantIsolationTests(unittest.TestCase):
                 settings.TENANT_STORAGE_WRITE = previous_write
                 settings.TENANT_STORAGE_DUAL_READ = previous_dual
 
-    def test_legacy_only_integration_admin_endpoints_fail_closed(self):
+    def test_hub_is_tenant_scoped_and_channel_partners_fail_closed(self):
         headers_a = self.login("tenant-a-admin")
         hub = self.client.get("/api/integrations/hub/status", headers=headers_a)
-        self.assertEqual(hub.status_code, 403, hub.text)
+        self.assertEqual(hub.status_code, 200, hub.text)
+        entries = {item["integration_type"]: item for item in hub.json()}
+        self.assertEqual(set(entries), {"WHATSAPP", "IVR", "WEBSITE"})
+        for integration_type, entry in entries.items():
+            self.assertEqual(
+                entry["status"], "NOT_CONNECTED", integration_type
+            )
+            self.assertEqual(entry["masked_config"], {}, integration_type)
 
         channel_partners = self.client.get(
             "/api/channel-partners/partners", headers=headers_a

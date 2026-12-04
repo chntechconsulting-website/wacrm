@@ -6,6 +6,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.abspath('backend'))
 
 from database import SessionLocal
+from models.activity import LeadActivity
 from models.user import User
 from models.employee import Employee
 from models.lead import Lead
@@ -25,6 +26,7 @@ from fastapi import HTTPException
 class TestBillingVisibilityAndCalculations(unittest.TestCase):
     def setUp(self):
         self.db = SessionLocal()
+        self.extra_lead_ids = []
 
         self.admin_user = self.db.query(User).filter(User.username == "admin").first()
         self.mgr_user = self.db.query(User).filter(User.username == "chnm030").first() # Gowtham (Sales Manager)
@@ -67,6 +69,13 @@ class TestBillingVisibilityAndCalculations(unittest.TestCase):
 
     def tearDown(self):
         self.db.query(Quotation).filter(Quotation.notes.like("%[TEST-BILLING]%")).delete()
+        if self.extra_lead_ids:
+            self.db.query(LeadActivity).filter(
+                LeadActivity.lead_id.in_(self.extra_lead_ids)
+            ).delete(synchronize_session=False)
+            self.db.query(Lead).filter(Lead.id.in_(self.extra_lead_ids)).delete(
+                synchronize_session=False
+            )
         self.db.commit()
         self.db.close()
 
@@ -78,6 +87,13 @@ class TestBillingVisibilityAndCalculations(unittest.TestCase):
         - Employee A must see ONLY their ₹10,000 quotation.
         - Employee B must see ONLY their ₹5,000 quotation.
         """
+        # The live dev database already contains billing records, so assert
+        # deltas instead of absolute totals. Only A's quotation may move A's
+        # summary; B's quotation must be invisible to A.
+        baseline_a = get_waquote_summary(
+            db=self.db, current_user=self.exec_a_user
+        )["metrics"]
+
         # Exec A creates ₹10,000 quotation
         req_a = CreateDocumentRequest(
             doc_type="quotation",
@@ -127,10 +143,26 @@ class TestBillingVisibilityAndCalculations(unittest.TestCase):
         self.assertIn(quote_b_id, doc_ids_b)
         self.assertNotIn(quote_a_id, doc_ids_b)
 
-        # Exec A checks summary: must NOT include B's quotation
+        # Exec A checks summary: must NOT include B's quotation. Quotations
+        # are proposals, so they must not move billed/paid totals either.
         summary_a = get_waquote_summary(db=self.db, current_user=self.exec_a_user)["metrics"]
-        self.assertEqual(summary_a["financials"]["totalBilled"], 0.0) # Quotations are not billed!
-        self.assertGreaterEqual(summary_a["quotations"]["totalCount"], 1)
+        self.assertAlmostEqual(
+            summary_a["financials"]["totalBilled"],
+            baseline_a["financials"]["totalBilled"],
+            places=2,
+            msg="Quotations must not be billed",
+        )
+        self.assertEqual(
+            summary_a["quotations"]["totalCount"],
+            baseline_a["quotations"]["totalCount"] + 1,
+            "Exec A must count only their own quotation",
+        )
+        self.assertAlmostEqual(
+            summary_a["quotations"]["totalAmount"],
+            baseline_a["quotations"]["totalAmount"] + 10000.0,
+            places=2,
+            msg="Exec B's quotation must be invisible to Exec A",
+        )
 
     def test_02_sales_manager_team_scoping(self):
         """
@@ -266,12 +298,30 @@ class TestBillingVisibilityAndCalculations(unittest.TestCase):
         - When a Proforma has an issued Tax Invoice for the same deal/source,
           it is NOT double-counted.
         - Outstanding Balance reflects unpaid amount correctly.
+
+        A dedicated lead keeps the comparison hermetic even though the dev
+        database already contains unrelated billing records.
         """
+        metric_lead = Lead(
+            name="Test Metric Client",
+            phone="9333333333",
+            assigned_to=self.emp_a.id,
+            status="NEW",
+        )
+        self.db.add(metric_lead)
+        self.db.commit()
+        self.db.refresh(metric_lead)
+        self.extra_lead_ids.append(metric_lead.id)
+
+        baseline = get_waquote_summary(
+            db=self.db, current_user=self.exec_a_user
+        )["metrics"]["financials"]
+
         # Create an authorized quotation for Exec A
         q_res = create_document(
             CreateDocumentRequest(
                 doc_type="quotation",
-                lead_id=self.lead_a.id,
+                lead_id=metric_lead.id,
                 customer_name="Test Metric Client",
                 grand_total=20000.0,
                 notes="[TEST-BILLING] Quote 20k"
@@ -286,10 +336,21 @@ class TestBillingVisibilityAndCalculations(unittest.TestCase):
         pf_id = pf_res["document"]["rawId"]
 
         summary = get_waquote_summary(db=self.db, current_user=self.exec_a_user)["metrics"]
-        # Now proforma is issued (20,000 billed, 0 paid, 20,000 outstanding)
-        self.assertIn(summary["financials"]["totalBilled"], [20000.0])
-        self.assertEqual(summary["financials"]["totalPaid"], 0.0)
-        self.assertEqual(summary["financials"]["totalOutstanding"], 20000.0)
+        # Now proforma is issued: billed and outstanding rise by 20,000 while
+        # paid stays at the pre-existing baseline.
+        self.assertAlmostEqual(
+            summary["financials"]["totalBilled"],
+            baseline["totalBilled"] + 20000.0,
+            places=2,
+        )
+        self.assertAlmostEqual(
+            summary["financials"]["totalPaid"], baseline["totalPaid"], places=2
+        )
+        self.assertAlmostEqual(
+            summary["financials"]["totalOutstanding"],
+            baseline["totalOutstanding"] + 20000.0,
+            places=2,
+        )
 
         # Now Finance issues Tax Invoice linked to this source quotation with 20,000 paid
         inv = Quotation(
@@ -299,7 +360,7 @@ class TestBillingVisibilityAndCalculations(unittest.TestCase):
             payment_status="paid",
             source_quotation_id=pf_id,
             source_quotation_number=pf_res["document"]["number"],
-            lead_id=self.lead_a.id,
+            lead_id=metric_lead.id,
             customer_name="Test Metric Client",
             grand_total=20000.0,
             amount_paid=20000.0,
@@ -311,12 +372,26 @@ class TestBillingVisibilityAndCalculations(unittest.TestCase):
         self.db.add(inv)
         self.db.commit()
 
-        # Check summary again: Total Billed must NOT be 40,000 (no double counting)!
-        # It must be 20,000 billed, 20,000 paid, 0 outstanding.
+        # Check summary again: the invoice supersedes the proforma, so billed
+        # stays at the same delta instead of doubling to +40,000. Paid rises by
+        # 20,000 and outstanding returns to its pre-test baseline.
         summary_after_inv = get_waquote_summary(db=self.db, current_user=self.exec_a_user)["metrics"]
-        self.assertEqual(summary_after_inv["financials"]["totalBilled"], 20000.0)
-        self.assertEqual(summary_after_inv["financials"]["totalPaid"], 20000.0)
-        self.assertEqual(summary_after_inv["financials"]["totalOutstanding"], 0.0)
+        self.assertAlmostEqual(
+            summary_after_inv["financials"]["totalBilled"],
+            summary["financials"]["totalBilled"],
+            places=2,
+            msg="A paid invoice must replace its source proforma, not add to it",
+        )
+        self.assertAlmostEqual(
+            summary_after_inv["financials"]["totalPaid"],
+            baseline["totalPaid"] + 20000.0,
+            places=2,
+        )
+        self.assertAlmostEqual(
+            summary_after_inv["financials"]["totalOutstanding"],
+            baseline["totalOutstanding"],
+            places=2,
+        )
 
 if __name__ == "__main__":
     unittest.main()

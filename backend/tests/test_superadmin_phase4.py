@@ -841,7 +841,9 @@ class Phase4TestBase(unittest.TestCase):
         self.assertEqual(payload["companies"]["active"], 1)
         self.assertEqual(payload["subscriptions"]["active"], 1)
         self.assertEqual(payload["subscriptions"]["mrr"], 1200.0)
-        self.assertFalse(payload["billing"]["available"])
+        # The platform billing module is always available now; invoices and
+        # payments are stored in their own tables.
+        self.assertTrue(payload["billing"]["available"])
         self.assertEqual(len(payload["recent_companies"]), 1)
         recent = payload["recent_companies"][0]
         self.assertEqual(recent["name"], "Dashboard Co")
