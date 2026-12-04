@@ -1588,10 +1588,10 @@ def sales_overview_report(
         if document_stage(doc) == STAGE_NEGOTIATION
     )
     funnel = [
-        {"stage": "New Leads", "count": total_leads_val, "percentage": 100.0, "color": "#2563eb"},
-        {"stage": "Contacted", "count": contacted_val, "percentage": pct(contacted_val, total_leads_val), "color": "#06b6d4"},
-        {"stage": "Interested", "count": interested_val, "percentage": pct(interested_val, total_leads_val), "color": "#10b981"},
-        {"stage": "Qualified", "count": qualified_val, "percentage": pct(qualified_val, total_leads_val), "color": "#f59e0b"},
+        {"stage": "All Leads", "count": total_leads_val, "percentage": 100.0, "color": "#2563eb"},
+        {"stage": "Contacted (or later)", "count": contacted_val, "percentage": pct(contacted_val, total_leads_val), "color": "#06b6d4"},
+        {"stage": "Interested (or later)", "count": interested_val, "percentage": pct(interested_val, total_leads_val), "color": "#10b981"},
+        {"stage": "Qualified (or later)", "count": qualified_val, "percentage": pct(qualified_val, total_leads_val), "color": "#f59e0b"},
         {"stage": "Proposal Sent", "count": quotes_count, "percentage": pct(quotes_count, total_leads_val), "color": "#f97316"},
         {"stage": "Negotiation", "count": proforma_count, "percentage": pct(proforma_count, total_leads_val), "color": "#f43f5e"},
         {"stage": "Won", "count": won_val, "percentage": pct(won_val, total_leads_val), "color": "#8b5cf6"}
@@ -1713,7 +1713,7 @@ def sales_overview_report(
         emp_stats = overview_emp_sales.get(emp.id, {})
         emp_won = emp_stats.get("won_deals", 0)
         emp_qual = emp_lead_query.filter(Lead.status.in_(["QUALIFIED", "TRIAL", "WON", "CONVERTED", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
-        emp_contacted = emp_lead_query.filter(Lead.status.in_(["ASSIGNED", "CONTACTED", "QUALIFIED", "TRIAL", "WON", "CONVERTED", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
+        emp_contacted = emp_lead_query.filter(contacted_lead_condition(db)).count()
         emp_rev = emp_stats.get("revenue", 0.0)
 
         rate = f"{round((emp_won / emp_leads * 100), 1)}%" if emp_leads > 0 else "0.0%"

@@ -29,6 +29,7 @@ import {
   Cloud
 } from 'lucide-react';
 import { formatLocalDateTime } from '../../utils/dateUtils';
+import { formatPhoneDisplay } from '../../utils/phoneDisplay.js';
 import { isUsableDuration, probeAudioDuration, rewindAfterProbe } from '../../utils/audioUtils';
 import PingoEmptyState from '../../components/Common/PingoEmptyState';
 import './CallLogsPage.css';
@@ -1226,6 +1227,7 @@ const CallLogsPage = () => {
                   const agentExt = log.employee_extension || ((isExt(rawEmp) && rawEmp) ? rawEmp : (isExt(log.from_number) && log.from_number) ? log.from_number : (isExt(log.to_number) && log.to_number) ? log.to_number : '—');
                   const leadName = log.lead_name || (log.lead_id ? `Prospect #${log.lead_id}` : (customerNum ? 'Direct Caller' : 'Call'));
                   const targetPhone = customerNum || '—';
+                  const targetPhoneDisplay = formatPhoneDisplay(customerNum, '—');
                   const providerName = (log.provider || 'DOOCTI').toUpperCase();
                   const callSource = String(
                     log.call_source ||
@@ -1297,7 +1299,7 @@ const CallLogsPage = () => {
                           <div>
                             <div className="lead-info-title">{leadName}</div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                              <span className="lead-phone-number">{targetPhone}</span>
+                              <span className="lead-phone-number">{targetPhoneDisplay}</span>
                               <button
                                 type="button"
                                 onClick={() => handleCopyText(targetPhone, `phone-${log.id}`)}
@@ -1319,7 +1321,7 @@ const CallLogsPage = () => {
                                 <span className="call-log-poc-tag">POC</span>
                                 <span className="call-log-poc-name">{log.poc_name}</span>
                                 {log.poc_phone && (
-                                  <span className="call-log-poc-phone">· {log.poc_phone}</span>
+                                  <span className="call-log-poc-phone">· {formatPhoneDisplay(log.poc_phone)}</span>
                                 )}
                                 {log.poc_is_primary && (
                                   <span className="call-log-poc-primary">Primary</span>

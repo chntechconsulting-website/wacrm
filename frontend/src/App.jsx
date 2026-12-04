@@ -78,6 +78,7 @@ const WAQuotesPage = lazyPage(() => import('./pages/WAQuotes/WAQuotesPage'));
 
 // CHANNEL PARTNERS (read-only WA HRMS mirror)
 const ChannelPartnerOverviewPage = lazyPage(() => import('./pages/ChannelPartners/OverviewPage'));
+const ChannelPartnerOnboardingPage = lazyPage(() => import('./pages/ChannelPartners/OnboardingPage'));
 const ChannelPartnersListPage = lazyPage(() => import('./pages/ChannelPartners/PartnersPage'));
 const ChannelPartnerDetailPage = lazyPage(() => import('./pages/ChannelPartners/PartnerDetailPage'));
 const ChannelPartnerApplicationsPage = lazyPage(() => import('./pages/ChannelPartners/ApplicationsPage'));
@@ -202,7 +203,7 @@ function App() {
 
               {/* WORKFLOW (Sales -> Finance -> Support) Section Routes */}
               {/* FINANCE DEPARTMENT Section Routes */}
-              <Route path="/finance" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/finance" element={<Navigate to="/finance/queue" replace />} />
               <Route path="/finance/invoices" element={<ErrorBoundary><InvoicesPage /></ErrorBoundary>} />
               <Route path="/finance/payments" element={<ErrorBoundary><PaymentsPage /></ErrorBoundary>} />
               <Route path="/finance/customer-purchases" element={<ErrorBoundary><CustomerPurchasesPage /></ErrorBoundary>} />
@@ -226,6 +227,7 @@ function App() {
               {/* CHANNEL PARTNERS Section Routes (read-only WA HRMS mirror) */}
               <Route element={<ProtectedRoute requiredModule="channel_partners" />}>
                 <Route path="/channel-partners" element={<ChannelPartnerOverviewPage />} />
+                <Route path="/channel-partners/onboarding" element={<ChannelPartnerOnboardingPage />} />
                 <Route path="/channel-partners/partners" element={<ChannelPartnersListPage />} />
                 <Route path="/channel-partners/partners/:partnerId" element={<ChannelPartnerDetailPage />} />
                 <Route path="/channel-partners/applications" element={<ChannelPartnerApplicationsPage />} />

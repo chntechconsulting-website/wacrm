@@ -1259,7 +1259,8 @@ def _apply_external_status_to_crm(lead: Lead, external_status: str, db: Session)
                 f"WA HRMS Channel Partner status updated to {external_status}; "
                 f"CRM status changed {old_status} -> {target}."
             ),
-            created_at=get_ist_now(),
+            # Activity rows are UTC-naive; entity timestamps stay IST-naive.
+            created_at=datetime.utcnow(),
         )
     )
     return True

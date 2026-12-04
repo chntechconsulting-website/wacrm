@@ -76,7 +76,9 @@ from utils.payment_mode import (
     support_conversion_label,
 )
 from utils.payment_status import (
+    FINANCE_STATUS_CANCELLED,
     FINANCE_STATUS_PAID,
+    FINANCE_STATUS_REJECTED,
     PAYMENT_STATUS_PAID,
     finance_status_filter_values,
     normalize_finance_status,
@@ -152,6 +154,19 @@ def finance_handoff_out(
     verification = normalize_finance_verification_status(
         record.finance_verification_status
     )
+
+    # Legacy paid handoffs can still carry PAID + AWAITING_PAYMENT (or PENDING)
+    # because verification was introduced after the first payments were
+    # recorded. A confirmed payment is authoritative: project one coherent
+    # lifecycle instead of showing two contradictory statuses in the queue.
+    if (
+        output.status == FINANCE_STATUS_PAID
+        or output.payment_status == PAYMENT_STATUS_PAID
+    ):
+        if output.status not in (FINANCE_STATUS_CANCELLED, FINANCE_STATUS_REJECTED):
+            output.status = FINANCE_STATUS_PAID
+        output.payment_status = PAYMENT_STATUS_PAID
+        verification = FINANCE_VERIFICATION_VERIFIED
     support_conversion = normalize_support_conversion_status(
         record.support_conversion_status
     )

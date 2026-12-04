@@ -40,7 +40,7 @@ from database import Base
 from models.audit_log import AuditLog
 from models.customer import Customer
 from models.employee import Employee
-from models.finance import Payment
+from models.finance import CustomerSubscription, Payment, SubscriptionHistory
 from models.lead import Lead, LeadStatusHistory
 from models.notification import Notification
 from models.user import User
@@ -297,6 +297,26 @@ class PaymentConfirmedWonConversionTests(unittest.TestCase):
         self.assertEqual(ledger_rows[0].payment_method, "BANK_TRANSFER")
         self.assertEqual(ledger_rows[0].lead_id, lead.id)
         self.assertIsNotNone(ledger_rows[0].invoice_id)
+
+        # A fully paid deal becomes an active customer subscription exactly
+        # once, with its CREATE history and the Finance handoff as the key.
+        subscriptions = (
+            self.db.query(CustomerSubscription)
+            .filter(CustomerSubscription.finance_handoff_id == handoff.id)
+            .all()
+        )
+        self.assertEqual(len(subscriptions), 1)
+        subscription = subscriptions[0]
+        self.assertEqual(subscription.status, "ACTIVE")
+        self.assertEqual(float(subscription.total_amount), 100000.0)
+        self.assertEqual(subscription.customer_id, handoff.customer_id)
+        histories = (
+            self.db.query(SubscriptionHistory)
+            .filter(SubscriptionHistory.subscription_id == subscription.id)
+            .all()
+        )
+        self.assertEqual(len(histories), 1)
+        self.assertEqual(histories[0].action_type, "CREATE")
 
     # ------------------------------------------------------------------
     # 2. Exact persistent notification and recipient scope

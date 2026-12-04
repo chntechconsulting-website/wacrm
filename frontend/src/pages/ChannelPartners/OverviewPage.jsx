@@ -7,6 +7,7 @@ import {
   BadgePercent,
   Building2,
   CheckCircle2,
+  ClipboardList,
   Clock,
   FileText,
   Handshake,
@@ -33,6 +34,7 @@ import {
 } from './ChannelPartnerShared';
 
 const QUICK_LINKS = [
+  { to: '/channel-partners/onboarding', label: 'Client Onboarding', icon: ClipboardList, copy: 'Price a client, create an onboarding and track its stage' },
   { to: '/channel-partners/partners', label: 'Partners', icon: Handshake, copy: 'Active, suspended and terminated partners' },
   { to: '/channel-partners/applications', label: 'Applications', icon: FileText, copy: 'Review submitted partner applications' },
   { to: '/channel-partners/leads', label: 'Partner Leads', icon: UserPlus, copy: 'Leads registered by channel partners' },
@@ -53,6 +55,8 @@ const primitiveSummaryEntries = (summary) => {
 export default function ChannelPartnerOverviewPage() {
   const { user } = useAuth();
   const isAdmin = (user?.role || '').toUpperCase() === 'ADMIN';
+  const canCreateOnboarding = isAdmin
+    || user?.permissions?.channel_partners?.can_edit === true;
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -117,6 +121,11 @@ export default function ChannelPartnerOverviewPage() {
         description="A read-only mirror of WA HRMS channel partners. WA HRMS remains the source of truth for registrations, approvals, commissions and payouts."
         actions={(
           <>
+            {canCreateOnboarding ? (
+              <Link to="/channel-partners/onboarding" className="cp-btn cp-btn-primary">
+                <UserPlus size={15} /> New onboarding
+              </Link>
+            ) : null}
             <RefreshButton onClick={() => fetchOverview(true)} refreshing={refreshing} />
             {isAdmin ? (
               <button type="button" className="cp-btn cp-btn-primary" onClick={handleSync} disabled={syncing}>
@@ -255,7 +264,7 @@ export default function ChannelPartnerOverviewPage() {
         )}
       </Panel>
 
-      <Panel title="Jump to a section" description="Every screen below is a read-only view of the local mirror.">
+      <Panel title="Jump to a section" description="Every screen below mirrors WA HRMS. Client Onboarding is the exception: it uses the live onboarding API to price and create clients.">
         <div className="cp-kpi-grid">
           {QUICK_LINKS.map(({ to, label, icon: Icon, copy }) => (
             <Link key={to} to={to} className="cp-kpi">

@@ -17,6 +17,7 @@ from models.finance import Payment
 from models.audit_log import AuditLog
 from services.billing_catalog import get_default_bundle
 from services.billing_terms import default_terms_for_category
+from services.finance_service import FinanceService
 from services.media_signing import canonical_upload_path
 from services.purchase_details_service import build_purchase_snapshot
 from services.sales_conversion_notifications import (
@@ -467,7 +468,32 @@ class WorkflowService:
         )
 
         payment_mode = requested_mode or existing_mode or PAYMENT_MODE_BANK_TRANSFER
-        invoice_number = payment_data.get("invoice_number") or handoff.invoice_number or f"CHN/INV/{datetime.utcnow().strftime('%y%m')}/{handoff.id:04d}"
+        requested_invoice_number = str(
+            payment_data.get("invoice_number") or ""
+        ).strip()
+        existing_handoff_invoice_number = str(
+            handoff.invoice_number or ""
+        ).strip()
+        existing_invoice_for_lead = None
+        if handoff.lead_id:
+            existing_invoice_for_lead = (
+                db.query(Quotation)
+                .filter(
+                    Quotation.lead_id == handoff.lead_id,
+                    Quotation.doc_type == "invoice",
+                )
+                .order_by(Quotation.id.asc())
+                .first()
+            )
+        invoice_number = (
+            requested_invoice_number
+            or existing_handoff_invoice_number
+            or (
+                existing_invoice_for_lead.doc_number
+                if existing_invoice_for_lead
+                else FinanceService.next_invoice_number(db)
+            )
+        )
         invoice_url = payment_data.get("invoice_url") or handoff.invoice_url
         if not bank_reference:
             bank_reference = handoff.bank_reference
@@ -725,6 +751,16 @@ class WorkflowService:
                     created_at=now,
                 )
             )
+
+        # A fully paid deal becomes an active customer contract. Partial
+        # payments are skipped inside the helper; the Finance handoff is the
+        # idempotency key so a retry cannot create a second subscription.
+        FinanceService.ensure_subscription_for_handoff(
+            db,
+            handoff,
+            performed_by_id=current_user.id,
+            commit=False,
+        )
 
         # Record AuditLog for Tax Invoice issuance
         audit_log = AuditLog(
@@ -1505,6 +1541,16 @@ class WorkflowService:
                 finance_handoff.submitted_at = now_utc
         db.commit()
         db.refresh(finance_handoff)
+
+        # A WON deal marked paid creates the active customer contract. When
+        # the payment is still pending, Finance confirmation creates it later.
+        FinanceService.ensure_subscription_for_handoff(
+            db,
+            finance_handoff,
+            performed_by_id=current_user.id,
+            commit=False,
+        )
+        db.commit()
 
         # 6. Won is a Sales milestone. No Support handoff is created here: the
         # customer enters the Support queue only when Sales explicitly performs

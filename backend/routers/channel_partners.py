@@ -1,10 +1,12 @@
-"""CRM-facing, read-only Channel Partner endpoints.
+"""CRM-facing Channel Partner endpoints.
 
 Mirror responses are served from the local data created by
 ``services.channel_partner_sync``. Secrets, full PAN, bank account numbers and
 document links are never returned by the mirror routes. Application document
 links are proxied through a separately authorised, audited endpoint that
-returns only the short-lived link and its expiry.
+returns only the short-lived link and its expiry. The onboarding routes proxy
+the Client Onboarding API so the CRM can price, create and follow a client's
+onboarding without the WA HRMS key ever reaching the browser.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
@@ -1164,7 +1166,8 @@ def update_partner_lead_status(
                     f"{current_user.username} changed the Channel Partner CRM status "
                     f"{old_status} -> {crm_status} from Partner Leads."
                 ),
-                created_at=get_ist_now(),
+                # Activity rows are UTC-naive; entity timestamps stay IST-naive.
+                created_at=datetime.utcnow(),
             )
         )
         db.commit()
@@ -1201,6 +1204,235 @@ def retry_partner_lead_status_sync(
     response = _lead_payload(mirror, include_raw=True, crm_lead=crm_lead)
     response["syncMessage"] = result.get("message")
     return response
+
+
+# ---------------------------------------------------------------------------
+# Client onboarding (proxied to the WA HRMS Client Onboarding API)
+# ---------------------------------------------------------------------------
+class OnboardingQuoteRequest(BaseModel):
+    """Prices a client before creating it (``POST /onboarding/quote``)."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    planId: str
+    billingCycle: str
+    employeeCount: int
+    serviceType: Optional[str] = None
+    addOns: Optional[List[str]] = None
+    locationCount: Optional[int] = None
+    couponCode: Optional[str] = None
+    contactEmail: Optional[str] = None
+    gstin: Optional[str] = None
+    manualDiscountBps: Optional[int] = None
+
+
+class OnboardingCreateRequest(BaseModel):
+    """Creates a client's onboarding (``POST /onboarding``).
+
+    ``extra="forbid"`` mirrors the API contract: an unknown field name is
+    refused with HTTP 400 instead of being silently ignored. Conditional rules
+    (capture methods for ``atm``/``both``, location count for per-location
+    add-ons) stay with WA HRMS, which returns the authoritative 400.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    companyName: str
+    contactName: str
+    contactEmail: str
+    contactPhone: str
+    stateCode: str
+    planId: str
+    serviceType: str
+    billingCycle: str
+    employeeCount: int
+    requestedSubdomain: str
+    salesAgentName: str
+    notes: str
+
+    captureMethods: Optional[List[str]] = None
+    gstin: Optional[str] = None
+    addressLine1: Optional[str] = None
+    addressLine2: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    pincode: Optional[str] = None
+    addOns: Optional[List[str]] = None
+    locationCount: Optional[int] = None
+    trialDays: Optional[int] = None
+    couponCode: Optional[str] = None
+    manualDiscountBps: Optional[int] = None
+    leadRef: Optional[str] = None
+
+
+def _onboarding_http_error(exc: ChannelPartnerAPIError) -> HTTPException:
+    """Translate an upstream onboarding error into a CRM response.
+
+    Client-visible outcomes (400/404/409/422) keep their status and message.
+    An upstream 401/403 is a server-side configuration problem (the key or its
+    creator lacks onboarding access), and every 5xx stays a generic gateway
+    error so upstream internals are never forwarded.
+    """
+    status = exc.status_code
+    if status in (400, 404, 409, 422):
+        return HTTPException(status_code=status, detail=exc.message)
+    if status == 429:
+        headers = (
+            {"Retry-After": str(int(exc.retry_after))}
+            if exc.retry_after is not None
+            else None
+        )
+        return HTTPException(status_code=429, detail=exc.message, headers=headers)
+    if status == 401:
+        return HTTPException(
+            status_code=502,
+            detail=(
+                "WA HRMS rejected the Channel Partner API key. Update it in "
+                "the integration settings."
+            ),
+        )
+    if status == 403:
+        return HTTPException(
+            status_code=502,
+            detail=(
+                "The WA HRMS API key lacks the onboarding scope, or its "
+                "creator lacks the channel_partners/onboarding permission."
+            ),
+        )
+    return HTTPException(
+        status_code=502,
+        detail="The WA HRMS onboarding service is temporarily unavailable.",
+    )
+
+
+def _onboarding_config(db: Session):
+    config = load_effective_config(db)
+    if not config.configured:
+        raise HTTPException(
+            status_code=503,
+            detail="WA HRMS Channel Partner API is not configured.",
+        )
+    return config
+
+
+@router.post("/onboarding/quote")
+def quote_channel_partner_onboarding(
+    body: OnboardingQuoteRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_channel_partner_view),
+):
+    """Price a client before creating the onboarding. Changes nothing."""
+    config = _onboarding_config(db)
+    try:
+        with ChannelPartnerClient(config) as client:
+            payload = client.quote_onboarding(body.model_dump(exclude_none=True))
+    except ChannelPartnerNotConfigured:
+        raise HTTPException(status_code=503, detail="Integration not configured.")
+    except ChannelPartnerAPIError as exc:
+        raise _onboarding_http_error(exc)
+    return as_json(payload)
+
+
+@router.post("/onboarding", status_code=201)
+def create_channel_partner_onboarding(
+    body: OnboardingCreateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_channel_partner_edit),
+):
+    """Create a client's onboarding. The team continues on WA HRMS."""
+    config = _onboarding_config(db)
+    try:
+        with ChannelPartnerClient(config) as client:
+            payload = client.create_onboarding(body.model_dump(exclude_none=True))
+    except ChannelPartnerNotConfigured:
+        raise HTTPException(status_code=503, detail="Integration not configured.")
+    except ChannelPartnerAPIError as exc:
+        raise _onboarding_http_error(exc)
+
+    onboarding_id = first_present(payload, ["id"], default=None) if isinstance(
+        payload, dict
+    ) else None
+    log_audit(
+        db=db,
+        user_id=current_user.id,
+        username=current_user.username,
+        action="CREATE_CHANNEL_PARTNER_ONBOARDING",
+        entity_type="CHANNEL_PARTNER_ONBOARDING",
+        entity_id=str(onboarding_id) if onboarding_id else None,
+        details=f"Created WA HRMS onboarding for {body.companyName}.",
+        ip_address=request.client.host if request.client else None,
+    )
+    return JSONResponse(status_code=201, content=as_json(payload))
+
+
+@router.get("/onboarding/{onboarding_id}")
+def get_channel_partner_onboarding(
+    onboarding_id: str,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_channel_partner_view),
+):
+    """One onboarding: stage, price, payment link state, trial, workspace."""
+    config = _onboarding_config(db)
+    try:
+        with ChannelPartnerClient(config) as client:
+            payload = client.get_onboarding(onboarding_id)
+    except ChannelPartnerNotConfigured:
+        raise HTTPException(status_code=503, detail="Integration not configured.")
+    except ChannelPartnerAPIError as exc:
+        raise _onboarding_http_error(exc)
+    return as_json(payload)
+
+
+class LinkPartnerClientRequest(BaseModel):
+    """Assigns a client's onboarding to a partner (``POST /{partnerId}/clients``).
+
+    Used when the client was created without a lead (no ``leadRef``): create
+    the onboarding first, then link its ``id`` here so the partner receives
+    commission attribution.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    subscriptionOrderId: str
+
+
+@router.post("/partners/{partner_id}/clients")
+def link_channel_partner_client(
+    partner_id: str,
+    body: LinkPartnerClientRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_channel_partner_edit),
+):
+    """Link a client's onboarding order to a channel partner.
+
+    Mirrors WA HRMS ``POST /{partnerId}/clients``. The onboarding must already
+    exist; the client is assigned to the partner from the date the lead was
+    registered (or now, when there is no lead).
+    """
+    config = _onboarding_config(db)
+    try:
+        with ChannelPartnerClient(config) as client:
+            payload = client.add_partner_client(partner_id, body.subscriptionOrderId)
+    except ChannelPartnerNotConfigured:
+        raise HTTPException(status_code=503, detail="Integration not configured.")
+    except ChannelPartnerAPIError as exc:
+        raise _onboarding_http_error(exc)
+
+    log_audit(
+        db=db,
+        user_id=current_user.id,
+        username=current_user.username,
+        action="LINK_CHANNEL_PARTNER_CLIENT",
+        entity_type="CHANNEL_PARTNER_CLIENT",
+        entity_id=body.subscriptionOrderId,
+        details=(
+            f"Linked onboarding {body.subscriptionOrderId} to partner {partner_id}."
+        ),
+        ip_address=request.client.host if request.client else None,
+    )
+    return as_json(payload)
 
 
 # ---------------------------------------------------------------------------

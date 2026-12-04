@@ -1,4 +1,5 @@
 import hashlib
+import ipaddress
 import os
 import json
 import re
@@ -6,7 +7,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import jwt
 from fastapi import (
@@ -200,6 +201,86 @@ def _sign_managed_recording_url(
     return urlunsplit(
         (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
     )
+
+
+_EXTERNAL_RECORDING_SCOPE = "external_call_recording"
+
+
+def _is_public_recording_host(host: Optional[str]) -> bool:
+    """Reject loopback/link-local/private hosts from recording redirects."""
+    value = str(host or "").strip().lower()
+    if not value or value in ("localhost", "localhost.localdomain"):
+        return False
+    if value.endswith(".local") or value.endswith(".internal"):
+        return False
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return True
+    return not (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+        or address.is_unspecified
+    )
+
+
+def _sign_external_recording_url(
+    url: Optional[str],
+    call: CallLog,
+    ttl_seconds: int = _RECORDING_MEDIA_TOKEN_TTL_SECONDS,
+) -> Optional[str]:
+    """Return a signed first-party playback URL for a cloud recording.
+
+    DooCTI stores recordings on Oracle Cloud. Handing that plain object URL to
+    the browser made the recording shareable without a CRM session and exposed
+    the storage host. This mints the same short-lived, tenant-bound capability
+    used for managed uploads and points it at a first-party redirect route.
+    """
+    if not url:
+        return None
+    parts = urlsplit(str(url))
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.netloc
+        or not _is_public_recording_host(parts.hostname)
+    ):
+        return None
+    token = jwt.encode(
+        {
+            "scope": _EXTERNAL_RECORDING_SCOPE,
+            "call_id": int(call.id),
+            "tenant_id": tenant_of(call),
+            "exp": datetime.fromtimestamp(
+                (int(time.time()) // ttl_seconds + 2) * ttl_seconds,
+                tz=timezone.utc,
+            ),
+        },
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    api_prefix = (settings.API_V1_STR or "/api").rstrip("/")
+    base = (settings.PUBLIC_BASE_URL or "").strip().rstrip("/")
+    path = f"{api_prefix}/ivr/media/external/{int(call.id)}"
+    proxy_url = f"{base}{path}" if base else path
+    return f"{proxy_url}?sig={quote(token)}"
+
+
+def _sign_recording_playback_url(
+    url: Optional[str], call: CallLog
+) -> Optional[str]:
+    """Sign managed uploads and external cloud recordings for playback."""
+    if not url:
+        return url
+    parts = urlsplit(str(url))
+    managed_marker = f"/ivr/media/{_RECORDING_MANAGED_PREFIX}/"
+    if managed_marker in parts.path:
+        return _sign_managed_recording_url(url, call)
+    if parts.scheme in ("http", "https") and parts.netloc:
+        return _sign_external_recording_url(url, call) or url
+    return url
 
 
 def _absolute_media_url(raw_url: Optional[str]) -> Optional[str]:
@@ -483,8 +564,9 @@ def build_call_log_response(call: CallLog, db: Session) -> CallLogResponse:
     raw_rec = str(call.recording_url or "").strip()
     is_loopback = "127.0.0.1" in raw_rec or "localhost" in raw_rec
 
-    # Managed audio is only playable through a signed, tenant-bound URL.
-    resolved_rec = _sign_managed_recording_url(resolved_rec, call)
+    # Managed audio and external cloud recordings are only playable through a
+    # signed, tenant-bound URL.
+    resolved_rec = _sign_recording_playback_url(resolved_rec, call)
 
     if resolved_rec:
         rec_status = RECORDING_STATUS_AVAILABLE
@@ -1045,7 +1127,9 @@ def log_manual_call_endpoint(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to log call: {str(e)}")
 
 
-def _decode_recording_signature(sig: Optional[str]) -> Optional[Dict[str, Any]]:
+def _decode_recording_signature(
+    sig: Optional[str], expected_scope: str = "call_recording"
+) -> Optional[Dict[str, Any]]:
     if not sig:
         return None
     try:
@@ -1056,7 +1140,7 @@ def _decode_recording_signature(sig: Optional[str]) -> Optional[Dict[str, Any]]:
         )
     except jwt.PyJWTError:
         return None
-    if payload.get("scope") != "call_recording":
+    if payload.get("scope") != expected_scope:
         return None
     return payload
 
@@ -2137,8 +2221,72 @@ def stream_call_recording(
         )
 
     return RedirectResponse(
-        url=_sign_managed_recording_url(rec_url, call) or rec_url,
+        url=_sign_recording_playback_url(rec_url, call) or rec_url,
         status_code=307,
+    )
+
+
+@router.get("/media/external/{call_id}")
+def stream_external_call_recording(
+    call_id: str,
+    sig: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+):
+    """Signed first-party redirect to a provider-hosted call recording.
+
+    The cloud object URL itself is never handed to the browser. The signed URL
+    binds playback to this call and tenant, then redirects to the resolved
+    storage object after re-checking both.
+    """
+    payload = _decode_recording_signature(
+        sig, expected_scope=_EXTERNAL_RECORDING_SCOPE
+    )
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Recording access denied.",
+        )
+    if not call_id.isdigit():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recording not found.",
+        )
+    if payload.get("call_id") != int(call_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Recording access denied.",
+        )
+    tenant_id = payload.get("tenant_id")
+    if not tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Recording access denied.",
+        )
+
+    set_session_tenant(db, tenant_id, enforce=True)
+    call = db.query(CallLog).filter(CallLog.id == int(call_id)).first()
+    if not call or tenant_of(call) != tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recording not found.",
+        )
+
+    rec_url = _absolute_media_url(resolve_recording_url(call.recording_url, db))
+    parts = urlsplit(str(rec_url or ""))
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.netloc
+        or not _is_public_recording_host(parts.hostname)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recording not found.",
+        )
+
+    return RedirectResponse(
+        url=rec_url,
+        status_code=307,
+        headers={"Cache-Control": "private, max-age=300"},
     )
 
 

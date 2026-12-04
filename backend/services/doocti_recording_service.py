@@ -326,14 +326,16 @@ class DooctiRecordingService:
         if not text:
             return ""
         lowered = text.lower()
+        base = str(base_url or "").strip().rstrip("/")
+        if lowered.startswith("/audio/"):
+            return f"{base}{text}" if base else ""
         if "127.0.0.1" not in lowered and "localhost" not in lowered:
             return text
-        base = str(base_url or "").strip().rstrip("/")
         if not base:
-            return text
+            return ""
         match = re.search(r"https?://[^/]+(?:/audio)?(/.*)", text)
         if not match:
-            return text
+            return ""
         path = re.sub(r"\.wav$", ".mp3", match.group(1), flags=re.IGNORECASE)
         return base + "/" + path.lstrip("/")
 
@@ -1648,6 +1650,20 @@ class DooctiRecordingService:
         """
         clean_url = str(url or "").strip()
         if not clean_url:
+            return False
+        # Resolve loopback paths from the PBX onto the configured bucket before
+        # they reach the database. A bare ``http://127.0.0.1/audio/...`` link is
+        # unusable in every other browser and was the source of the legacy
+        # localhost activity/recording rows.
+        clean_url = cls.canonical_storage_url(
+            clean_url, cls.get_configured_base_url(db)
+        )
+        lowered_url = clean_url.lower()
+        if not clean_url or "127.0.0.1" in lowered_url or "localhost" in lowered_url:
+            logger.warning(
+                "[DooctiRecording] Refusing unusable loopback recording URL for "
+                f"Call ID={call.id}: {url}"
+            )
             return False
         rec_id = str(recording_id or "").strip() or cls.recording_id_from_url(clean_url)
 

@@ -1,9 +1,10 @@
 """HTTP client for the WA HRMS Channel Partner API.
 
 The integration is read-mostly: partner, application, payout and lead data are
-mirrored read-only. The single write operation is the documented
-``PATCH /leads/{id}`` used for two-way lead status synchronisation. No endpoint
-can create partners, approve applications or move money.
+mirrored read-only. Writes are limited to the documented ``PATCH /leads/{id}``
+used for two-way lead status synchronisation and the Client Onboarding API
+(``POST /onboarding/quote`` and ``POST /onboarding``). No endpoint can create
+partners, approve applications or move money.
 """
 
 from __future__ import annotations
@@ -22,6 +23,9 @@ logger = logging.getLogger("wacrm.channel_partner")
 # HRMS Channel Partner edit permission) for PATCH /leads/{id} to succeed. The
 # key itself never leaves the backend; the frontend only calls CRM endpoints.
 WRITE_SCOPE_REQUIRED = True
+
+# Client Onboarding API: a sub-path of the configured Channel Partner base URL.
+ONBOARDING_BASE_PATH = "/onboarding"
 
 
 class ChannelPartnerNotConfigured(Exception):
@@ -226,6 +230,30 @@ class ChannelPartnerClient:
             retry_transient=False,
         )
 
+    def post(
+        self,
+        path: str,
+        *,
+        json_body: Optional[Dict[str, Any]] = None,
+        max_retries: Optional[int] = None,
+        retry_transient: bool = True,
+    ) -> Any:
+        """Send one POST request.
+
+        Transient 429/5xx responses are retried by default. This is safe for
+        every POST the integration makes: ``POST /onboarding/quote`` changes
+        nothing, and a retried ``POST /onboarding`` is refused with HTTP 409
+        because an open onboarding already exists for the same contact e-mail
+        (the documented retry outcome) instead of creating a duplicate.
+        """
+        return self._request(
+            "POST",
+            path,
+            json_body=json_body,
+            max_retries=max_retries,
+            retry_transient=retry_transient,
+        )
+
     def update_lead(
         self,
         lead_id: str,
@@ -246,6 +274,19 @@ class ChannelPartnerClient:
         if not body:
             raise ValueError("At least one lead field must be supplied.")
         return self.patch(f"/leads/{lead_id}", json_body=body)
+
+    # -- client onboarding (Channel Partner Integration API) ---------------
+    def quote_onboarding(self, payload: Dict[str, Any]) -> Any:
+        """``POST /onboarding/quote`` — price a client; nothing is saved."""
+        return self.post(f"{ONBOARDING_BASE_PATH}/quote", json_body=payload)
+
+    def create_onboarding(self, payload: Dict[str, Any]) -> Any:
+        """``POST /onboarding`` — create the client's onboarding order."""
+        return self.post(ONBOARDING_BASE_PATH, json_body=payload)
+
+    def get_onboarding(self, onboarding_id: str) -> Any:
+        """``GET /onboarding/{id}`` — stage, price, payment link, trial."""
+        return self.get(f"{ONBOARDING_BASE_PATH}/{onboarding_id}")
 
     # -- documented read journeys -----------------------------------------
     def get_summary(self) -> Any:
@@ -278,6 +319,13 @@ class ChannelPartnerClient:
 
     def list_partner_clients(self, partner_id: str) -> Any:
         return self.get(f"/{partner_id}/clients")
+
+    def add_partner_client(self, partner_id: str, subscription_order_id: str) -> Any:
+        """``POST /{partnerId}/clients`` — assign a client's onboarding to a partner."""
+        return self.post(
+            f"/{partner_id}/clients",
+            json_body={"subscriptionOrderId": subscription_order_id},
+        )
 
     def list_partner_coupons(self, partner_id: str) -> Any:
         return self.get(f"/{partner_id}/coupons")

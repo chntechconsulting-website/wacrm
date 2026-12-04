@@ -1,13 +1,13 @@
 import React from 'react';
-import { Navigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import BdDashboard from './BdDashboard';
+import BdNoAccess from './BdNoAccess';
 
 const BdDashboardPage = () => {
   const { user } = useAuth();
 
   if (!user?.bd_access) {
-    return <Navigate to="/dashboard" replace />;
+    return <BdNoAccess pageName="Business Development dashboard" />;
   }
 
   return (

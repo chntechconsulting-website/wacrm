@@ -215,6 +215,10 @@ class ReInquiryService:
             src = "WHATSAPP_ADS"
 
         now = get_ist_now()
+        # Lead/assignment timestamps are stored as IST-naive; the activity feed
+        # is serialized as UTC. Keep the two conventions separate so a freshly
+        # created activity cannot show 5:30 hours in the future.
+        activity_now = datetime.utcnow()
         assigned_to_id = enquiry_data.get("assigned_to")
         # A missing department means "normal CRM" (Sales/Support/other legacy
         # departments). It must never match an existing BD lead, otherwise a
@@ -291,7 +295,7 @@ class ReInquiryService:
                             f"Lead assigned to {target_employee.name} "
                             "on re-inquiry"
                         ),
-                        created_at=now
+                        created_at=activity_now
                     ))
 
             # Preserve original lead information; fill in missing profile data only
@@ -373,7 +377,7 @@ class ReInquiryService:
                     else None
                 ),
                 description=f"🔁 RE-INQUIRY #{existing_lead.reinquiry_count} received via {src}. Total Enquiries: {existing_lead.total_enquiries}{msg_snippet}",
-                created_at=now
+                created_at=activity_now
             )
             db.add(activity)
 
@@ -477,7 +481,7 @@ class ReInquiryService:
                 else None
             ),
             description=f"New enquiry created from {src}" + (f" by {creator_name}" if creator_name else "") + (f": {req_notes}" if req_notes else "."),
-            created_at=now
+            created_at=activity_now
         )
         db.add(activity)
 

@@ -77,6 +77,74 @@ def _recording_url_conflicts_with_other_call(
     return existing is not None
 
 
+CALL_ACTIVITY_PREFIX = "DooCTI call logged:"
+
+
+def _upsert_call_activity(
+    db: Session,
+    *,
+    lead_id: int,
+    call_log_id: Optional[int],
+    performed_by: Optional[int],
+    activity_type: str,
+    description: str,
+    append: bool = False,
+) -> LeadActivity:
+    """Keep exactly one timeline entry per ``CallLog`` row.
+
+    DooCTI sends several events for the same call (ringing, answer, CDR and a
+    delayed recording delivery). Appending an activity for every event is what
+    produced dozens of duplicate "call logged" rows. The call-log id is the
+    stable identity, so the first activity is updated in place instead.
+
+    ``append`` is used by the disposition callback: it adds the agent's
+    outcome/notes to the existing call entry without discarding the CDR status
+    line. CDR events replace only the status line they own.
+    """
+    existing = None
+    if call_log_id:
+        existing = (
+            db.query(LeadActivity)
+            .filter(
+                LeadActivity.lead_id == lead_id,
+                LeadActivity.related_entity_type == "CALL",
+                LeadActivity.related_entity_id == call_log_id,
+            )
+            .order_by(LeadActivity.id.asc())
+            .first()
+        )
+
+    if existing is not None:
+        if performed_by and not existing.performed_by:
+            existing.performed_by = performed_by
+        if append:
+            if description and description not in (existing.description or ""):
+                existing.description = f"{existing.description}\n{description}".strip()
+        elif (existing.description or "").startswith(CALL_ACTIVITY_PREFIX):
+            # A later CDR/recording event may refresh the call status. Replace
+            # only the status line and preserve any disposition notes appended
+            # by an agent below it.
+            previous = existing.description or ""
+            suffix = (
+                "\n" + previous.split("\n", 1)[1]
+                if "\n" in previous
+                else ""
+            )
+            existing.description = f"{description}{suffix}"
+        return existing
+
+    activity = LeadActivity(
+        lead_id=lead_id,
+        performed_by=performed_by,
+        activity_type=activity_type,
+        related_entity_type="CALL" if call_log_id else None,
+        related_entity_id=call_log_id,
+        description=description,
+    )
+    db.add(activity)
+    return activity
+
+
 def _candidate_has_different_recording(
     candidate: CallLog, rec_url: Optional[str], recording_id: Optional[str]
 ) -> bool:
@@ -1869,13 +1937,20 @@ async def push_doocti_call_log(
             if resolved_poc is not None
             else ""
         )
-        activity = LeadActivity(
+        recording_note = "attached" if rec_url else "N/A"
+        _upsert_call_activity(
+            db,
             lead_id=resolved_lead_id,
+            call_log_id=call_entry.id,
             performed_by=resolved_emp_id,
             activity_type="CALL_COMPLETED",
-            description=f"DooCTI call logged: Status={raw_status} ({status_str}), Duration={dur_sec}s, Agent={agent_name or station_str or 'Agent'}{poc_suffix}. Recording: {rec_url or 'N/A'}"
+            description=(
+                f"{CALL_ACTIVITY_PREFIX} Status={raw_status} ({status_str}), "
+                f"Duration={dur_sec}s, "
+                f"Agent={agent_name or station_str or 'Agent'}{poc_suffix}. "
+                f"Recording: {recording_note}"
+            ),
         )
-        db.add(activity)
         db.commit()
 
     lead_product_cat = None
@@ -2164,6 +2239,9 @@ def update_lead_from_doocti(
                 created_at=now_ist
             )
             db.add(call_log)
+            # Flush so the activity below can use the immutable CallLog id as
+            # its dedupe key instead of storing a null related_entity_id.
+            db.flush()
 
         # 6. Follow-up handling
         is_followup_status = norm_status in ["FOLLOW_UP", "FOLLOW-UP", "FOLLOWUP", "CALL_BACK"]
@@ -2255,16 +2333,28 @@ def update_lead_from_doocti(
         if payload.call_notes:
             activity_desc += f" Notes: {payload.call_notes.strip()}"
 
-        activity = LeadActivity(
-            lead_id=lead.id,
-            employee_id=resolved_emp_id,
-            performed_by=resolved_emp_id,
-            activity_type=act_type,
-            related_entity_type="CALL",
-            related_entity_id=call_log.id if call_log else None,
-            description=activity_desc
-        )
-        db.add(activity)
+        if call_log is not None and call_log.id:
+            # Merge the agent's disposition into the call's single timeline
+            # entry instead of adding a second row for the same call.
+            _upsert_call_activity(
+                db,
+                lead_id=lead.id,
+                call_log_id=call_log.id,
+                performed_by=resolved_emp_id,
+                activity_type=act_type,
+                description=activity_desc,
+                append=True,
+            )
+        else:
+            db.add(LeadActivity(
+                lead_id=lead.id,
+                employee_id=resolved_emp_id,
+                performed_by=resolved_emp_id,
+                activity_type=act_type,
+                related_entity_type="CALL" if call_log else None,
+                related_entity_id=call_log.id if call_log else None,
+                description=activity_desc
+            ))
 
         db.commit()
         db.refresh(lead)
@@ -2367,15 +2457,18 @@ def disconnect_doocti_call(
 
     # Log activity on lead
     if call.lead_id:
-        act = LeadActivity(
+        _upsert_call_activity(
+            db,
             lead_id=call.lead_id,
+            call_log_id=call.id,
             performed_by=call.employee_id,
             activity_type="CALL_DISCONNECTED",
-            related_entity_type="CALL",
-            related_entity_id=call.id,
-            description=f"Doocti call {new_status.lower()} from CRM. Caller: {call.from_number or call.to_number}."
+            description=(
+                f"Doocti call {new_status.lower()} from CRM. "
+                f"Caller: {call.from_number or call.to_number}."
+            ),
+            append=True,
         )
-        db.add(act)
         db.commit()
 
     return {

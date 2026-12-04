@@ -196,6 +196,24 @@ class RecordingTestBase(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def assert_signed_external_playback(self, playback_url, media_url):
+        """External recordings must play through a signed first-party URL.
+
+        Handing the raw Oracle Cloud object URL to the browser would make the
+        recording shareable without a CRM session and leak the storage host.
+        """
+        self.assertTrue(playback_url, "expected a playable recording URL")
+        self.assertNotEqual(playback_url, media_url)
+        parts = urllib.parse.urlsplit(playback_url)
+        self.assertRegex(
+            parts.path,
+            r"^/api/ivr/media/external/\d+$",
+            playback_url,
+        )
+        query = urllib.parse.parse_qs(parts.query)
+        self.assertIn("sig", query)
+        self.assertTrue(query["sig"][0])
+
 
 class TestRecordingIdentityHelpers(RecordingTestBase):
     def test_authoritative_ids_only(self):
@@ -505,7 +523,7 @@ class TestExactRecordingMatching(RecordingTestBase):
         response = build_call_log_response(call, db)
         db.close()
 
-        self.assertEqual(response.recording_url, media_url)
+        self.assert_signed_external_playback(response.recording_url, media_url)
 
     def test_inbound_provider_resolved_artifact_is_visible(self):
         # The ownership guard is direction-agnostic: inbound calls must play a
@@ -527,7 +545,7 @@ class TestExactRecordingMatching(RecordingTestBase):
         response = build_call_log_response(call, db)
         db.close()
 
-        self.assertEqual(response.recording_url, media_url)
+        self.assert_signed_external_playback(response.recording_url, media_url)
 
     def test_working_employee_exact_recording_still_visible(self):
         call_id = "1793333301.131253503"
@@ -543,7 +561,7 @@ class TestExactRecordingMatching(RecordingTestBase):
         response = build_call_log_response(call, db)
         db.close()
 
-        self.assertEqual(response.recording_url, media_url)
+        self.assert_signed_external_playback(response.recording_url, media_url)
 
 
 class TestDuplicatePrevention(RecordingTestBase):

@@ -78,7 +78,8 @@ const AnalyticsPage = () => {
 
   const statusPipeline = [
     { status: 'New Leads', count: stats?.new_leads || 0, color: '#3b82f6' },
-    { status: 'Contacted', count: stats?.assigned_leads || 0, color: '#06b6d4' },
+    { status: 'Assigned', count: stats?.assigned_leads || 0, color: '#0284c7' },
+    { status: 'Contacted+', count: stats?.contacted_leads || 0, color: '#06b6d4', title: 'Leads with a call or already at/after the Contacted stage' },
     { status: 'Follow Up', count: stats?.followup_leads || 0, color: '#eab308' },
     { status: 'Qualified', count: stats?.qualified_leads || 0, color: '#8b5cf6' },
     { status: 'Converted', count: convertedLeads, color: '#10b981' }
@@ -192,11 +193,11 @@ const AnalyticsPage = () => {
             {statusPipeline.map(pipe => (
               <div key={pipe.status}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', fontWeight: 600, marginBottom: '6px' }}>
-                  <span>{pipe.status}</span>
+                  <span title={pipe.title}>{pipe.status}</span>
                   <span style={{ color: pipe.color }}>{pipe.count} leads</span>
                 </div>
                 <div style={{ width: '100%', height: '10px', backgroundColor: '#e2e8f0', borderRadius: '5px', overflow: 'hidden' }}>
-                  <div style={{ width: `${(pipe.count / 240) * 100}%`, height: '100%', backgroundColor: pipe.color, borderRadius: '5px', transition: 'width 0.5s ease' }} />
+                  <div style={{ width: `${totalLeads > 0 ? Math.min(100, (pipe.count / totalLeads) * 100) : 0}%`, height: '100%', backgroundColor: pipe.color, borderRadius: '5px', transition: 'width 0.5s ease' }} />
                 </div>
               </div>
             ))}

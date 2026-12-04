@@ -601,7 +601,8 @@ def reassign_support_owner(
                 activity_type="SUPPORT_REASSIGNED",
                 department="SUPPORT",
                 description=audit_note,
-                created_at=now,
+                # Activity rows are UTC-naive; entity timestamps stay IST-naive.
+                created_at=datetime.utcnow(),
             )
         )
         db.add(
@@ -847,7 +848,8 @@ def assign_trial_support_owner(
                 activity_type="TRIAL_SUPPORT_EXECUTIVE_ASSIGNED",
                 department="SUPPORT",
                 description=audit_note,
-                created_at=now,
+                # Activity rows are UTC-naive; entity timestamps stay IST-naive.
+                created_at=datetime.utcnow(),
             )
         )
         db.add(

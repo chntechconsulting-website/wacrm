@@ -599,7 +599,7 @@ const SalesOverviewReport = () => {
               <Phone size={22} />
             </div>
             <div className="so-kpi-meta">
-              <span className="so-kpi-label">Contacted</span>
+              <span className="so-kpi-label" title="Any lead with a call log or already at/after the Contacted stage">Contacted</span>
               <span className="so-kpi-val">{kpis.contacted?.value?.toLocaleString() ?? '0'}</span>
             </div>
           </div>
@@ -696,7 +696,12 @@ const SalesOverviewReport = () => {
         {/* Right: Sales Funnel */}
         <div className="so-card">
           <div className="so-card-header">
-            <h2 className="so-card-title">Sales Funnel</h2>
+            <div>
+              <h2 className="so-card-title">Sales Funnel</h2>
+              <span style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>
+                Cumulative stages: "or later" includes leads that progressed beyond that stage.
+              </span>
+            </div>
           </div>
           <div className="so-funnel-svg-container">
             {renderFunnelSvg(funnel)}
@@ -740,7 +745,12 @@ const SalesOverviewReport = () => {
         {/* Leads by Status */}
         <div className="so-card">
           <div className="so-card-header">
-            <h2 className="so-card-title">Leads by Status</h2>
+            <div>
+              <h2 className="so-card-title">Leads by Status</h2>
+              <span style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>
+                Current exact status only, not cumulative funnel stage.
+              </span>
+            </div>
           </div>
           <div className="so-donut-layout">
             <div className="so-donut-svg-wrapper">
@@ -814,7 +824,7 @@ const SalesOverviewReport = () => {
                   <th>#</th>
                   <th>Salesperson</th>
                   <th>Total Leads</th>
-                  <th>Contacted</th>
+                  <th title="Leads with a call or already at/after the Contacted stage">Contacted</th>
                   <th>Qualified</th>
                   <th>Won Deals</th>
                   <th>Conversion</th>

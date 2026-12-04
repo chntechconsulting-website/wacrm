@@ -454,6 +454,216 @@ a.cp-kpi:hover {
 
 .cp-field.cp-grow { flex: 1; min-width: 200px; }
 
+.cp-field small {
+  font-size: 0.68rem;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.cp-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cp-field-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cp-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+
+.cp-form-grid .cp-span-2 {
+  grid-column: 1 / -1;
+}
+
+.cp-form-grid .cp-field input:not([type="checkbox"]):not([type="radio"]),
+.cp-form-grid .cp-field select,
+.cp-form-grid .cp-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.cp-form-note {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: #64748b;
+}
+
+.cp-check-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 2px 0;
+}
+
+.cp-onboarding-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.cp-onboarding-aside {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  position: sticky;
+  top: 16px;
+}
+
+.cp-onboarding-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cp-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cp-quote-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px dashed #e2e8f0;
+  font-size: 0.78rem;
+  color: #475569;
+}
+
+.cp-quote-row strong {
+  color: #0f172a;
+  text-align: right;
+}
+
+.cp-quote-row strong small {
+  color: #94a3b8;
+  font-size: 0.66rem;
+  font-weight: 600;
+}
+
+.cp-quote-row:last-of-type {
+  border-bottom: none;
+}
+
+.cp-quote-total {
+  border-top: 1px solid #e2e8f0;
+  border-bottom: none;
+  margin-top: 4px;
+  padding-top: 10px;
+  font-weight: 800;
+}
+
+.cp-text-success { color: #15803d; }
+
+.cp-recent {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-recent-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cp-recent-chip {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  max-width: 280px;
+  padding: 8px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+}
+
+.cp-recent-chip:hover {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+}
+
+.cp-recent-chip strong {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  color: #0f172a;
+}
+
+.cp-recent-chip span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.64rem;
+  color: #94a3b8;
+}
+
+.cp-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cp-timeline li {
+  display: flex;
+  gap: 10px;
+}
+
+.cp-timeline-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #785942;
+  margin-top: 5px;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px #f5f0eb;
+}
+
+.cp-timeline-copy {
+  min-width: 0;
+}
+
+.cp-timeline-copy strong {
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+
+.cp-timeline-copy p {
+  margin: 3px 0;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: #334155;
+  overflow-wrap: anywhere;
+}
+
+.cp-timeline-copy small {
+  font-size: 0.68rem;
+  color: #94a3b8;
+}
+
 .cp-filter-actions {
   display: flex;
   align-items: center;
@@ -763,6 +973,11 @@ a.cp-kpi:hover {
   to { transform: rotate(360deg); }
 }
 
+@media (max-width: 1180px) {
+  .cp-onboarding-layout { grid-template-columns: minmax(0, 1fr); }
+  .cp-onboarding-aside { position: static; }
+}
+
 @media (max-width: 1024px) {
   .cp-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -774,3 +989,10 @@ a.cp-kpi:hover {
   .cp-page-actions { width: 100%; }
   .cp-modal { max-height: 92vh; }
 }
+
+@media (max-width: 640px) {
+  .cp-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .cp-field-row { align-items: stretch; flex-direction: column; }
+  .cp-field-row .cp-btn { align-self: flex-start; }
+}
+

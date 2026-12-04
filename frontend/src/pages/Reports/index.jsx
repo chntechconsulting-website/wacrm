@@ -60,10 +60,13 @@ const Reports = () => {
     { source: 'Others', count: othersCount, color: '#94a3b8' }
   ];
 
-  // Real Pipeline Stages
+  // Real Pipeline Stages. "Contacted" is the shared cumulative metric (a call
+  // exists or the lead has reached the Contacted stage), not only the exact
+  // CONTACTED status; "Assigned" keeps the exact status visible separately.
   const pipelineStages = [
     { stage: 'New Leads', count: stats?.new_leads || 0, color: '#2563eb' },
-    { stage: 'Contacted', count: stats?.assigned_leads || 0, color: '#7c3aed' },
+    { stage: 'Assigned', count: stats?.assigned_leads || 0, color: '#0ea5e9' },
+    { stage: 'Contacted+', count: stats?.contacted_leads || 0, color: '#7c3aed', title: 'Leads with a call or already at/after the Contacted stage' },
     { stage: 'Qualified', count: stats?.qualified_leads || 0, color: '#10b981' },
     { stage: 'Follow-up', count: stats?.followup_leads || 0, color: '#f59e0b' },
     { stage: 'Converted', count: convertedLeads, color: '#059669' }
@@ -236,7 +239,7 @@ const Reports = () => {
             <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
               <BarChart3 size={20} style={{ color: '#10b981' }} /> Lead Pipeline Funnel Status
             </h3>
-            <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: '600' }}>5 Active Stages</span>
+            <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: '600' }}>6 Active Stages</span>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', flex: 1, justifyContent: 'center' }}>
@@ -245,7 +248,7 @@ const Reports = () => {
               return (
                 <div key={stg.stage}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', fontWeight: '700', marginBottom: '6px' }}>
-                    <span style={{ color: '#334155' }}>{stg.stage}</span>
+                    <span style={{ color: '#334155' }} title={stg.title}>{stg.stage}</span>
                     <span style={{ color: stg.color }}>{stg.count.toLocaleString()} <span style={{ color: '#94a3b8', fontWeight: '500' }}>({pct}%)</span></span>
                   </div>
                   <div style={{ width: '100%', height: '10px', backgroundColor: '#f1f5f9', borderRadius: '6px', overflow: 'hidden' }}>

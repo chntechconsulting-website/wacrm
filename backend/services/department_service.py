@@ -701,7 +701,24 @@ def _followup_stats(
     }
 
 
-def _lead_stats(db: Session, employee_ids: Optional[Sequence[int]]) -> Dict[str, Any]:
+def _lead_stats(
+    db: Session,
+    employee_ids: Optional[Sequence[int]],
+    *,
+    include_unassigned: bool = False,
+) -> Dict[str, Any]:
+    """Lead totals and conversions for an Admin department scope.
+
+    The converted count comes from the same canonical RevenueService summary
+    used by the Sales dashboard and reports, so a won deal backed by a
+    confirmed invoice or a CONVERTED_TO_SUPPORT lead can never be counted on
+    one page and missed on another.
+
+    ``include_unassigned`` mirrors the Sales dashboard: unassigned leads are
+    part of the company/Sales pipeline and must appear in both the total and
+    the drill-down. Support scope leaves it off so Sales-only unassigned
+    records do not inflate the Support card.
+    """
     if employee_ids is not None and not employee_ids:
         return {"total": 0, "converted": 0, "open": 0}
 
@@ -713,12 +730,26 @@ def _lead_stats(db: Session, employee_ids: Optional[Sequence[int]]) -> Dict[str,
         )
     )
     if employee_ids is not None:
-        query = query.filter(Lead.assigned_to.in_(list(employee_ids)))
+        ids = list(employee_ids)
+        if include_unassigned:
+            query = query.filter(
+                or_(Lead.assigned_to.in_(ids), Lead.assigned_to.is_(None))
+            )
+        else:
+            query = query.filter(Lead.assigned_to.in_(ids))
 
     total = query.count()
-    converted = query.filter(
-        func.lower(Lead.status).in_(["converted", "won"])
-    ).count()
+
+    # Imported lazily to avoid a module-level cycle: RevenueService imports
+    # lead/customer models, not department_service.
+    from services.revenue_service import RevenueService
+
+    converted_summary = RevenueService.get_sales_summary(
+        db=db,
+        employee_ids_filter=list(employee_ids) if employee_ids is not None else None,
+        include_unassigned=include_unassigned,
+    )
+    converted = int(converted_summary.get("converted_count") or 0)
     return {
         "total": total,
         "converted": converted,
@@ -833,6 +864,7 @@ def _build_statistics(
     date_to: Optional[date] = None,
     handover_department: Optional[str] = None,
     include_unassigned_calls: bool = False,
+    include_unassigned_leads: bool = False,
 ) -> Dict[str, Any]:
     if employee_ids is None:
         employees = db.query(Employee).all()
@@ -856,7 +888,11 @@ def _build_statistics(
         "followups": _followup_stats(
             db, employee_ids, date_from, date_to, departments
         ),
-        "leads": _lead_stats(db, employee_ids),
+        "leads": _lead_stats(
+            db,
+            employee_ids,
+            include_unassigned=include_unassigned_leads,
+        ),
         "handovers": _handover_stats(
             db, handover_department, employee_ids, date_from, date_to
         ),
@@ -882,6 +918,7 @@ def get_department_statistics(
         date_from=date_from,
         date_to=date_to,
         handover_department=normalized,
+        include_unassigned_leads=(normalized == DEPT_SALES),
     )
 
 
@@ -900,6 +937,7 @@ def get_company_statistics(
         date_to=date_to,
         handover_department=None,
         include_unassigned_calls=True,
+        include_unassigned_leads=True,
     )
 
 
@@ -920,6 +958,7 @@ def get_combined_statistics(
         date_from=date_from,
         date_to=date_to,
         handover_department=None,
+        include_unassigned_leads=True,
     )
 
 

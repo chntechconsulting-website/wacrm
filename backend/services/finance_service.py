@@ -19,6 +19,7 @@ from utils.payment_status import (
     FINANCE_STATUS_PAID,
     FINANCE_STATUS_PENDING,
     PAYMENT_STATUS_PAID,
+    PAYMENT_STATUS_PARTIALLY_PAID,
     normalize_finance_status,
     normalize_payment_status,
 )
@@ -132,6 +133,247 @@ def _exclude_bd_subscriptions(query):
             ~CustomerSubscription.customer_id.in_(bd_customer_ids),
         )
     )
+
+
+def _naive_datetime(value):
+    """Return a naive UTC datetime; SQLite/MySQL return naive values already."""
+    if value is None:
+        return None
+    return value.replace(tzinfo=None) if getattr(value, "tzinfo", None) else value
+
+
+def _invoice_is_paid(inv: Quotation) -> bool:
+    if normalize_payment_status(inv.payment_status) == PAYMENT_STATUS_PAID:
+        return True
+    grand_total = float(inv.grand_total or 0.0)
+    return grand_total > 0 and float(inv.amount_paid or 0.0) >= grand_total
+
+
+def _paid_workflow_entries(db: Session) -> List[Dict[str, Any]]:
+    """Paid invoices/handoffs that have no Payment ledger row.
+
+    Before payment confirmation started writing ledger rows, Finance was
+    verified directly on the handoff and only the invoice/handoff snapshot
+    existed. The Payments page and revenue reports must still see that money.
+    The logic mirrors the Finance dashboard so every page counts the same
+    receipt once and excludes Business Development.
+    """
+    payments = _exclude_bd_payments(
+        db.query(Payment).filter(Payment.status == "PAID")
+    ).all()
+    paid_payment_invoice_ids = {
+        payment.invoice_id for payment in payments if payment.invoice_id
+    }
+    paid_payment_handoff_ids = {
+        payment.finance_handoff_id
+        for payment in payments
+        if payment.finance_handoff_id
+    }
+
+    invoices = _exclude_bd_quotations(db.query(Quotation)).filter(
+        Quotation.doc_type == "invoice",
+        Quotation.status != "cancelled",
+    ).all()
+    invoice_numbers = {
+        str(invoice.doc_number).strip()
+        for invoice in invoices
+        if invoice.doc_number
+    }
+    lead_ids_with_invoice = {
+        invoice.lead_id for invoice in invoices if invoice.lead_id
+    }
+
+    handoffs = _exclude_bd_handoffs(db.query(FinanceHandoff)).all()
+    handoff_by_invoice_number = {}
+    for handoff in handoffs:
+        number = str(handoff.invoice_number or "").strip()
+        if number:
+            handoff_by_invoice_number.setdefault(number, handoff)
+    invoiced_handoff_ids = {
+        handoff.id
+        for number, handoff in handoff_by_invoice_number.items()
+        if number in invoice_numbers
+    }
+
+    entries: List[Dict[str, Any]] = []
+
+    for invoice in invoices:
+        if not _invoice_is_paid(invoice):
+            continue
+        if invoice.id in paid_payment_invoice_ids:
+            continue
+        handoff = handoff_by_invoice_number.get(
+            str(invoice.doc_number or "").strip()
+        )
+        if handoff and handoff.id in paid_payment_handoff_ids:
+            continue
+        amount_paid = float(invoice.amount_paid or 0.0)
+        amount = amount_paid if amount_paid > 0 else float(invoice.grand_total or 0.0)
+        if amount <= 0:
+            continue
+        entries.append({
+            "id": f"workflow-invoice-{invoice.id}",
+            "source": "WORKFLOW_INVOICE",
+            "payment_number": invoice.doc_number,
+            "customer_id": invoice.customer_id,
+            "customer_name": (
+                invoice.company_name
+                or invoice.customer_name
+                or (handoff.customer_name if handoff else None)
+                or "Direct Customer"
+            ),
+            "invoice_id": invoice.id,
+            "invoice_number": invoice.doc_number,
+            "finance_handoff_id": handoff.id if handoff else None,
+            "lead_id": invoice.lead_id,
+            "amount": round(amount, 2),
+            "currency": "INR",
+            "payment_method": (
+                normalize_payment_mode_label(handoff.payment_mode)
+                if handoff and handoff.payment_mode
+                else "OTHER"
+            ),
+            "payment_type": "WORKFLOW",
+            "status": "PAID",
+            "transaction_reference": (
+                (handoff.bank_reference if handoff else None)
+                or invoice.doc_number
+            ),
+            "bank_name": handoff.bank_name if handoff else None,
+            "razorpay_order_id": None,
+            "razorpay_payment_id": None,
+            "payment_date": _naive_datetime(
+                (handoff.payment_date or handoff.confirmed_at)
+                if handoff
+                else (invoice.issue_date or invoice.created_at)
+            ),
+            "notes": "Payment verified through the Finance workflow.",
+            "created_at": _naive_datetime(
+                invoice.issue_date or invoice.created_at
+            ),
+        })
+
+    for handoff in handoffs:
+        if handoff.id in paid_payment_handoff_ids:
+            continue
+        if normalize_finance_status(handoff.status) != FINANCE_STATUS_PAID:
+            continue
+        if handoff.id in invoiced_handoff_ids:
+            continue
+        if (
+            handoff.invoice_number
+            and str(handoff.invoice_number).strip() in invoice_numbers
+        ):
+            continue
+        if not handoff.invoice_number and handoff.lead_id in lead_ids_with_invoice:
+            continue
+        amount = float(handoff.paid_amount or 0.0) or float(
+            handoff.final_amount or 0.0
+        )
+        if amount <= 0:
+            continue
+        entries.append({
+            "id": f"workflow-handoff-{handoff.id}",
+            "source": "WORKFLOW_HANDOFF",
+            "payment_number": (
+                handoff.invoice_number or f"FH-{handoff.id:04d}"
+            ),
+            "customer_id": handoff.customer_id,
+            "customer_name": (
+                handoff.company_name
+                or handoff.customer_name
+                or "Direct Customer"
+            ),
+            "invoice_id": None,
+            "invoice_number": handoff.invoice_number,
+            "finance_handoff_id": handoff.id,
+            "lead_id": handoff.lead_id,
+            "amount": round(amount, 2),
+            "currency": "INR",
+            "payment_method": normalize_payment_mode_label(
+                handoff.payment_mode
+            ),
+            "payment_type": "WORKFLOW",
+            "status": "PAID",
+            "transaction_reference": (
+                handoff.bank_reference
+                or handoff.payment_reference
+                or handoff.invoice_number
+            ),
+            "bank_name": handoff.bank_name,
+            "razorpay_order_id": None,
+            "razorpay_payment_id": None,
+            "payment_date": _naive_datetime(
+                handoff.payment_date
+                or handoff.confirmed_at
+                or handoff.created_at
+            ),
+            "notes": "Payment verified through the Finance workflow.",
+            "created_at": _naive_datetime(handoff.created_at),
+        })
+
+    return entries
+
+
+def normalize_payment_mode_label(value) -> str:
+    """Map workflow payment modes onto the ledger's method vocabulary."""
+    label = str(value or "").strip().upper().replace("-", "_").replace(" ", "_")
+    if "RAZORPAY" in label:
+        return "RAZORPAY"
+    if "UPI" in label:
+        return "UPI"
+    if "CHEQUE" in label or "CHECK" in label:
+        return "CHEQUE"
+    if "CASH" in label:
+        return "CASH"
+    if "CARD" in label:
+        return "CARD"
+    if "BANK" in label or "NEFT" in label or "RTGS" in label or "IMPS" in label:
+        return "BANK_TRANSFER"
+    if "ONLINE" in label:
+        return "RAZORPAY"
+    return label or "OTHER"
+
+
+def _payment_ledger_entry(payment: Payment) -> Dict[str, Any]:
+    customer_name = (
+        payment.customer.company_name or payment.customer.contact_name
+        if payment.customer
+        else "Direct Customer"
+    )
+    return {
+        "id": payment.id,
+        "source": "LEDGER",
+        "payment_number": payment.payment_number,
+        "customer_id": payment.customer_id,
+        "customer_name": customer_name,
+        "invoice_id": payment.invoice_id,
+        "invoice_number": payment.invoice.doc_number if payment.invoice else None,
+        "finance_handoff_id": payment.finance_handoff_id,
+        "lead_id": payment.lead_id,
+        "amount": float(payment.amount or 0.0),
+        "currency": payment.currency,
+        "payment_method": payment.payment_method,
+        "payment_type": payment.payment_type,
+        "status": payment.status,
+        "transaction_reference": payment.transaction_reference,
+        "bank_name": payment.bank_name,
+        "razorpay_order_id": payment.razorpay_order_id,
+        "razorpay_payment_id": payment.razorpay_payment_id,
+        "payment_date": _naive_datetime(payment.payment_date),
+        "notes": payment.notes,
+        "created_at": _naive_datetime(payment.created_at),
+    }
+
+
+def _all_payment_entries(db: Session) -> List[Dict[str, Any]]:
+    """Every Finance receipt: ledger rows plus legacy workflow confirmations."""
+    entries = [
+        _payment_ledger_entry(payment)
+        for payment in _exclude_bd_payments(db.query(Payment)).all()
+    ]
+    entries.extend(_paid_workflow_entries(db))
+    return entries
 
 
 def _is_bd_lead_id(db: Session, lead_id) -> bool:
@@ -794,19 +1036,14 @@ class FinanceService:
         }
 
     @staticmethod
-    def generate_invoice(
-        db: Session,
-        data: Dict[str, Any],
-        creator_user: Optional[User] = None
-    ) -> Quotation:
+    def next_invoice_number(db: Session) -> str:
+        """Return the next ``CHN/INV/YY/NNNN`` number for the current year.
+
+        Numbering is derived from existing invoice document numbers, never from
+        row ids: quotation/proforma rows used to push the first invoice to
+        0002. Any collision is skipped so the statutory series stays
+        continuous.
         """
-        Generates and saves a statutory Tax Invoice in the CRM database.
-        Calculates CGST, SGST, IGST, subtotal, and round off.
-        """
-        # Next sequence number. Numbering is derived from the existing document
-        # numbers for the current year, not from the row id: quoting/proforma
-        # rows used to push the first invoice to 0002. Existing numbers are
-        # scanned and any collision is skipped so the series stays continuous.
         year_suffix = datetime.utcnow().strftime("%y")
         invoice_prefix = f"CHN/INV/{year_suffix}/"
         existing_numbers = [
@@ -825,17 +1062,29 @@ class FinanceService:
             if tail.isdigit():
                 max_seq = max(max_seq, int(tail))
         seq = max_seq + 1
+        invoice_number = f"{invoice_prefix}{seq:04d}"
+        while (
+            db.query(Quotation.id)
+            .filter(Quotation.doc_number == invoice_number)
+            .first()
+        ):
+            seq += 1
+            invoice_number = f"{invoice_prefix}{seq:04d}"
+        return invoice_number
 
+    @staticmethod
+    def generate_invoice(
+        db: Session,
+        data: Dict[str, Any],
+        creator_user: Optional[User] = None
+    ) -> Quotation:
+        """
+        Generates and saves a statutory Tax Invoice in the CRM database.
+        Calculates CGST, SGST, IGST, subtotal, and round off.
+        """
         invoice_number = data.get("invoice_number")
         if not invoice_number:
-            invoice_number = f"{invoice_prefix}{seq:04d}"
-            while (
-                db.query(Quotation.id)
-                .filter(Quotation.doc_number == invoice_number)
-                .first()
-            ):
-                seq += 1
-                invoice_number = f"{invoice_prefix}{seq:04d}"
+            invoice_number = FinanceService.next_invoice_number(db)
 
         # Subtotal calculation from line items
         line_items = data.get("line_items") or []
@@ -1006,61 +1255,98 @@ class FinanceService:
         limit: int = 50,
         page: int = 1
     ) -> Dict[str, Any]:
-        """List payments with filters and pagination."""
-        q = _exclude_bd_payments(db.query(Payment))
+        """List Finance receipts, including legacy workflow confirmations.
 
-        if status_filter and status_filter.upper() != "ALL":
-            q = q.filter(Payment.status == status_filter.upper())
-        if payment_type and payment_type.upper() != "ALL":
-            q = q.filter(Payment.payment_type == payment_type.upper())
-        if payment_method and payment_method.upper() != "ALL":
-            q = q.filter(Payment.payment_method == payment_method.upper())
+        The Payment ledger is the primary source. Historic handoffs/invoices
+        confirmed before ledger writes existed are merged in (and marked as
+        ``WORKFLOW``) so the page can never show an empty ledger while the
+        dashboard shows collected revenue.
+        """
+        entries = _all_payment_entries(db)
 
-        if search and search.strip():
-            term = f"%{search.strip()}%"
-            q = q.outerjoin(Customer, Payment.customer_id == Customer.id).outerjoin(
-                Quotation, Payment.invoice_id == Quotation.id
-            ).filter(
-                or_(
-                    Payment.payment_number.ilike(term),
-                    Payment.transaction_reference.ilike(term),
-                    Payment.bank_name.ilike(term),
-                    Customer.company_name.ilike(term),
-                    Customer.contact_name.ilike(term),
-                    Quotation.doc_number.ilike(term)
-                )
-            )
+        def _status_key(value) -> str:
+            key = str(value or "").strip().upper().replace("-", "_")
+            if key in {"PARTIAL", "PARTIALLY_PAID", "PART_PAYMENT"}:
+                return "PARTIALLY_PAID"
+            if key in {"CONFIRMED", "RECEIVED", "SUCCESS", "SETTLED"}:
+                return "PAID"
+            return key
 
-        total = q.count()
-        records = q.order_by(desc(Payment.payment_date), desc(Payment.id)).offset((page - 1) * limit).limit(limit).all()
+        requested_status = _status_key(status_filter) if status_filter else "ALL"
+        requested_type = str(payment_type or "").strip().upper()
+        requested_method = str(payment_method or "").strip().upper()
+        needle = str(search or "").strip().lower()
+
+        filtered = []
+        for entry in entries:
+            if requested_status not in ("", "ALL"):
+                if _status_key(entry.get("status")) != requested_status:
+                    continue
+            if requested_type not in ("", "ALL"):
+                if str(entry.get("payment_type") or "").upper() != requested_type:
+                    continue
+            if requested_method not in ("", "ALL"):
+                if (
+                    str(entry.get("payment_method") or "").upper()
+                    != requested_method
+                ):
+                    continue
+            if needle:
+                haystack = " ".join(
+                    str(entry.get(key) or "")
+                    for key in (
+                        "payment_number",
+                        "customer_name",
+                        "invoice_number",
+                        "transaction_reference",
+                        "bank_name",
+                        "razorpay_payment_id",
+                    )
+                ).lower()
+                if needle not in haystack:
+                    continue
+            filtered.append(entry)
+
+        filtered.sort(
+            key=lambda entry: (
+                entry.get("payment_date")
+                or entry.get("created_at")
+                or datetime.min
+            ),
+            reverse=True,
+        )
+        total = len(filtered)
+        start = max(0, (page - 1) * limit)
+        records = filtered[start:start + limit]
 
         items = []
-        for p in records:
-            cust_name = (
-                p.customer.company_name or p.customer.contact_name
-                if p.customer else "Direct Customer"
-            )
-            inv_number = p.invoice.doc_number if p.invoice else None
-
+        for entry in records:
+            payment_date = entry.get("payment_date")
+            created_at = entry.get("created_at")
             items.append({
-                "id": p.id,
-                "payment_number": p.payment_number,
-                "customer_id": p.customer_id,
-                "customer_name": cust_name,
-                "invoice_id": p.invoice_id,
-                "invoice_number": inv_number,
-                "amount": float(p.amount),
-                "currency": p.currency,
-                "payment_method": p.payment_method,
-                "payment_type": p.payment_type,
-                "status": p.status,
-                "transaction_reference": p.transaction_reference,
-                "bank_name": p.bank_name,
-                "razorpay_order_id": p.razorpay_order_id,
-                "razorpay_payment_id": p.razorpay_payment_id,
-                "payment_date": p.payment_date.isoformat() if p.payment_date else None,
-                "notes": p.notes,
-                "created_at": p.created_at.isoformat() if p.created_at else None
+                "id": entry["id"],
+                "payment_number": entry["payment_number"],
+                "customer_id": entry.get("customer_id"),
+                "customer_name": entry.get("customer_name"),
+                "invoice_id": entry.get("invoice_id"),
+                "invoice_number": entry.get("invoice_number"),
+                "finance_handoff_id": entry.get("finance_handoff_id"),
+                "lead_id": entry.get("lead_id"),
+                "amount": float(entry.get("amount") or 0.0),
+                "currency": entry.get("currency") or "INR",
+                "payment_method": entry.get("payment_method") or "OTHER",
+                "payment_type": entry.get("payment_type") or "WORKFLOW",
+                "status": entry.get("status") or "PAID",
+                "transaction_reference": entry.get("transaction_reference"),
+                "bank_name": entry.get("bank_name"),
+                "razorpay_order_id": entry.get("razorpay_order_id"),
+                "razorpay_payment_id": entry.get("razorpay_payment_id"),
+                "payment_date": (
+                    payment_date.isoformat() if payment_date else None
+                ),
+                "notes": entry.get("notes"),
+                "created_at": created_at.isoformat() if created_at else None,
+                "source": entry.get("source"),
             })
 
         return {
@@ -1352,6 +1638,200 @@ class FinanceService:
     # SUBSCRIPTION & RENEWAL MANAGEMENT
     # =========================================================================
     @staticmethod
+    def next_subscription_number(
+        db: Session, start_date: Optional[datetime] = None
+    ) -> str:
+        """Return the next ``SUB-YYYY-NNNN`` contract number."""
+        year = (start_date or datetime.utcnow()).year
+        prefix = f"SUB-{year}-"
+        existing_numbers = [
+            number
+            for (number,) in db.query(CustomerSubscription.subscription_number)
+            .filter(CustomerSubscription.subscription_number.like(f"{prefix}%"))
+            .all()
+            if number
+        ]
+        max_seq = 0
+        for number in existing_numbers:
+            tail = str(number).rsplit("-", 1)[-1]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+        seq = max_seq + 1
+        candidate = f"{prefix}{seq:04d}"
+        while (
+            db.query(CustomerSubscription.id)
+            .filter(CustomerSubscription.subscription_number == candidate)
+            .first()
+        ):
+            seq += 1
+            candidate = f"{prefix}{seq:04d}"
+        return candidate
+
+    @staticmethod
+    def ensure_subscription_for_handoff(
+        db: Session,
+        handoff: FinanceHandoff,
+        *,
+        performed_by_id: Optional[int] = None,
+        commit: bool = False,
+    ) -> Optional[CustomerSubscription]:
+        """Create the customer's subscription once a deal is fully paid.
+
+        Called from both Finance payment confirmation and the Deal WON flow so
+        a converted contract always appears on the Subscriptions page. The
+        finance handoff is the idempotency key: retries and a later Won update
+        reuse the existing contract instead of creating a second one. Partial
+        payments deliberately do not create an active subscription.
+        """
+        if handoff is None or not handoff.id or not handoff.customer_id:
+            return None
+        payment_status = normalize_payment_status(handoff.payment_status)
+        finance_status = normalize_finance_status(handoff.status)
+        if payment_status == PAYMENT_STATUS_PARTIALLY_PAID:
+            return None
+        if (
+            payment_status != PAYMENT_STATUS_PAID
+            and finance_status != FINANCE_STATUS_PAID
+        ):
+            return None
+
+        existing = (
+            db.query(CustomerSubscription)
+            .filter(CustomerSubscription.finance_handoff_id == handoff.id)
+            .first()
+        )
+        if existing is None and handoff.lead_id:
+            # Legacy rows were created without the handoff link. Adopt the
+            # matching lead/customer contract rather than duplicating it.
+            existing = (
+                db.query(CustomerSubscription)
+                .filter(
+                    CustomerSubscription.customer_id == handoff.customer_id,
+                    CustomerSubscription.lead_id == handoff.lead_id,
+                    CustomerSubscription.finance_handoff_id.is_(None),
+                )
+                .order_by(CustomerSubscription.id.asc())
+                .first()
+            )
+            if existing is not None:
+                existing.finance_handoff_id = handoff.id
+        if existing is not None:
+            return existing
+
+        total_amount = float(handoff.paid_amount or 0.0)
+        if total_amount <= 0:
+            total_amount = float(handoff.final_amount or 0.0)
+        if total_amount <= 0:
+            return None
+        # Handoff amounts already include GST. Split them for the contract
+        # summary without inventing extra money.
+        subscription_amount = round(total_amount / 1.18, 2)
+        tax_amount = round(total_amount - subscription_amount, 2)
+
+        start_date = _naive_datetime(
+            handoff.payment_date
+            or handoff.confirmed_at
+            or handoff.created_at
+            or datetime.utcnow()
+        )
+        bundle_code = str(handoff.selected_bundle or "").strip() or None
+        category = str(handoff.product_category or "").strip().upper() or "WAHRMS"
+        plan_code = "business"
+        plan_name = "WAHRMS Business"
+        if category == "BIOMETRIC":
+            plan_code = "biometric"
+            plan_name = "WAHRMS Biometric"
+        elif category == "COMBINED":
+            plan_name = "WAHRMS + Biometric"
+        elif bundle_code:
+            plan_name = f"WAHRMS {bundle_code.replace('_', ' ').title()}"
+
+        subscription = CustomerSubscription(
+            subscription_number=FinanceService.next_subscription_number(
+                db, start_date
+            ),
+            customer_id=handoff.customer_id,
+            lead_id=handoff.lead_id,
+            finance_handoff_id=handoff.id,
+            plan_code=plan_code,
+            plan_name=plan_name,
+            bundle_code=bundle_code,
+            product_category=category,
+            billing_cycle="yearly",
+            licence_count=int(handoff.licence_count or 1),
+            subscription_amount=subscription_amount,
+            tax_amount=tax_amount,
+            total_amount=total_amount,
+            status="ACTIVE",
+            start_date=start_date,
+            renewal_date=start_date + timedelta(days=365),
+            addons_data=handoff.addons_summary or [],
+            sales_employee_id=handoff.sales_employee_id,
+            notes=(
+                f"Created from Finance handoff #{handoff.id}"
+                + (
+                    f" / invoice {handoff.invoice_number}"
+                    if handoff.invoice_number
+                    else ""
+                )
+            ),
+            created_at=start_date,
+        )
+        db.add(subscription)
+        db.flush()
+        subscription._crm_created = True
+        db.add(
+            SubscriptionHistory(
+                subscription_id=subscription.id,
+                customer_id=handoff.customer_id,
+                action_type="CREATE",
+                new_plan=plan_name,
+                new_amount=total_amount,
+                details={
+                    "source": "FINANCE_HANDOFF",
+                    "finance_handoff_id": handoff.id,
+                    "invoice_number": handoff.invoice_number,
+                },
+                performed_by_id=performed_by_id,
+                created_at=start_date,
+            )
+        )
+        if commit:
+            db.commit()
+            db.refresh(subscription)
+        return subscription
+
+    @staticmethod
+    def backfill_subscriptions_from_paid_handoffs(db: Session) -> int:
+        """Idempotently create contracts for paid handoffs that predate them.
+
+        This is the read-time reconciliation used by the Subscriptions page so
+        a deployment never shows an empty contract list while Finance already
+        has verified payments. Each handoff is attempted in a savepoint; one
+        malformed historical row cannot block the rest of the page.
+        """
+        created = 0
+        handoffs = _exclude_bd_handoffs(db.query(FinanceHandoff)).all()
+        for handoff in handoffs:
+            try:
+                with db.begin_nested():
+                    subscription = FinanceService.ensure_subscription_for_handoff(
+                        db, handoff, commit=False
+                    )
+                    if subscription is not None and getattr(
+                        subscription, "_crm_created", False
+                    ):
+                        created += 1
+            except Exception:  # pragma: no cover - defensive for legacy data
+                logger.exception(
+                    "Could not create subscription for Finance handoff %s",
+                    handoff.id,
+                )
+        if created:
+            db.commit()
+        return created
+
+    @staticmethod
     def list_subscriptions(
         db: Session,
         status_filter: Optional[str] = "all",
@@ -1360,6 +1840,11 @@ class FinanceService:
         page: int = 1
     ) -> Dict[str, Any]:
         """List subscriptions with status and renewal filters."""
+        try:
+            FinanceService.backfill_subscriptions_from_paid_handoffs(db)
+        except Exception:  # pragma: no cover - never block the listing page
+            logger.exception("Subscription backfill failed")
+            db.rollback()
         q = _exclude_bd_subscriptions(db.query(CustomerSubscription))
         now = datetime.utcnow()
 
@@ -1771,96 +2256,120 @@ class FinanceService:
         Generates daily, monthly, yearly, collection, GST, or refund report.
         """
         now = datetime.utcnow()
+        explicit_start = start_date is not None
+        explicit_end = end_date is not None
         if not start_date:
             start_date = datetime(now.year, 1, 1)
         if not end_date:
             end_date = now
 
-        if report_type == "daily":
-            # Last 30 days daily revenue
-            records = _exclude_bd_payments(db.query(
-                func.date(Payment.payment_date).label("pay_day"),
-                func.count(Payment.id).label("count"),
-                func.coalesce(func.sum(Payment.amount), 0.0).label("revenue")
-            )).filter(
-                Payment.status == "PAID",
-                Payment.payment_date >= (now - timedelta(days=30))
-            ).group_by(func.date(Payment.payment_date)).order_by(desc("pay_day")).all()
+        # Payments recorded through the Finance workflow may predate the ledger
+        # table. Aggregate the same merged receipt set the Payments page and
+        # dashboard use, so a report can never show ₹0 while the dashboard
+        # shows collected revenue. Ledger statuses other than PAID are ignored.
+        paid_entries = [
+            entry
+            for entry in _all_payment_entries(db)
+            if str(entry.get("status") or "").upper() == "PAID"
+        ]
 
-            rows = [
-                {
-                    "date": str(r.pay_day),
-                    "transaction_count": r.count,
-                    "revenue": round(float(r.revenue), 2)
-                }
-                for r in records
-            ]
+        def _entry_date(entry):
+            return entry.get("payment_date") or entry.get("created_at")
+
+        def _in_range(entry, start, end):
+            value = _entry_date(entry)
+            if not value:
+                return False
+            if start and value < start:
+                return False
+            if end and value > end:
+                return False
+            return True
+
+        if report_type == "daily":
+            # Last 30 days by default; an explicit range is honoured as well.
+            window_start = start_date
+            window_end = end_date
+            if not explicit_start and not explicit_end:
+                window_start = now - timedelta(days=30)
+                window_end = now
+            grouped = {}
+            for entry in paid_entries:
+                value = _entry_date(entry)
+                if not value:
+                    continue
+                if window_start and value < window_start:
+                    continue
+                if window_end and value > window_end:
+                    continue
+                key = value.strftime("%Y-%m-%d")
+                bucket = grouped.setdefault(
+                    key, {"date": key, "transaction_count": 0, "revenue": 0.0}
+                )
+                bucket["transaction_count"] += 1
+                bucket["revenue"] += float(entry.get("amount") or 0.0)
+            rows = sorted(grouped.values(), key=lambda row: row["date"], reverse=True)
+            for row in rows:
+                row["revenue"] = round(row["revenue"], 2)
             total_rev = sum(r["revenue"] for r in rows)
-            return {"title": "Daily Revenue Report", "rows": rows, "total_revenue": total_rev}
+            return {"title": "Daily Revenue Report", "rows": rows, "total_revenue": round(total_rev, 2)}
 
         elif report_type == "monthly":
-            records = _exclude_bd_payments(db.query(
-                func.date_format(Payment.payment_date, "%Y-%m").label("pay_month"),
-                func.count(Payment.id).label("count"),
-                func.coalesce(func.sum(Payment.amount), 0.0).label("revenue")
-            )).filter(
-                Payment.status == "PAID",
-                Payment.payment_date >= start_date,
-                Payment.payment_date <= end_date
-            ).group_by("pay_month").order_by(desc("pay_month")).all()
-
-            rows = [
-                {
-                    "month": r.pay_month,
-                    "transaction_count": r.count,
-                    "revenue": round(float(r.revenue), 2)
-                }
-                for r in records
-            ]
+            grouped = {}
+            for entry in paid_entries:
+                value = _entry_date(entry)
+                if not value:
+                    continue
+                if start_date and value < start_date:
+                    continue
+                if end_date and value > end_date:
+                    continue
+                key = value.strftime("%Y-%m")
+                bucket = grouped.setdefault(
+                    key, {"month": key, "transaction_count": 0, "revenue": 0.0}
+                )
+                bucket["transaction_count"] += 1
+                bucket["revenue"] += float(entry.get("amount") or 0.0)
+            rows = sorted(grouped.values(), key=lambda row: row["month"], reverse=True)
+            for row in rows:
+                row["revenue"] = round(row["revenue"], 2)
             total_rev = sum(r["revenue"] for r in rows)
-            return {"title": "Monthly Revenue Report", "rows": rows, "total_revenue": total_rev}
+            return {"title": "Monthly Revenue Report", "rows": rows, "total_revenue": round(total_rev, 2)}
 
         elif report_type == "yearly":
-            records = _exclude_bd_payments(db.query(
-                func.date_format(Payment.payment_date, "%Y").label("pay_year"),
-                func.count(Payment.id).label("count"),
-                func.coalesce(func.sum(Payment.amount), 0.0).label("revenue")
-            )).filter(
-                Payment.status == "PAID"
-            ).group_by("pay_year").order_by(desc("pay_year")).all()
-
-            rows = [
-                {
-                    "year": r.pay_year,
-                    "transaction_count": r.count,
-                    "revenue": round(float(r.revenue), 2)
-                }
-                for r in records
-            ]
+            grouped = {}
+            for entry in paid_entries:
+                value = _entry_date(entry)
+                if not value:
+                    continue
+                key = value.strftime("%Y")
+                bucket = grouped.setdefault(
+                    key, {"year": key, "transaction_count": 0, "revenue": 0.0}
+                )
+                bucket["transaction_count"] += 1
+                bucket["revenue"] += float(entry.get("amount") or 0.0)
+            rows = sorted(grouped.values(), key=lambda row: row["year"], reverse=True)
+            for row in rows:
+                row["revenue"] = round(row["revenue"], 2)
             total_rev = sum(r["revenue"] for r in rows)
-            return {"title": "Yearly Revenue Report", "rows": rows, "total_revenue": total_rev}
+            return {"title": "Yearly Revenue Report", "rows": rows, "total_revenue": round(total_rev, 2)}
 
         elif report_type == "collections":
-            records = _exclude_bd_payments(db.query(
-                Payment.payment_method,
-                func.count(Payment.id).label("count"),
-                func.coalesce(func.sum(Payment.amount), 0.0).label("revenue")
-            )).filter(
-                Payment.status == "PAID",
-                Payment.payment_date >= start_date,
-                Payment.payment_date <= end_date
-            ).group_by(Payment.payment_method).all()
-
-            rows = [
-                {
-                    "method": r.payment_method or "OTHER",
-                    "transaction_count": r.count,
-                    "revenue": round(float(r.revenue), 2)
-                }
-                for r in records
-            ]
+            grouped = {}
+            for entry in paid_entries:
+                if not _in_range(entry, start_date, end_date):
+                    continue
+                method = entry.get("payment_method") or "OTHER"
+                bucket = grouped.setdefault(
+                    method, {"method": method, "transaction_count": 0, "revenue": 0.0}
+                )
+                bucket["transaction_count"] += 1
+                bucket["revenue"] += float(entry.get("amount") or 0.0)
+            rows = sorted(grouped.values(), key=lambda row: row["revenue"], reverse=True)
+            for row in rows:
+                row["revenue"] = round(row["revenue"], 2)
             total_rev = sum(r["revenue"] for r in rows)
-            return {"title": "Payment Collection Report", "rows": rows, "total_revenue": total_rev}
+            return {"title": "Payment Collection Report", "rows": rows, "total_revenue": round(total_rev, 2)}
 
         elif report_type == "gst":
             # Statutory GST breakdown of issued invoices

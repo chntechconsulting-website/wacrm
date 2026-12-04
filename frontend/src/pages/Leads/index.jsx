@@ -64,6 +64,7 @@ import {
   formatLeadReceivedFull,
   formatISTDateTime
 } from '../../utils/dateUtils';
+import { formatPhoneDisplay, phoneDialTarget } from '../../utils/phoneDisplay';
 import { quotationFilename, readDownloadFilename } from '../../utils/documentFilename';
 
 // ---------------------------------------------------------------------------
@@ -272,6 +273,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   const navigate = useNavigate();
   const { user: currentUser } = useAuth();
   const canDeleteLead = currentUser?.role === 'ADMIN' || Boolean(currentUser?.permissions?.leads?.can_delete);
+  const canApproveLeadDelete = currentUser?.role === 'ADMIN' || Boolean(currentUser?.permissions?.leads?.approve);
   const canAssignLead = currentUser?.role === 'ADMIN' || Boolean(currentUser?.permissions?.leads?.can_assign);
   const canEditLead = currentUser?.role === 'ADMIN' || Boolean(currentUser?.permissions?.leads?.can_edit);
   const canCallLead = currentUser?.role === 'ADMIN' || Boolean(currentUser?.permissions?.leads?.can_call);
@@ -493,6 +495,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   // Selected Lead State
   const [selectedLead, setSelectedLead] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const searchInputRef = useRef(null);
 
   // IVR Click-to-Call State
   const [showCallModal, setShowCallModal] = useState(false);
@@ -1216,6 +1219,42 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showDetailDrawer, noteText]);
+
+  // Keyboard shortcuts: "/" focuses search, "j"/"k" move through the visible
+  // leads and open the drawer without reaching for the mouse.
+  useEffect(() => {
+    const handleShortcut = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target;
+      const tagName = (target?.tagName || '').toLowerCase();
+      const isTyping = ['input', 'textarea', 'select'].includes(tagName)
+        || target?.isContentEditable;
+      if (isTyping) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select?.();
+        return;
+      }
+
+      const key = String(e.key || '').toLowerCase();
+      if (key !== 'j' && key !== 'k') return;
+      if (!leads.length) return;
+      e.preventDefault();
+      const currentIndex = selectedLead
+        ? leads.findIndex(lead => lead.id === selectedLead.id)
+        : -1;
+      const nextIndex = key === 'j'
+        ? Math.min(currentIndex + 1, leads.length - 1)
+        : Math.max(currentIndex - 1, 0);
+      if (nextIndex !== currentIndex) {
+        handleOpenDetailDrawer(leads[nextIndex]);
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [leads, selectedLead, noteText]);
 
   // Automatically open lead details drawer from URL search parameter (?openLeadId=123) or custom window event
   useEffect(() => {
@@ -2305,15 +2344,28 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   };
 
   const handleDeleteLead = async (leadId) => {
-    const isManager = (currentUser?.role || '').toUpperCase() === 'MANAGER';
-    const confirmMsg = isManager 
-      ? 'Deleting this lead requires Admin approval. Submit a delete request to Admin?' 
-      : 'Are you sure you want to permanently delete this lead?';
+    if (!canDeleteLead && !canApproveLeadDelete) {
+      setError('You do not have permission to delete or request deletion of this lead.');
+      return;
+    }
+    const reason = window.prompt(
+      canApproveLeadDelete
+        ? 'This permanently deletes the lead and its timeline. Enter an optional reason for the audit log.'
+        : 'This submits a deletion request to an Admin. Enter an optional reason for the request.',
+      ''
+    );
+    if (reason === null) return;
+
+    const confirmMsg = canApproveLeadDelete
+      ? 'Permanently delete this lead? This cannot be undone.'
+      : 'Submit a delete request for Admin approval?';
 
     if (!window.confirm(confirmMsg)) return;
 
     try {
-      const res = await API.delete(`/leads/${leadId}`);
+      const res = await API.delete(`/leads/${leadId}`, {
+        params: reason.trim() ? { reason: reason.trim() } : undefined
+      });
       if (res.data?.status === 'pending_approval') {
         setSuccess(res.data.message || 'Deletion request submitted to Admin for approval.');
       } else {
@@ -3112,7 +3164,9 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
             <Search size={18} className="search-icon" />
             <input 
               type="text" 
-              placeholder="Search leads by name, phone, email, or company..." 
+              ref={searchInputRef}
+              placeholder="Search leads by name, phone, email, or company...  ( / )" 
+              title="Search leads (press / to focus, J/K to move between leads)"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{ paddingRight: search ? '30px' : undefined }}
@@ -3391,7 +3445,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                         <div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                             <strong style={{ color: 'var(--text-main)' }}>{lead.name}</strong>
-                            {lead.is_reinquiry ? (
+                            {lead.is_reinquiry && (
                               <span 
                                 style={{
                                   display: 'inline-flex',
@@ -3410,22 +3464,6 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                               >
                                 <RotateCcw size={10} /> RE-INQUIRY × {lead.reinquiry_count}
                               </span>
-                            ) : (
-                              <span 
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  padding: '1px 5px',
-                                  borderRadius: '8px',
-                                  fontSize: '0.66rem',
-                                  fontWeight: '700',
-                                  backgroundColor: 'rgba(59, 130, 246, 0.08)',
-                                  color: '#2563eb',
-                                  whiteSpace: 'nowrap'
-                                }}
-                              >
-                                NEW LEAD
-                              </span>
                             )}
                           </div>
                           {lead.email && <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{lead.email}</div>}
@@ -3433,7 +3471,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                       </td>
                       <td>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                          <span style={{ fontWeight: '500' }}>{lead.phone || '-'}</span>
+                          <span style={{ fontWeight: '500' }}>{formatPhoneDisplay(lead.phone)}</span>
                           {lead.phone && (
                             <button
                               type="button"
@@ -3490,36 +3528,24 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                           );
                         })()}
                       </td>
-                      <td style={{ minWidth: '140px' }} onClick={(e) => e.stopPropagation()}>
-                        <select
-                          value={lead.status}
-                          onChange={(e) => handleStatusChange(lead.id, e.target.value)}
-                          disabled={savingLeadId === lead.id}
-                          aria-busy={savingLeadId === lead.id}
-                          title={savingLeadId === lead.id ? 'Saving status...' : 'Change lead status'}
+                      <td style={{ minWidth: '140px' }}>
+                        <span
+                          title="Status is changed from the lead drawer so every change can prompt for a follow-up."
                           style={{
-                            padding: '5px 22px 5px 10px',
-                            borderRadius: '16px',
-                            fontSize: '0.78rem',
-                            fontWeight: '600',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            padding: '4px 10px',
+                            borderRadius: '14px',
+                            fontSize: '0.76rem',
+                            fontWeight: '700',
                             backgroundColor: badgeStyle.bg,
                             color: badgeStyle.color,
                             border: '1px solid rgba(0, 0, 0, 0.08)',
-                            cursor: savingLeadId === lead.id ? 'wait' : 'pointer',
-                            minWidth: '130px',
-                            width: '100%',
-                            outline: 'none',
-                            appearance: 'auto',
-                            boxSizing: 'border-box',
-                            opacity: savingLeadId === lead.id ? 0.6 : 1
+                            whiteSpace: 'nowrap'
                           }}
                         >
-                          {STATUS_OPTIONS.map(st => (
-                            <option key={st} value={st} style={{ backgroundColor: '#ffffff', color: '#0f172a' }}>
-                              {st.replace(/_/g, ' ')}
-                            </option>
-                          ))}
-                        </select>
+                          {String(lead.status || '-').replace(/_/g, ' ')}
+                        </span>
                         {lead.is_trial_expired && (
                           <div style={{ marginTop: '4px' }}>
                             <span style={{
@@ -3538,11 +3564,6 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                               Expired
                             </span>
                           </div>
-                        )}
-                        {savingLeadId === lead.id && (
-                          <span style={{ display: 'block', marginTop: 2, fontSize: '0.65rem', fontWeight: 600, color: '#64748b' }}>
-                            Saving…
-                          </span>
                         )}
                       </td>
                       <td>
@@ -3849,7 +3870,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                   </span>
                 </div>
                 <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px' }}>
-                  Created {formatDateDDMMYYYY(selectedLead.created_at)}
+                  Lead received {formatLeadReceivedDate(selectedLead.created_at)}
                 </div>
               </div>
 
@@ -3966,7 +3987,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
 
                       {/* Header Right Badges: Re-Inquiry Badge + Source + Interactive Status Dropdown Pill */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        {selectedLead.is_reinquiry ? (
+                        {selectedLead.is_reinquiry && (
                           <span style={{
                             fontSize: '0.74rem',
                             padding: '4px 10px',
@@ -3981,18 +4002,6 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                             border: '1px solid rgba(124, 58, 237, 0.3)'
                           }}>
                             <RotateCcw size={12} /> RE-INQUIRY × {selectedLead.reinquiry_count}
-                          </span>
-                        ) : (
-                          <span style={{
-                            fontSize: '0.74rem',
-                            padding: '4px 10px',
-                            borderRadius: '6px',
-                            backgroundColor: 'rgba(59, 130, 246, 0.1)',
-                            color: '#2563eb',
-                            fontWeight: '700',
-                            letterSpacing: '0.02em'
-                          }}>
-                            NEW LEAD
                           </span>
                         )}
 
@@ -4248,7 +4257,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                         fontSize: '0.78rem'
                       }}>
                         <span style={{ color: '#64748b' }}>
-                          <strong style={{ color: '#2563eb' }}>NEW LEAD</strong> (Single Enquiry) • Total Enquiries: 1
+                          <strong style={{ color: '#2563eb' }}>Single Enquiry</strong> • Total Enquiries: 1
                         </span>
                         <span style={{ color: '#64748b' }}>
                           Lead Received: <strong style={{ color: '#0f172a' }}>{formatLeadReceivedFull(selectedLead.created_at)}</strong> (IST)
@@ -4259,11 +4268,11 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                     {/* Quick Contact Chips Row */}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', marginTop: '10px', paddingTop: '10px', borderTop: '1px solid #f1f5f9', fontSize: '0.82rem' }}>
                       <a 
-                        href={`tel:${selectedLead.phone}`} 
+                        href={`tel:${phoneDialTarget(selectedLead.phone)}`} 
                         style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#2563eb', fontWeight: '600', textDecoration: 'none' }}
                         title="Click to dial"
                       >
-                        <Phone size={13} /> {selectedLead.phone}
+                        <Phone size={13} /> {formatPhoneDisplay(selectedLead.phone)}
                       </a>
                       {selectedLead.email && (
                         <a 
@@ -4472,15 +4481,15 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                         </button>
                       )}
 
-                      {canDeleteLead && (
+                      {(canDeleteLead || canApproveLeadDelete) && (
                         <button
                           type="button"
                           onClick={() => handleDeleteLead(selectedLead.id)}
                           className="btn btn-outline"
-                          style={{ fontSize: '0.8rem', fontWeight: '600', padding: '8px 12px', color: '#dc2626', borderColor: '#fecaca', backgroundColor: '#fef2f2', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-                          title="Delete Lead"
+                          style={{ fontSize: '0.74rem', fontWeight: '600', padding: '6px 10px', color: '#b91c1c', borderColor: '#fecaca', backgroundColor: '#ffffff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}
+                          title={canApproveLeadDelete ? 'Permanently delete this lead (Admin)' : 'Request deletion from Admin'}
                         >
-                          <Trash2 size={13} /> Delete
+                          <Trash2 size={12} /> {canApproveLeadDelete ? 'Delete permanently' : 'Request deletion'}
                         </button>
                       )}
                     </div>
@@ -4534,8 +4543,8 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                               Source: {selectedLead.source}
                             </span>
                           </div>
-                          <div><Phone size={14} style={{ display: 'inline', marginRight: '6px', color: '#2563eb' }} /> <strong>Mobile:</strong> {selectedLead.phone}</div>
-                          <div><Phone size={14} style={{ display: 'inline', marginRight: '6px', color: '#25d366' }} /> <strong>WhatsApp:</strong> {selectedLead.whatsapp_number || selectedLead.phone || '-'}</div>
+                          <div><Phone size={14} style={{ display: 'inline', marginRight: '6px', color: '#2563eb' }} /> <strong>Mobile:</strong> {formatPhoneDisplay(selectedLead.phone)}</div>
+                          <div><Phone size={14} style={{ display: 'inline', marginRight: '6px', color: '#25d366' }} /> <strong>WhatsApp:</strong> {formatPhoneDisplay(selectedLead.whatsapp_number || selectedLead.phone)}</div>
                           <div><Mail size={14} style={{ display: 'inline', marginRight: '6px', color: '#ea580c' }} /> <strong>Email:</strong> {selectedLead.email || '-'}</div>
                           <div><strong>Department / Role:</strong> {selectedLead.designation || '-'}</div>
                           <div><Building size={14} style={{ display: 'inline', marginRight: '6px', color: '#475569' }} /> <strong>Company:</strong> {selectedLead.company || '-'}</div>
@@ -4742,8 +4751,8 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                                   Source: {selectedLead.source}
                                 </span>
                               </div>
-                              <div><Phone size={13} style={{ display: 'inline', marginRight: '6px', color: '#2563eb' }} /> <strong>Mobile:</strong> {selectedLead.phone}</div>
-                              <div><Phone size={13} style={{ display: 'inline', marginRight: '6px', color: '#25d366' }} /> <strong>WhatsApp:</strong> {selectedLead.whatsapp_number || selectedLead.phone || '-'}</div>
+                              <div><Phone size={13} style={{ display: 'inline', marginRight: '6px', color: '#2563eb' }} /> <strong>Mobile:</strong> {formatPhoneDisplay(selectedLead.phone)}</div>
+                              <div><Phone size={13} style={{ display: 'inline', marginRight: '6px', color: '#25d366' }} /> <strong>WhatsApp:</strong> {formatPhoneDisplay(selectedLead.whatsapp_number || selectedLead.phone)}</div>
                               <div><Mail size={13} style={{ display: 'inline', marginRight: '6px', color: '#ea580c' }} /> <strong>Email:</strong> {selectedLead.email || '-'}</div>
                               <div><strong>Department / Role:</strong> {selectedLead.designation || '-'}</div>
                               <div><Building size={13} style={{ display: 'inline', marginRight: '6px', color: '#475569' }} /> <strong>Company:</strong> {selectedLead.company || '-'}</div>

@@ -1,9 +1,25 @@
 from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Index
 from sqlalchemy.orm import relationship
 from datetime import datetime
+import re
 from database import Base
 from models.tenant import TenantMixin
 from utils.timezone import iso_utc
+
+# Legacy PBX payloads embedded the internal loopback recording path in the
+# activity text. Never expose that host to the browser; new writes store a
+# friendly "Recording: attached/N/A" label instead.
+_LEGACY_LOOPBACK_URL_RE = re.compile(
+    r"https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/[^\s,;)]*",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_activity_description(description: str) -> str:
+    text = str(description or "")
+    if "127.0.0.1" not in text and "localhost" not in text.lower():
+        return text
+    return _LEGACY_LOOPBACK_URL_RE.sub("recording (legacy storage path)", text)
 
 class LeadActivity(TenantMixin, Base):
     __tablename__ = "lead_activities"
@@ -55,6 +71,6 @@ class LeadActivity(TenantMixin, Base):
             "related_entity_type": self.related_entity_type or ("LEAD" if self.lead_id else "CUSTOMER" if self.customer_id else "EMPLOYEE" if self.employee_id else "SYSTEM"),
             "related_entity_id": self.related_entity_id or self.lead_id or self.customer_id or self.employee_id,
             "department": self.department,
-            "description": self.description,
+            "description": _sanitize_activity_description(self.description or ""),
             "created_at": iso_utc(self.created_at)
         }

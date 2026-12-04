@@ -705,7 +705,7 @@ const Sidebar = ({
                 to="/leads/my"
                 exactMatch={true}
                 icon={Star}
-                label="Assigned Leads"
+                label="My Sales Leads"
                 badgeCount={counts.myLeads}
                 badgeVariant="yellow"
                 isCollapsed={isCollapsed}
@@ -895,7 +895,7 @@ const Sidebar = ({
                 to="/support/assigned-leads"
                 exactMatch={true}
                 icon={UserCheck}
-                label="Assigned Leads"
+                label="My Support Leads"
                 badgeCount={counts.supportLeads}
                 badgeVariant="yellow"
                 isCollapsed={isCollapsed}
@@ -1009,6 +1009,14 @@ const Sidebar = ({
                 exactMatch={true}
                 icon={PieChart}
                 label="Overview"
+                isCollapsed={isCollapsed}
+                onClick={handleItemClick}
+              />
+              <SidebarItem
+                to="/channel-partners/onboarding"
+                exactMatch={true}
+                icon={ClipboardList}
+                label="Client Onboarding"
                 isCollapsed={isCollapsed}
                 onClick={handleItemClick}
               />
