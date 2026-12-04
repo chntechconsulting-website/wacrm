@@ -281,7 +281,7 @@ const Dashboard = () => {
     : newLeadsCount;
 
   const funnelContactedCount = funnelFilter === 'Meta Leads'
-    ? getStatusSum(s => s === 'CONTACTED' || s.includes('CONTACT'))
+    ? (stats?.meta_contacted_leads ?? 0)
     : contactedCount;
 
   const funnelInterestedCount = funnelFilter === 'Meta Leads'

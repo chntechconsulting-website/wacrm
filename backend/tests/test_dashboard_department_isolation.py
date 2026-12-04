@@ -917,6 +917,43 @@ class DashboardDepartmentIsolationTests(unittest.TestCase):
         self.db.refresh(self.support_a_target)
         self.assertEqual(self.support_a_target.target_amount, 100000.0)
 
+    # ------------------------------------------------------------------
+    # 10. One "Contacted" definition across dashboard and Sales Overview
+    # ------------------------------------------------------------------
+    def test_10_contacted_metric_uses_one_definition(self):
+        # A lead that is merely assigned has not been contacted, even though it
+        # is inside the Sales roster and has an owner.
+        self.db.add(
+            Lead(
+                name="Assigned But Never Called",
+                phone="9200000006",
+                status="ASSIGNED",
+                source="Referral",
+                city="Chennai",
+                assigned_to=self.sales_a.id,
+            )
+        )
+        self.db.commit()
+
+        dashboard = self._dashboard(self.admin_user)
+        overview = self._overview(self.admin_user)
+
+        # Sales A's NEW lead has a call log, so it counts despite its status.
+        # Sales B's lead is CONVERTED, which is at/after Contacted. The
+        # assigned-only lead must not inflate either report.
+        self.assertEqual(dashboard["contacted_leads"], 2)
+        self.assertEqual(overview["kpis"]["contacted"]["value"], 2)
+        self.assertEqual(
+            next(
+                stage["count"]
+                for stage in overview["sales_funnel"]
+                if stage["stage"] == "Contacted"
+            ),
+            2,
+        )
+        # The Meta funnel uses the same rule: only the called Meta lead counts.
+        self.assertEqual(dashboard["meta_contacted_leads"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

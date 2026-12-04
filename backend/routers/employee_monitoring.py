@@ -26,6 +26,7 @@ from services.business_development_service import (
     is_bd_special_admin,
     user_is_bd,
 )
+from services.lead_metrics import contacted_lead_condition
 from services.permission_service import get_authorized_call_employee_ids
 from services.hierarchy_service import (
     get_authorized_performance_employee_ids,
@@ -326,7 +327,11 @@ def get_monitoring_employees_list(
     for e in employees:
         # Factual Lead Metrics
         assigned = db.query(Lead).filter(Lead.assigned_to == e.id).count()
-        contacted = db.query(Lead).filter(Lead.assigned_to == e.id, Lead.status == "CONTACTED").count()
+        contacted = (
+            db.query(Lead)
+            .filter(Lead.assigned_to == e.id, contacted_lead_condition(db))
+            .count()
+        )
         qualified = db.query(Lead).filter(Lead.assigned_to == e.id, Lead.status == "QUALIFIED").count()
         converted = monitoring_emp_converted.get(e.id, 0)
 
@@ -850,7 +855,7 @@ def get_employee_detail(
         lead_query = lead_query.filter(Lead.created_at >= start_dt, Lead.created_at <= end_dt)
 
     assigned = lead_query.count()
-    contacted = lead_query.filter(Lead.status == "CONTACTED").count()
+    contacted = lead_query.filter(contacted_lead_condition(db)).count()
     interested = lead_query.filter(Lead.status == "INTERESTED").count()
     qualified = lead_query.filter(Lead.status == "QUALIFIED").count()
     employee_sales = RevenueService.get_sales_summary(

@@ -6,6 +6,7 @@ Converted to Support workflow without changing the database column or any
 legacy status value already stored in production.
 """
 
+import re
 from typing import Optional
 
 # "NEW LEAD" is the single canonical status for a fresh Sales lead. The
@@ -39,6 +40,53 @@ WON_OR_CONVERTED_STATUSES = WON_LEAD_STATUSES | {
     "CONVERTED TO SUPPORT",
     "CONVERTED-TO-SUPPORT",
 }
+
+# A lead counts as "contacted" when it has reached the Contacted stage or any
+# later stage of the Sales funnel. ASSIGNED and NEW are deliberately excluded:
+# assignment alone is not contact. A lead is also contacted when it has at least
+# one call log, even if its status was never advanced; that rule is applied by
+# ``services.lead_metrics.contacted_lead_condition`` so every report agrees.
+CONTACTED_LEAD_STATUSES = {
+    "CONTACTED",
+    "IN_PROGRESS",
+    "IN PROGRESS",
+    "FOLLOW_UP",
+    "FOLLOW-UP",
+    "RNR",
+    "INTERESTED",
+    "QUALIFIED",
+    "TRIAL",
+    "TRIAL LEAD",
+    "TRIAL_LEAD",
+    "DEMO",
+    "DEMO / MEETING",
+    "DEMO/MEETING",
+    "DEMO_MEETING",
+    "PROPOSAL SENT",
+    "PROPOSAL_SENT",
+    "NEGOTIATION",
+    "PENDING_ONBOARDING",
+    "ONBOARDING_IN_PROGRESS",
+    "COMPLETED_ONBOARDING",
+    "WON",
+    "CONVERTED",
+    "CLOSED_WON",
+    "CLOSED WON",
+    *CONVERTED_TO_SUPPORT_STATUSES,
+}
+
+# The same statuses normalised the way Team Insights compares free-form values
+# (punctuation and spacing folded to underscores).
+CONTACTED_LEAD_STATUS_TOKENS = frozenset(
+    re.sub(r"[^A-Z0-9]+", "_", value).strip("_")
+    for value in CONTACTED_LEAD_STATUSES
+)
+
+
+def is_contacted_lead_status(value: Optional[str]) -> bool:
+    """True when a stored status is at or beyond the Contacted funnel stage."""
+    token = re.sub(r"[^A-Z0-9]+", "_", str(value or "").strip().upper()).strip("_")
+    return token in CONTACTED_LEAD_STATUS_TOKENS
 
 _ALIASES = {
     "NEW": STATUS_NEW,

@@ -47,6 +47,8 @@ from services.hierarchy_service import (
     get_authorized_performance_employee_ids,
     normalize_department,
 )
+from services.lead_metrics import contacted_status_condition
+from utils.lead_status import is_contacted_lead_status
 from utils.timezone import get_ist_now
 
 try:  # pragma: no cover - import guard for lightweight test environments
@@ -100,27 +102,6 @@ CONVERTED_LEAD_STATUSES = {
     "ONBOARDING_IN_PROGRESS",
     "COMPLETED_ONBOARDING",
 }
-CONTACTED_LEAD_STATUSES = {
-    "CONTACTED",
-    "FOLLOW_UP",
-    "RNR",
-    "INTERESTED",
-    "QUALIFIED",
-    "TRIAL",
-    "DEMO",
-    "DEMO_MEETING",
-    "PROPOSAL_SENT",
-    "NEGOTIATION",
-    "PENDING_ONBOARDING",
-    "ONBOARDING_IN_PROGRESS",
-    "COMPLETED_ONBOARDING",
-    "WON",
-    "CONVERTED",
-    "CLOSED_WON",
-    "CONVERTED_TO_SUPPORT",
-    "CONVERTED TO SUPPORT",
-    "CONVERTED-TO-SUPPORT",
-}
 INTERESTED_LEAD_STATUSES = {
     "INTERESTED",
     "QUALIFIED",
@@ -171,7 +152,7 @@ METRIC_DEFINITIONS: Dict[str, str] = {
     "pending_followups": "Follow-ups currently Pending whose scheduled followup_date falls inside the selected period.",
     "assigned_leads": "Unique leads created in the period with assigned_to set to an employee in scope.",
     "unassigned_leads": "Unique leads created in the period with assigned_to NULL (company-wide scope).",
-    "contacted_leads": "Unique period-cohort leads whose current CRM status is CONTACTED or later in the sales funnel.",
+    "contacted_leads": "Unique period-cohort leads whose current CRM status is CONTACTED or later in the sales funnel, or that have at least one logged call. Assignment alone is not contact.",
     "interested_leads": "Unique period-cohort leads whose current CRM status is INTERESTED/QUALIFIED/DEMO/PROPOSAL/NEGOTIATION/onboarding/WON or CONVERTED.",
     "lost_leads": "Unique period-cohort leads whose current CRM status is LOST, LOST_LEAD, NOT_INTERESTED, JUNK, SPAM, INVALID, DEAD or DROPPED.",
     "inbound_calls": "Unique calls whose stored call_direction is INBOUND.",
@@ -626,6 +607,21 @@ def _call_source_lead_subquery(db: Session, scope: Scope, period: Period):
     return q.distinct()
 
 
+def _contact_evidence_lead_subquery(db: Session, scope: Scope):
+    """Lead ids with at least one logged call, honouring the call-source filter.
+
+    Contacted is a current-state metric, so call evidence is deliberately not
+    limited to the selected period: a lead created inside the period may have
+    been called afterwards. The lead cohort itself is already period- and
+    scope-filtered by ``_lead_conditions``.
+    """
+    q = db.query(CallLog.lead_id).filter(CallLog.lead_id.isnot(None))
+    providers = _call_source_providers(scope.filters.call_source)
+    if providers:
+        q = q.filter(CallLog.provider.in_(providers))
+    return q.distinct()
+
+
 def _lead_conditions(db: Session, scope: Scope, period: Period) -> List[Any]:
     conditions: List[Any] = [~Lead.id.in_(_test_lead_subquery(db))]
     _apply_lead_department_condition(conditions, scope)
@@ -725,7 +721,7 @@ def _empty_call_stats() -> Dict[str, int]:
 def _classify_lead(status: str) -> Dict[str, bool]:
     token = _norm(status)
     return {
-        "contacted": token in CONTACTED_LEAD_STATUSES,
+        "contacted": is_contacted_lead_status(status),
         "interested": token in INTERESTED_LEAD_STATUSES,
         "converted": token in CONVERTED_LEAD_STATUSES,
         "lost": token in LOST_LEAD_STATUSES,
@@ -807,6 +803,36 @@ def _compute_snapshot(db: Session, scope: Scope, period: Period) -> Snapshot:
         for key in ("contacted", "interested", "converted", "lost"):
             if flags[key]:
                 src_stats[key] += count
+
+    # A lead is also contacted when it has a call log but its status was never
+    # advanced. Add only the leads not already counted by status above so the
+    # metric never double-counts.
+    status_contacted = contacted_status_condition()
+    called_rows = (
+        db.query(Lead.assigned_to, Lead.source, Lead.status, func.count(Lead.id))
+        .filter(
+            *_lead_conditions(db, scope, period),
+            or_(Lead.status.is_(None), ~status_contacted),
+            Lead.id.in_(_contact_evidence_lead_subquery(db, scope)),
+        )
+        .group_by(Lead.assigned_to, Lead.source, Lead.status)
+        .all()
+    )
+    for assigned_to, source, status, count in called_rows:
+        # The SQL status test is exact-match after trimming/casing, while the
+        # Python classifier also folds punctuation. Skip statuses the
+        # classifier already counted so free-form variants cannot double-count.
+        if is_contacted_lead_status(status):
+            continue
+        count = int(count or 0)
+        emp_id = _employee_id(assigned_to)
+        src = (source or "Unknown").strip() or "Unknown"
+        snapshot.leads["contacted"] += count
+        if emp_id is not None:
+            emp = snapshot.lead_by_employee.setdefault(emp_id, _empty_lead_stats())
+            emp["contacted"] += count
+        src_stats = snapshot.lead_by_source.setdefault(src, _empty_lead_stats())
+        src_stats["contacted"] += count
 
     # ---- calls ---------------------------------------------------------
     positive_duration = case((CallLog.duration_seconds > 0, 1), else_=0)
@@ -1703,6 +1729,14 @@ def get_metric_records(
             .order_by(Lead.created_at.desc())
             .all()
         )
+        called_lead_ids = set()
+        if category == "contacted" and rows:
+            called_lead_ids = {
+                lead_id
+                for (lead_id,) in _contact_evidence_lead_subquery(db, scope)
+                .filter(CallLog.lead_id.in_([row.id for row in rows]))
+                .all()
+            }
         filtered = []
         for row in rows:
             flags = _classify_lead(row.status)
@@ -1712,6 +1746,9 @@ def get_metric_records(
                 filtered.append(row)
             elif category == "unassigned" and not row.assigned_to:
                 filtered.append(row)
+            elif category == "contacted":
+                if flags["contacted"] or row.id in called_lead_ids:
+                    filtered.append(row)
             elif category in flags and flags[category]:
                 filtered.append(row)
         total = len(filtered)

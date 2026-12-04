@@ -43,6 +43,7 @@ from services.business_development_service import (
     user_is_bd,
 )
 from services.finance_service import FinanceService
+from services.lead_metrics import contacted_lead_condition
 from services.revenue_service import RevenueService
 from services.deal_grouping import (
     STAGE_NEGOTIATION,
@@ -876,9 +877,9 @@ def dashboard_stats(
         func.coalesce(func.sum(case((or_(
             Lead.status == "ASSIGNED", Lead.status.ilike("%ASSIGN%")
         ), 1), else_=0)), 0).label("assigned_leads"),
-        func.coalesce(func.sum(case((or_(
-            Lead.status == "CONTACTED", Lead.status.ilike("%contact%")
-        ), 1), else_=0)), 0).label("contacted_leads"),
+        func.coalesce(func.sum(case((
+            contacted_lead_condition(db), 1
+        ), else_=0)), 0).label("contacted_leads"),
         func.coalesce(func.sum(case((or_(
             Lead.status == "FOLLOW_UP",
             Lead.status == "FOLLOW-UP",
@@ -1102,13 +1103,16 @@ def dashboard_stats(
         {"status": st, "count": count} for st, count in status_totals.items()
     ]
 
-    # Status-wise counts (Meta Leads filter)
+    # Status-wise counts (Meta Leads filter). The Contacted stage uses the same
+    # canonical rule as the all-leads KPI, so switching the funnel filter does
+    # not silently change what "Contacted" means.
+    meta_source_filter = or_(
+        Lead.source == "META",
+        Lead.source == "Meta Ads",
+        Lead.source.ilike("%meta%"),
+    )
     raw_meta_status_counts = (
-        lead_query.filter(or_(
-            Lead.source == "META",
-            Lead.source == "Meta Ads",
-            Lead.source.ilike("%meta%")
-        ))
+        lead_query.filter(meta_source_filter)
         .with_entities(Lead.status, func.count(Lead.id))
         .group_by(Lead.status)
         .all()
@@ -1120,6 +1124,12 @@ def dashboard_stats(
     meta_status_lead_counts = [
         {"status": st, "count": count} for st, count in meta_status_totals.items()
     ]
+    meta_contacted_leads = (
+        lead_query.filter(
+            meta_source_filter,
+            contacted_lead_condition(db),
+        ).count()
+    )
 
     # Upcoming Follow-ups (top 5) strictly scoped by department and team
     f_query = db.query(Followup).join(Lead, Followup.lead_id == Lead.id).filter(Followup.status == "Pending")
@@ -1160,6 +1170,7 @@ def dashboard_stats(
         "source_lead_counts": source_lead_counts,
         "status_lead_counts": status_lead_counts,
         "meta_status_lead_counts": meta_status_lead_counts,
+        "meta_contacted_leads": meta_contacted_leads,
         "upcoming_followups": upcoming_followups,
         "team_performance": team_performance,
         "recent_meta_leads": recent_meta_leads,
@@ -1342,10 +1353,7 @@ def sales_overview_report(
 
     # Active DB Counts
     db_total_leads = lead_query.count()
-    db_contacted = lead_query.filter(or_(
-        Lead.status.in_(["ASSIGNED", "CONTACTED", "QUALIFIED", "INTERESTED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"]),
-        Lead.id.in_(db.query(CallLog.lead_id).filter(CallLog.lead_id.isnot(None)))
-    )).count()
+    db_contacted = lead_query.filter(contacted_lead_condition(db)).count()
     db_interested = lead_query.filter(Lead.status.in_(["INTERESTED", "QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
     db_qualified = lead_query.filter(Lead.status.in_(["QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count()
     db_won = len(overview_converted_transactions)
@@ -1369,10 +1377,9 @@ def sales_overview_report(
             )
         previous_counts = {
             "total": previous_lead_query.count(),
-            "contacted": previous_lead_query.filter(or_(
-                Lead.status.in_(["ASSIGNED", "CONTACTED", "QUALIFIED", "INTERESTED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"]),
-                Lead.id.in_(db.query(CallLog.lead_id).filter(CallLog.lead_id.isnot(None)))
-            )).count(),
+            "contacted": previous_lead_query.filter(
+                contacted_lead_condition(db)
+            ).count(),
             "interested": previous_lead_query.filter(Lead.status.in_(["INTERESTED", "QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count(),
             "qualified": previous_lead_query.filter(Lead.status.in_(["QUALIFIED", "TRIAL", "CONVERTED", "WON", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"])).count(),
             "lost": previous_lead_query.filter(Lead.status.in_(["LOST", "NOT_INTERESTED", "LOST_LEAD"])).count(),
