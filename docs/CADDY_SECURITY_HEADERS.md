@@ -41,5 +41,18 @@ curl -sI https://<crm-host>/ | grep -iE 'content-security-policy|x-frame-options
 If the Caddyfile has a `handle_errors` block, add the same header block there
 too so error pages are covered.
 
+## Canonical host
+
+If `www` is not a separate site, redirect it to the apex instead of letting it
+fall through to a 404:
+
+```caddyfile
+www.wapluscrm.in {
+	redir https://wapluscrm.in{uri} permanent
+}
+```
+
+Apply the same header block to that site if it serves anything directly.
+
 The values mirror `nginx/security_headers.conf`; keep the two in sync when the
 Content-Security-Policy changes.
