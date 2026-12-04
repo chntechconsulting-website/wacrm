@@ -13,6 +13,7 @@ import {
   Search,
   UserPlus,
   Wallet,
+  X,
 } from 'lucide-react';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
@@ -61,6 +62,16 @@ const CAPTURE_METHOD_OPTIONS = [
   { value: 'manual', label: 'Manual (HR)' },
 ];
 
+// Add-on IDs from the WA HRMS product catalog. Keep this list in sync with
+// Super Admin → Product catalog in WA HRMS.
+const ADD_ON_OPTIONS = [
+  { value: 'live_tracking', label: 'Live Location Tracking' },
+  { value: 'shift_roster', label: 'Shift Roster' },
+  { value: 'live_expense_trip', label: 'Live Expense & Trip' },
+  { value: 'device_trust', label: 'Device Trust' },
+  { value: 'biometric_device_setup', label: 'Biometric Device Setup' },
+];
+
 const STAGE_TONES = {
   draft: 'amber',
   link_sent: 'blue',
@@ -103,10 +114,9 @@ const PRICING_FIELDS = new Set([
   'serviceType',
   'billingCycle',
   'employeeCount',
-  'addOnsText',
+  'addOns',
   'locationCount',
   'couponCode',
-  'manualDiscountPercent',
 ]);
 
 const emptyForm = (user) => ({
@@ -125,7 +135,7 @@ const emptyForm = (user) => ({
   serviceType: 'both',
   billingCycle: 'yearly',
   employeeCount: 20,
-  addOnsText: '',
+  addOns: [],
   locationCount: '',
   captureMethods: ['face_id'],
   requestedSubdomain: '',
@@ -133,7 +143,6 @@ const emptyForm = (user) => ({
   notes: '',
   trialDays: 7,
   couponCode: '',
-  manualDiscountPercent: '',
   leadRef: '',
 });
 
@@ -142,11 +151,6 @@ const slugify = (value) => String(value || '')
   .replace(/[^a-z0-9]+/g, '-')
   .replace(/^-+|-+$/g, '')
   .slice(0, 30);
-
-const parseAddOns = (value) => String(value || '')
-  .split(',')
-  .map((item) => item.trim())
-  .filter(Boolean);
 
 const toInteger = (value) => {
   if (value === '' || value === null || value === undefined) return null;
@@ -207,36 +211,27 @@ const rememberRecent = (payload) => {
   return next;
 };
 
-const manualDiscountBps = (percent) => {
-  if (percent === '' || percent === null || percent === undefined) return undefined;
-  const number = Number(percent);
-  return Number.isFinite(number) ? Math.round(number * 100) : undefined;
-};
-
 const optionalText = (value) => {
   const text = String(value || '').trim();
   return text || undefined;
 };
 
 const buildQuotePayload = (form) => {
-  const addOns = parseAddOns(form.addOnsText);
   const locationCount = toInteger(form.locationCount);
   return {
     planId: form.planId,
     billingCycle: form.billingCycle,
     employeeCount: toInteger(form.employeeCount),
     serviceType: form.serviceType,
-    addOns: addOns.length ? addOns : undefined,
+    addOns: form.addOns.length ? form.addOns : undefined,
     locationCount: locationCount && locationCount > 0 ? locationCount : undefined,
     couponCode: optionalText(form.couponCode),
     contactEmail: optionalText(form.contactEmail),
     gstin: optionalText(form.gstin),
-    manualDiscountBps: manualDiscountBps(form.manualDiscountPercent),
   };
 };
 
 const buildCreatePayload = (form) => {
-  const addOns = parseAddOns(form.addOnsText);
   const locationCount = toInteger(form.locationCount);
   const requiresCapture = form.serviceType === 'atm' || form.serviceType === 'both';
   return {
@@ -263,11 +258,10 @@ const buildCreatePayload = (form) => {
     city: optionalText(form.city),
     state: optionalText(form.state),
     pincode: optionalText(form.pincode),
-    addOns: addOns.length ? addOns : undefined,
+    addOns: form.addOns.length ? form.addOns : undefined,
     locationCount: locationCount && locationCount > 0 ? locationCount : undefined,
     trialDays: form.trialDays === '' ? undefined : toInteger(form.trialDays),
     couponCode: optionalText(form.couponCode),
-    manualDiscountBps: manualDiscountBps(form.manualDiscountPercent),
     leadRef: optionalText(form.leadRef),
   };
 };
@@ -298,12 +292,6 @@ function QuoteBreakdown({ quote }) {
         <div className="cp-quote-row">
           <span>Coupon <span className="cp-code">{quote.couponCode}</span></span>
           <strong className="cp-text-success">− {formatMoney(quote.couponDiscountPaise)}</strong>
-        </div>
-      ) : null}
-      {Number(quote.manualDiscountPaise || 0) > 0 ? (
-        <div className="cp-quote-row">
-          <span>Manual discount</span>
-          <strong className="cp-text-success">− {formatMoney(quote.manualDiscountPaise)}</strong>
         </div>
       ) : null}
       {discount > 0 ? (
@@ -465,6 +453,15 @@ export default function ChannelPartnerOnboardingPage() {
     });
   };
 
+  const addAddOn = (code) => {
+    if (!code || form.addOns.includes(code)) return;
+    updateField('addOns', [...form.addOns, code]);
+  };
+
+  const removeAddOn = (code) => {
+    updateField('addOns', form.addOns.filter((item) => item !== code));
+  };
+
   const resetForm = () => {
     setForm(emptyForm(user));
     setSubdomainTouched(false);
@@ -478,15 +475,6 @@ export default function ChannelPartnerOnboardingPage() {
     const employees = toInteger(form.employeeCount);
     if (!employees || employees < 5) {
       setQuoteError('Enter at least 5 employees for the Professional or Business plan.');
-      return;
-    }
-    if (
-      form.manualDiscountPercent !== ''
-      && (!Number.isFinite(Number(form.manualDiscountPercent))
-        || Number(form.manualDiscountPercent) < 0
-        || Number(form.manualDiscountPercent) > 50)
-    ) {
-      setQuoteError('The extra discount must be between 0% and 50%.');
       return;
     }
     setQuoteLoading(true);
@@ -518,15 +506,6 @@ export default function ChannelPartnerOnboardingPage() {
       && !form.captureMethods.length
     ) {
       setCreateError('Select at least one attendance capture method for an HR + ATM onboarding.');
-      return;
-    }
-    if (
-      form.manualDiscountPercent !== ''
-      && (!Number.isFinite(Number(form.manualDiscountPercent))
-        || Number(form.manualDiscountPercent) < 0
-        || Number(form.manualDiscountPercent) > 50)
-    ) {
-      setCreateError('The extra discount must be between 0% and 50%.');
       return;
     }
     const trialDays = form.trialDays === '' ? null : toInteger(form.trialDays);
@@ -642,8 +621,9 @@ export default function ChannelPartnerOnboardingPage() {
   return (
     <div className="cp-page">
       <PageHeader
+        eyebrow="Onboarding"
         title="Client Onboarding"
-        description="Price a client, create their WA HRMS onboarding and follow the payment link or trial stage. The Channel Partner API key stays on the CRM server."
+        description="Price a client, create their WA HRMS onboarding and follow the payment link or trial stage. The WA HRMS API key stays on the CRM server."
       />
 
       <div className="cp-tabs" role="tablist" aria-label="Client onboarding">
@@ -669,12 +649,12 @@ export default function ChannelPartnerOnboardingPage() {
 
       {mode === 'create' ? (
         !canEdit ? (
-          <Panel title="View-only access" description="Creating an onboarding or linking a partner needs edit permission on the Channel Partners module.">
+          <Panel title="View-only access" description="Creating an onboarding or linking a partner needs edit permission.">
             <div className="cp-alert cp-alert-info">
               <AlertCircle size={18} />
               <div>
                 <strong>You can still track an existing onboarding</strong>
-                <p>Ask an Admin for Channel Partners edit permission to create clients or assign them to a partner.</p>
+                <p>Ask an Admin for edit permission to create clients or assign them to a partner.</p>
               </div>
             </div>
             <div>
@@ -743,17 +723,42 @@ export default function ChannelPartnerOnboardingPage() {
                     />
                     <small>At least 5 employees for Professional or Business.</small>
                   </label>
-                  <label className="cp-field cp-span-2">
-                    <span>Add-ons (comma-separated IDs)</span>
-                    <input
-                      type="text"
-                      value={form.addOnsText}
-                      placeholder="live_tracking"
-                      onChange={(event) => updateField('addOnsText', event.target.value)}
+                  <div className="cp-field cp-span-2">
+                    <span>Add-ons</span>
+                    <select
+                      value=""
+                      onChange={(event) => addAddOn(event.target.value)}
                       disabled={creating}
-                    />
-                    <small>Add-on IDs come from Super Admin → Product catalog.</small>
-                  </label>
+                    >
+                      <option value="">Select an add-on…</option>
+                      {ADD_ON_OPTIONS
+                        .filter((option) => !form.addOns.includes(option.value))
+                        .map((option) => (
+                          <option key={option.value} value={option.value}>{option.label}</option>
+                        ))}
+                    </select>
+                    {form.addOns.length ? (
+                      <div className="cp-addon-chips">
+                        {form.addOns.map((code) => {
+                          const option = ADD_ON_OPTIONS.find((item) => item.value === code);
+                          return (
+                            <span className="cp-addon-chip" key={code}>
+                              {option?.label || code}
+                              <button
+                                type="button"
+                                onClick={() => removeAddOn(code)}
+                                disabled={creating}
+                                aria-label={`Remove ${option?.label || code}`}
+                              >
+                                <X size={12} />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                    <small>Add-on IDs come from the WA HRMS product catalog.</small>
+                  </div>
                   <label className="cp-field">
                     <span>Locations</span>
                     <input
@@ -777,20 +782,6 @@ export default function ChannelPartnerOnboardingPage() {
                       disabled={creating}
                     />
                     <small>A coupon reserved for this client.</small>
-                  </label>
-                  <label className="cp-field cp-span-2">
-                    <span>Extra discount (%)</span>
-                    <input
-                      type="number"
-                      min="0"
-                      max="50"
-                      step="0.01"
-                      value={form.manualDiscountPercent}
-                      placeholder="0"
-                      onChange={(event) => updateField('manualDiscountPercent', event.target.value)}
-                      disabled={creating}
-                    />
-                    <small>A manual discount from 0% to 50% needs approval before the payment link is sent.</small>
                   </label>
                 </div>
               </Panel>
@@ -1327,8 +1318,8 @@ export default function ChannelPartnerOnboardingPage() {
                 </Panel>
 
                 <Panel
-                  title="Channel partner attribution"
-                  description="A partner earns commission only when the client is assigned to them. Creating from a partner lead already assigns the client."
+                  title="Partner attribution (optional)"
+                  description="Assign the client to a channel partner so their first paid invoice earns commission. Creating from a partner lead already assigns the client."
                 >
                   <div className="cp-definitions">
                     <div><dt>Onboarding ID</dt><dd><span className="cp-code">{tracked.id}</span></dd></div>
@@ -1381,7 +1372,7 @@ export default function ChannelPartnerOnboardingPage() {
                       </p>
                     </>
                   ) : (
-                    <p className="cp-muted">You need Channel Partners edit permission to link this client to a partner.</p>
+                    <p className="cp-muted">You need edit permission to link this client to a partner.</p>
                   )}
                 </Panel>
               </div>

@@ -78,7 +78,7 @@ const WAQuotesPage = lazyPage(() => import('./pages/WAQuotes/WAQuotesPage'));
 
 // CHANNEL PARTNERS (read-only WA HRMS mirror)
 const ChannelPartnerOverviewPage = lazyPage(() => import('./pages/ChannelPartners/OverviewPage'));
-const ChannelPartnerOnboardingPage = lazyPage(() => import('./pages/ChannelPartners/OnboardingPage'));
+const ClientOnboardingPage = lazyPage(() => import('./pages/ChannelPartners/OnboardingPage'));
 const ChannelPartnersListPage = lazyPage(() => import('./pages/ChannelPartners/PartnersPage'));
 const ChannelPartnerDetailPage = lazyPage(() => import('./pages/ChannelPartners/PartnerDetailPage'));
 const ChannelPartnerApplicationsPage = lazyPage(() => import('./pages/ChannelPartners/ApplicationsPage'));
@@ -224,10 +224,15 @@ function App() {
               <Route path="/reports/export" element={<ReportsPage />} />
               <Route path="/analytics" element={<ReportsPage />} />
 
+              {/* CLIENT ONBOARDING Section Routes (independent module) */}
+              <Route element={<ProtectedRoute requiredModule="channel_partners" />}>
+                <Route path="/onboarding" element={<ClientOnboardingPage />} />
+                <Route path="/channel-partners/onboarding" element={<Navigate to="/onboarding" replace />} />
+              </Route>
+
               {/* CHANNEL PARTNERS Section Routes (read-only WA HRMS mirror) */}
               <Route element={<ProtectedRoute requiredModule="channel_partners" />}>
                 <Route path="/channel-partners" element={<ChannelPartnerOverviewPage />} />
-                <Route path="/channel-partners/onboarding" element={<ChannelPartnerOnboardingPage />} />
                 <Route path="/channel-partners/partners" element={<ChannelPartnersListPage />} />
                 <Route path="/channel-partners/partners/:partnerId" element={<ChannelPartnerDetailPage />} />
                 <Route path="/channel-partners/applications" element={<ChannelPartnerApplicationsPage />} />

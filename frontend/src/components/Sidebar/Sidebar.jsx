@@ -350,6 +350,7 @@ const Sidebar = ({
     support: true,
     monitoring: true,
     reports: true,
+    onboarding: true,
     channelPartners: true,
     settings: true
   });
@@ -375,6 +376,8 @@ const Sidebar = ({
       setOpenSections(prev => ({ ...prev, monitoring: true }));
     } else if (path === '/reports' || path === '/analytics') {
       setOpenSections(prev => ({ ...prev, reports: true }));
+    } else if (path.startsWith('/onboarding')) {
+      setOpenSections(prev => ({ ...prev, onboarding: true }));
     } else if (path.startsWith('/channel-partners')) {
       setOpenSections(prev => ({ ...prev, channelPartners: true }));
     } else if (path.startsWith('/settings') || path === '/users' || path === '/notifications' || path === '/profile' || path === '/admin') {
@@ -930,6 +933,25 @@ const Sidebar = ({
             </SidebarSection>
           )}
 
+          {/* Section: CLIENT ONBOARDING (independent module) */}
+          {(!isMetaReviewer && hasModule('channel_partners')) && (
+            <SidebarSection
+              title="ONBOARDING"
+              isOpen={openSections.onboarding}
+              onToggle={() => toggleSection('onboarding')}
+              isCollapsed={isCollapsed}
+            >
+              <SidebarItem
+                to="/onboarding"
+                exactMatch={true}
+                icon={ClipboardList}
+                label="Client Onboarding"
+                isCollapsed={isCollapsed}
+                onClick={handleItemClick}
+              />
+            </SidebarSection>
+          )}
+
           {/* Section: TEAM INSIGHTS */}
           {(!isFinance && (hasModule('employees') || isAdmin || isManager)) && (
             <SidebarSection
@@ -1009,14 +1031,6 @@ const Sidebar = ({
                 exactMatch={true}
                 icon={PieChart}
                 label="Overview"
-                isCollapsed={isCollapsed}
-                onClick={handleItemClick}
-              />
-              <SidebarItem
-                to="/channel-partners/onboarding"
-                exactMatch={true}
-                icon={ClipboardList}
-                label="Client Onboarding"
                 isCollapsed={isCollapsed}
                 onClick={handleItemClick}
               />
