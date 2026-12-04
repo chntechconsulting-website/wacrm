@@ -1,6 +1,8 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, field_serializer
 from typing import Optional, List
 from datetime import datetime
+
+from utils.timezone import iso_utc
 
 class UserCreateRequest(BaseModel):
     name: str
@@ -64,6 +66,12 @@ class AuditLogOut(BaseModel):
     ip_address: Optional[str] = None
     details: Optional[str] = None
     created_at: datetime
+
+    @field_serializer("created_at")
+    def serialize_created_at(self, value: datetime) -> str:
+        # AuditLog.created_at is naive UTC. Make that explicit so browsers do
+        # not parse it as local time.
+        return iso_utc(value) or ""
 
     class Config:
         from_attributes = True

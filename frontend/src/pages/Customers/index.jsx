@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
-import { formatDateDDMMYYYY } from '../../utils/dateUtils';
+import { formatDateDDMMYYYY, formatISTDateTime } from '../../utils/dateUtils';
 import { quotationFilename, readDownloadFilename } from '../../utils/documentFilename';
 import QuotationModal from '../../components/Billing/QuotationModal';
 import CustomerPurchaseDetails from '../../components/Support/CustomerPurchaseDetails';
@@ -531,7 +531,7 @@ const Customers = () => {
                           <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 600, color: '#0f172a', marginBottom: '4px' }}>
                             <span>{act.activity_type}</span>
                             <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                              {act.created_at ? new Date(act.created_at).toLocaleString() : ''}
+                              {act.created_at ? formatISTDateTime(act.created_at) : ''}
                             </span>
                           </div>
                           <div style={{ color: '#334155' }}>{act.description}</div>

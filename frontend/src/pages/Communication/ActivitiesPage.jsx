@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { formatISTDateTime } from '../../utils/dateUtils';
 import { 
   Search, 
   PhoneCall, 
@@ -140,7 +141,7 @@ const ActivitiesPage = () => {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             {filteredActivities.map((act) => {
               const { icon: IconComp, color: iconColor } = getActivityIconAndColor(act.activity_type);
-              const formattedTime = act.created_at ? new Date(act.created_at).toLocaleString() : 'N/A';
+              const formattedTime = formatISTDateTime(act.created_at, 'N/A');
 
               return (
                 <div key={act.activity_id || act.id} style={{ display: 'flex', gap: '16px', alignItems: 'flex-start' }}>

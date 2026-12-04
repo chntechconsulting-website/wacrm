@@ -61,7 +61,8 @@ import {
   formatLeadReceived,
   formatLeadReceivedDate,
   formatLeadReceivedTime,
-  formatLeadReceivedFull
+  formatLeadReceivedFull,
+  formatISTDateTime
 } from '../../utils/dateUtils';
 import { quotationFilename, readDownloadFilename } from '../../utils/documentFilename';
 
@@ -5142,7 +5143,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                                     </span>
                                   </div>
                                   <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px' }}>
-                                    by {act.performed_by_name} • {new Date(act.created_at).toLocaleString()}
+                                    by {act.performed_by_name} • {formatISTDateTime(act.created_at)}
                                   </div>
                                 </div>
                               );

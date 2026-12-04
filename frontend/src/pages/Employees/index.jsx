@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { formatISTDateTime } from '../../utils/dateUtils';
 import { 
   Users, 
   Plus, 
@@ -538,18 +539,6 @@ const Employees = () => {
     document.body.removeChild(link);
   };
 
-  const formatDate = (dtStr) => {
-    if (!dtStr) return 'Never';
-    try {
-      return new Date(dtStr).toLocaleString('en-US', {
-        month: 'short', day: 'numeric', year: 'numeric',
-        hour: '2-digit', minute: '2-digit'
-      });
-    } catch {
-      return dtStr;
-    }
-  };
-
   return (
     <div className="page-container">
       {/* Header */}
@@ -954,7 +943,7 @@ const Employees = () => {
                     <tr key={log.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                       <td style={{ padding: '12px', color: '#64748b' }}>#{log.id}</td>
                       <td style={{ padding: '12px', fontSize: '0.85rem', color: '#64748b' }}>
-                        {formatDate(log.created_at)}
+                        {formatISTDateTime(log.created_at, 'Never')}
                       </td>
                       <td style={{ padding: '12px' }}><strong>{log.username || 'System'}</strong></td>
                       <td style={{ padding: '12px' }}>

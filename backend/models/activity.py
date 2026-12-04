@@ -3,6 +3,7 @@ from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
 from models.tenant import TenantMixin
+from utils.timezone import iso_utc
 
 class LeadActivity(TenantMixin, Base):
     __tablename__ = "lead_activities"
@@ -55,5 +56,5 @@ class LeadActivity(TenantMixin, Base):
             "related_entity_id": self.related_entity_id or self.lead_id or self.customer_id or self.employee_id,
             "department": self.department,
             "description": self.description,
-            "created_at": self.created_at.isoformat() if self.created_at else None
+            "created_at": iso_utc(self.created_at)
         }

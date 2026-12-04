@@ -192,6 +192,19 @@ export const formatLeadReceivedTime = (dateStr) => formatLeadReceived(dateStr).t
 export const formatLeadReceivedFull = (dateStr) => formatLeadReceived(dateStr).full;
 
 /**
+ * Formats a server timestamp into DD Mon YYYY, hh:mm AM/PM IST.
+ * The explicit label prevents UTC values from being mistaken for local time.
+ * Example: "2026-12-03T06:45:00Z" -> "03 Dec 2026, 12:15 PM IST"
+ */
+export const formatISTDateTime = (value, fallback = '-') => {
+  const formatted = formatLeadReceived(value);
+  if (!formatted || !formatted.full || formatted.full === '-') {
+    return fallback;
+  }
+  return `${formatted.full} IST`;
+};
+
+/**
  * Parses timestamps and formats them into DD Mon YYYY, hh:mm AM/PM in Asia/Kolkata (IST) timezone.
  */
 export const formatLocalDateTime = (isoStr) => {
