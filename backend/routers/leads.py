@@ -75,6 +75,7 @@ from services.support_service import (
 )
 from services.hierarchy_service import (
     DEPT_BUSINESS_DEVELOPMENT,
+    DEPT_SALES,
     get_team_employee_ids_from_user,
     normalize_role,
     ROLE_ADMIN,
@@ -85,6 +86,7 @@ from services.hierarchy_service import (
     ROLE_SUPPORT_EXECUTIVE,
     SUPPORT_MANAGER_ROLES
 )
+from services.department_service import get_department_performance_employee_ids
 from services.excel_service import (
     generate_excel_template,
     parse_and_validate_excel_leads,
@@ -137,6 +139,26 @@ def _is_support_actor(user: User) -> bool:
 
 def get_employee_for_user(user: User, db: Session) -> Optional[Employee]:
     return db.query(Employee).filter(Employee.user_id == user.id).first()
+
+
+def _apply_sales_lead_scope(query, current_user: User, db: Session):
+    """Restrict a lead query to the Sales dashboard population.
+
+    The dashboard counts leads owned by the caller's authorised Sales roster
+    plus unassigned leads. The default Leads list is wider (all non-BD leads),
+    so an explicit ``sales_only`` request must intersect the two.
+    """
+    sales_employee_ids = get_department_performance_employee_ids(
+        db, current_user, DEPT_SALES
+    )
+    if sales_employee_ids:
+        return query.filter(
+            or_(
+                Lead.assigned_to.in_(sales_employee_ids),
+                Lead.assigned_to.is_(None),
+            )
+        )
+    return query.filter(Lead.assigned_to.is_(None))
 
 def get_team_employee_ids(manager_emp_id: int, db: Session) -> List[int]:
     team = db.query(Employee).filter(Employee.manager_id == manager_emp_id).all()
@@ -950,10 +972,12 @@ def list_leads(
     page: Optional[int] = Query(None, ge=1, description="1-based page number (server-side pagination)"),
     page_size: Optional[int] = Query(None, ge=1, le=1000, description="Records per page, used together with `page`"),
     bd_only: Optional[bool] = Query(False, description="Return only Business Development leads (BD users and BD special admins only)"),
+    sales_only: Optional[bool] = Query(False, description="Restrict to the Sales dashboard population (Sales-owned plus unassigned)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     bd_only = _query_bool(bd_only)
+    sales_only = _query_bool(sales_only)
     query = db.query(Lead)
     current_emp = get_employee_for_user(current_user, db)
 
@@ -999,6 +1023,13 @@ def list_leads(
     else:  # "department" or "company"
         if eff_assigned_to:
             query = query.filter(Lead.assigned_to == eff_assigned_to)
+
+    if sales_only:
+        # A BD user has no Sales roster; return an empty result rather than
+        # accidentally exposing unassigned BD leads through the Sales filter.
+        if user_is_bd(current_user, db):
+            return empty_leads_response(page, page_size, skip, limit)
+        query = _apply_sales_lead_scope(query, current_user, db)
 
     if search:
         clean_s = search.strip()
@@ -1164,11 +1195,13 @@ def list_leads(
 def get_leads_stats(
     only_my: Optional[bool] = Query(False),
     bd_only: Optional[bool] = Query(False),
+    sales_only: Optional[bool] = Query(False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     bd_only = _query_bool(bd_only)
     only_my = _query_bool(only_my)
+    sales_only = _query_bool(sales_only)
     current_emp = get_employee_for_user(current_user, db)
     
     base_query = apply_lead_department_scope(
@@ -1203,6 +1236,12 @@ def get_leads_stats(
     elif scope == "team":
         team_ids = get_team_employee_ids_from_user(current_user, db)
         base_query = base_query.filter(or_(Lead.assigned_to.in_(team_ids), Lead.assigned_to == None))
+
+    if sales_only:
+        if user_is_bd(current_user, db):
+            base_query = base_query.filter(Lead.id == -1)
+        else:
+            base_query = _apply_sales_lead_scope(base_query, current_user, db)
 
     # One aggregate query replaces twelve sequential COUNT(*) round-trips.
     # The Leads screen polls these counters, so keeping this endpoint cheap is

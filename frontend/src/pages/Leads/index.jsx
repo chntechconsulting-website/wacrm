@@ -314,6 +314,9 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   const initialStatusFromUrl = searchParams.get('status') || searchParams.get('status_filter') || '';
   const initialSourceFromUrl = searchParams.get('source') || searchParams.get('source_filter') || defaultSource || '';
   const initialAssignedToFromUrl = searchParams.get('assigned_to') || searchParams.get('assigned_to_filter') || '';
+  const initialSalesOnlyFromUrl = ['1', 'true', 'yes'].includes(
+    (searchParams.get('sales_only') || '').toLowerCase()
+  );
 
   // Filters & Search
   const [search, setSearch] = useState('');
@@ -322,6 +325,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   const [sourceFilter, setSourceFilter] = useState(initialSourceFromUrl);
   const [productFilter, setProductFilter] = useState('');
   const [assignedToFilter, setAssignedToFilter] = useState(initialAssignedToFromUrl);
+  const [salesOnly, setSalesOnly] = useState(initialSalesOnlyFromUrl);
   const [sortOrder, setSortOrder] = useState('desc'); // 'desc' = newest received first, 'asc' = oldest received first
   const [receivedDateFilter, setReceivedDateFilter] = useState(''); // 'YYYY-MM-DD'
 
@@ -351,6 +355,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     sortOrder,
     receivedDateFilter,
     reinquiryFilter,
+    salesOnly,
     defaultSource,
     defaultFilter,
     page,
@@ -374,6 +379,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     sortOrder,
     receivedDateFilter,
     reinquiryFilter,
+    salesOnly,
     defaultSource,
     defaultFilter
   ]);
@@ -386,8 +392,22 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     productFilter ||
     assignedToFilter ||
     receivedDateFilter ||
-    reinquiryFilter
+    reinquiryFilter ||
+    salesOnly
   );
+
+  const clearSalesOnlyParam = () => {
+    const params = new URLSearchParams(location.search);
+    if (!params.has('sales_only')) return;
+    params.delete('sales_only');
+    const query = params.toString();
+    navigate(`${location.pathname}${query ? `?${query}` : ''}`, { replace: true });
+  };
+
+  const handleShowAllLeads = () => {
+    setSalesOnly(false);
+    clearSalesOnlyParam();
+  };
 
   const handleClearAllFilters = () => {
     setSearch('');
@@ -397,7 +417,9 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     setAssignedToFilter('');
     setReceivedDateFilter('');
     setReinquiryFilter(false);
+    setSalesOnly(false);
     setSortOrder('desc');
+    clearSalesOnlyParam();
   };
 
   const fetchSourceCounts = async () => {
@@ -408,6 +430,11 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       }
       if (bdMode) {
         params.bd_only = true;
+      }
+      // Read the live filter value so the 30s background poll cannot keep
+      // requesting the old scope after the user switches to All Leads.
+      if (filtersRef.current?.salesOnly) {
+        params.sales_only = true;
       }
       const res = await API.get('/leads/stats', { params });
       if (res.data) {
@@ -432,12 +459,17 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     const urlStatus = params.get('status') || params.get('status_filter');
     const urlSource = params.get('source') || params.get('source_filter');
     const urlAssigned = params.get('assigned_to') || params.get('assigned_to_filter');
+    const urlSalesOnly = params.get('sales_only');
+    const nextSalesOnly = ['1', 'true', 'yes'].includes(
+      (urlSalesOnly || '').toLowerCase()
+    );
 
     if (urlStatus !== null) setStatusFilter(urlStatus);
     if (urlSource !== null) setSourceFilter(urlSource);
     else if (isInitialMount.current && defaultSource) setSourceFilter(defaultSource);
     isInitialMount.current = false;
     if (urlAssigned !== null) setAssignedToFilter(urlAssigned);
+    setSalesOnly(nextSalesOnly);
   }, [location.search, defaultSource]);
 
   // Alerts
@@ -905,6 +937,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       const cur = filtersRef.current || {};
       const params = {};
       if (bdMode) params.bd_only = true;
+      if (cur.salesOnly) params.sales_only = true;
       if (cur.search && cur.search.trim()) params.search = cur.search.trim();
       if (cur.statusFilter) params.status_filter = cur.statusFilter;
 
@@ -1016,7 +1049,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
 
   useEffect(() => {
     fetchSourceCounts();
-  }, [defaultFilter]);
+  }, [defaultFilter, salesOnly]);
 
   // Fetch the requested page. Any search/filter/sort change restarts pagination
   // at page 1, and the guard below guarantees a single request per change.
@@ -2769,6 +2802,40 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
           </button>
         </div>
       </div>
+
+      {salesOnly && (
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          background: '#eff6ff',
+          color: '#1d4ed8',
+          border: '1px solid #bfdbfe',
+          padding: '10px 14px',
+          borderRadius: '10px',
+          marginBottom: '14px',
+          fontSize: '0.82rem',
+          fontWeight: '600'
+        }}>
+          <Filter size={16} />
+          <span>Showing Sales leads only (Sales-owned and unassigned).</span>
+          <button
+            type="button"
+            onClick={handleShowAllLeads}
+            style={{
+              marginLeft: 'auto',
+              border: 'none',
+              background: 'transparent',
+              color: '#1d4ed8',
+              fontWeight: '700',
+              cursor: 'pointer',
+              textDecoration: 'underline'
+            }}
+          >
+            Show all leads
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="alert alert-error mb-4">

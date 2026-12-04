@@ -37,6 +37,7 @@ const Dashboard = () => {
   const navigate = useNavigate();
   const [stats, setStats] = useState(null);
   const [recentLeads, setRecentLeads] = useState([]);
+  const [allLeadsTotal, setAllLeadsTotal] = useState(null);
   const [loading, setLoading] = useState(true);
   const [dashboardType, setDashboardType] = useState(null);
   const [activeDashboard, setActiveDashboard] = useState('sales');
@@ -110,10 +111,29 @@ const Dashboard = () => {
 
       // Support and Finance users must not trigger Sales-only data requests.
       if (backendType === 'sales' || backendType === 'both') {
-        const leadsRes = await API.get('/leads/?limit=5').catch(() => ({ data: { items: [] } }));
-        if (leadsRes.data?.items) setRecentLeads(leadsRes.data.items);
+        const employeeView = String(user?.role || '').toUpperCase() === 'EMPLOYEE';
+        // The Sales dashboard is Sales-owned plus unassigned. Employees only
+        // see their own assigned leads, so their recent list uses /leads/my.
+        // The company-wide total stays a separate, lightweight count used for
+        // the explanatory subtext on the Sales Leads card.
+        const [leadsRes, allLeadsRes] = await Promise.all([
+          (employeeView
+            ? API.get('/leads/my', { params: { limit: 5 } })
+            : API.get('/leads/', { params: { limit: 5, sales_only: true } })
+          ).catch(() => ({ data: { items: [] } })),
+          employeeView
+            ? Promise.resolve(null)
+            : API.get('/leads/', { params: { limit: 1 } }).catch(() => null)
+        ]);
+        if (leadsRes.data?.items) {
+          setRecentLeads(leadsRes.data.items);
+        }
+        setAllLeadsTotal(
+          typeof allLeadsRes?.data?.total === 'number' ? allLeadsRes.data.total : null
+        );
       } else {
         setRecentLeads([]);
+        setAllLeadsTotal(null);
       }
     } catch (err) {
       console.error("Dashboard data fetch error:", err);
@@ -680,15 +700,15 @@ const Dashboard = () => {
 
       {/* 2. TOP METRIC CARDS GRID (6 KPI CARDS) */}
       <div className="dashboard-kpi-grid">
-        {/* Total Leads */}
+        {/* Sales Leads */}
         <div 
           className="stat-card" 
-          onClick={() => navigate(isEmployeeRole ? '/leads/my' : '/leads')}
+          onClick={() => navigate(isEmployeeRole ? '/leads/my' : '/leads?sales_only=1')}
           style={{ padding: '18px 20px', borderRadius: '16px', cursor: 'pointer', transition: 'all 0.2s ease' }}
           role="button"
           tabIndex={0}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(isEmployeeRole ? '/leads/my' : '/leads'); } }}
-          title={isEmployeeRole ? 'View all assigned leads' : 'View all leads in CRM'}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(isEmployeeRole ? '/leads/my' : '/leads?sales_only=1'); } }}
+          title={isEmployeeRole ? 'View all assigned leads' : 'View Sales leads (Sales-owned and unassigned)'}
         >
           <div style={{
             width: '46px', height: '46px', borderRadius: '14px',
@@ -699,23 +719,28 @@ const Dashboard = () => {
           </div>
           <div>
             <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: '600' }}>
-              {user?.role?.toUpperCase() === 'EMPLOYEE' ? 'Assigned Leads' : 'Total Leads'}
+              {user?.role?.toUpperCase() === 'EMPLOYEE' ? 'Assigned Leads' : 'Sales Leads'}
             </div>
             <div style={{ fontSize: '1.5rem', fontWeight: '800', color: '#0f172a', lineHeight: '1.2' }}>
               {totalLeadsCount.toLocaleString()}
             </div>
+            {!isEmployeeRole && allLeadsTotal != null && allLeadsTotal !== totalLeadsCount && (
+              <div style={{ fontSize: '0.64rem', color: '#94a3b8', fontWeight: '600', marginTop: '2px' }}>
+                {allLeadsTotal.toLocaleString()} in All Leads
+              </div>
+            )}
           </div>
         </div>
 
         {/* New Leads */}
         <div 
           className="stat-card" 
-          onClick={() => navigate(isEmployeeRole ? '/leads/my?status=NEW' : '/leads?status=NEW')}
+          onClick={() => navigate(isEmployeeRole ? '/leads/my?status=NEW' : '/leads?status=NEW&sales_only=1')}
           style={{ padding: '18px 20px', borderRadius: '16px', cursor: 'pointer', transition: 'all 0.2s ease' }}
           role="button"
           tabIndex={0}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(isEmployeeRole ? '/leads/my?status=NEW' : '/leads?status=NEW'); } }}
-          title="View new leads"
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(isEmployeeRole ? '/leads/my?status=NEW' : '/leads?status=NEW&sales_only=1'); } }}
+          title="View new Sales leads"
         >
           <div style={{
             width: '46px', height: '46px', borderRadius: '14px',
@@ -791,12 +816,12 @@ const Dashboard = () => {
         {/* Converted Leads */}
         <div 
           className="stat-card" 
-          onClick={() => navigate(isEmployeeRole ? '/leads/my?status=WON' : '/leads?status=WON')}
+          onClick={() => navigate(isEmployeeRole ? '/leads/my?status=WON' : '/leads?status=WON&sales_only=1')}
           style={{ padding: '18px 20px', borderRadius: '16px', cursor: 'pointer', transition: 'all 0.2s ease' }}
           role="button"
           tabIndex={0}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(isEmployeeRole ? '/leads/my?status=WON' : '/leads?status=WON'); } }}
-          title="View converted leads"
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(isEmployeeRole ? '/leads/my?status=WON' : '/leads?status=WON&sales_only=1'); } }}
+          title="View converted Sales leads"
         >
           <div style={{
             width: '46px', height: '46px', borderRadius: '14px',
@@ -816,12 +841,12 @@ const Dashboard = () => {
         {/* Lost Leads */}
         <div 
           className="stat-card" 
-          onClick={() => navigate(isEmployeeRole ? '/leads/my?status=LOST' : '/leads?status=LOST')}
+          onClick={() => navigate(isEmployeeRole ? '/leads/my?status=LOST' : '/leads?status=LOST&sales_only=1')}
           style={{ padding: '18px 20px', borderRadius: '16px', cursor: 'pointer', transition: 'all 0.2s ease' }}
           role="button"
           tabIndex={0}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(isEmployeeRole ? '/leads/my?status=LOST' : '/leads?status=LOST'); } }}
-          title="View lost leads"
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(isEmployeeRole ? '/leads/my?status=LOST' : '/leads?status=LOST&sales_only=1'); } }}
+          title="View lost Sales leads"
         >
           <div style={{
             width: '46px', height: '46px', borderRadius: '14px',
@@ -965,8 +990,8 @@ const Dashboard = () => {
             {/* Donut Chart graphic */}
             <div 
               style={{ position: 'relative', width: '120px', height: '120px', flexShrink: 0, cursor: 'pointer' }}
-              title="Click to view all leads"
-              onClick={() => navigate(isEmployeeRole ? '/leads/my' : '/leads')}
+              title={isEmployeeRole ? 'Click to view your assigned leads' : 'Click to view Sales leads'}
+              onClick={() => navigate(isEmployeeRole ? '/leads/my' : '/leads?sales_only=1')}
             >
               <svg viewBox="0 0 36 36" style={{ width: '100%', height: '100%', transform: 'rotate(-90deg)' }}>
                 {/* Background Ring */}
@@ -982,7 +1007,7 @@ const Dashboard = () => {
                     const querySource = item.name === 'Others' ? '' : item.name.replace(' Ads', '').replace(' Import', '').toUpperCase();
                     const targetUrl = isEmployeeRole 
                       ? (querySource ? `/leads/my?source=${querySource}` : '/leads/my') 
-                      : (querySource ? `/leads?source=${querySource}` : '/leads');
+                      : (querySource ? `/leads?source=${querySource}&sales_only=1` : '/leads?sales_only=1');
                     return (
                       <circle
                         key={item.name}
@@ -1016,7 +1041,7 @@ const Dashboard = () => {
                   {totalLeadsCount.toLocaleString()}
                 </span>
                 <span style={{ fontSize: '0.65rem', color: '#64748b', fontWeight: '600', marginTop: '2px' }}>
-                  Total Leads
+                  {isEmployeeRole ? 'Assigned Leads' : 'Sales Leads'}
                 </span>
               </div>
             </div>
@@ -1027,7 +1052,7 @@ const Dashboard = () => {
                 const querySource = item.name === 'Others' ? '' : item.name.replace(' Ads', '').replace(' Import', '').toUpperCase();
                 const targetUrl = isEmployeeRole 
                   ? (querySource ? `/leads/my?source=${querySource}` : '/leads/my') 
-                  : (querySource ? `/leads?source=${querySource}` : '/leads');
+                  : (querySource ? `/leads?source=${querySource}&sales_only=1` : '/leads?sales_only=1');
                 return (
                   <div 
                     key={item.name} 
@@ -1092,6 +1117,7 @@ const Dashboard = () => {
               const params = new URLSearchParams();
               if (mappedStatus) params.append('status', mappedStatus);
               if (funnelFilter === 'Meta Leads') params.append('source', 'META');
+              if (!isEmployeeRole) params.append('sales_only', '1');
               const qs = params.toString();
               const targetUrl = `${isEmployeeRole ? '/leads/my' : '/leads'}${qs ? `?${qs}` : ''}`;
 
@@ -1189,7 +1215,7 @@ const Dashboard = () => {
               </p>
             </div>
             <Link
-              to="/leads?status=WON"
+              to="/leads?status=WON&sales_only=1"
               style={{ fontSize: '0.8rem', color: '#b45309', fontWeight: 700, textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '4px' }}
             >
               View WON Leads <ArrowUpRight size={15} />
@@ -1286,9 +1312,9 @@ const Dashboard = () => {
         <div className="content-card" style={{ borderRadius: '18px', padding: '24px', display: 'flex', flexDirection: 'column', height: '100%' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
             <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Users size={20} style={{ color: '#2563eb' }} /> {isEmployeeRole ? 'My Recent Assigned Leads' : 'Recent Leads'}
+              <Users size={20} style={{ color: '#2563eb' }} /> {isEmployeeRole ? 'My Recent Assigned Leads' : 'Recent Sales Leads'}
             </h3>
-            <Link to={isEmployeeRole ? '/leads/my' : '/leads'} style={{ fontSize: '0.82rem', color: '#2563eb', fontWeight: '700', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <Link to={isEmployeeRole ? '/leads/my' : '/leads?sales_only=1'} style={{ fontSize: '0.82rem', color: '#2563eb', fontWeight: '700', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '4px' }}>
               View All <ArrowUpRight size={15} />
             </Link>
           </div>
@@ -1502,7 +1528,11 @@ const Dashboard = () => {
                       <tr 
                         key={tm.id} 
                         style={{ borderBottom: '1px solid #f1f5f9', cursor: 'pointer', transition: 'background-color 0.15s ease' }}
-                        onClick={() => navigate(`/leads?assigned_to=${tm.id}`)}
+                        onClick={() => navigate(
+                          isEmployeeRole
+                            ? `/leads?assigned_to=${tm.id}`
+                            : `/leads?assigned_to=${tm.id}&sales_only=1`
+                        )}
                         onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#f8fafc'}
                         onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                         title={`Filter leads assigned to ${tm.name}`}

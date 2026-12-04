@@ -42,6 +42,7 @@ from routers.reports import (
     sales_overview_report,
     sales_revenue_report,
 )
+from routers.leads import get_leads_stats, list_leads
 from routers.sales_targets import (
     create_or_update_target,
     get_companies_revenue,
@@ -953,6 +954,62 @@ class DashboardDepartmentIsolationTests(unittest.TestCase):
         )
         # The Meta funnel uses the same rule: only the called Meta lead counts.
         self.assertEqual(dashboard["meta_contacted_leads"], 1)
+
+    def test_11_sales_only_list_and_stats_match_dashboard(self):
+        expected_ids = {self.sales_a_lead.id, self.sales_b_lead.id}
+
+        def page_ids(page):
+            return {
+                item["id"] if isinstance(item, dict) else item.id
+                for item in page["items"]
+            }
+
+        def sales_page(user):
+            return list_leads(
+                status_filter=None,
+                status_val=None,
+                source_filter=None,
+                source=None,
+                product_category=None,
+                product_category_filter=None,
+                priority_filter=None,
+                priority=None,
+                assigned_to_filter=None,
+                assigned_to=None,
+                is_reinquiry_filter=None,
+                sales_only=True,
+                page=1,
+                page_size=100,
+                skip=0,
+                limit=None,
+                db=self.db,
+                current_user=user,
+            )
+
+        admin_dashboard = self._dashboard(self.admin_user)
+        admin_page = sales_page(self.admin_user)
+        admin_stats = get_leads_stats(
+            sales_only=True,
+            db=self.db,
+            current_user=self.admin_user,
+        )
+        self.assertEqual(admin_dashboard["total_leads"], 2)
+        self.assertEqual(admin_page["total"], admin_dashboard["total_leads"])
+        self.assertEqual(page_ids(admin_page), expected_ids)
+        self.assertEqual(admin_stats["allLeads"], admin_dashboard["total_leads"])
+
+        # This manager has a cross-department Support reportee. The default
+        # team scope includes that reportee's lead, so sales_only must narrow
+        # the list to the same Sales roster the dashboard uses.
+        manager_dashboard = self._dashboard(self.sales_manager_user)
+        manager_page = sales_page(self.sales_manager_user)
+        self.assertEqual(manager_page["total"], manager_dashboard["total_leads"])
+        self.assertEqual(page_ids(manager_page), expected_ids)
+
+        exec_dashboard = self._dashboard(self.sales_a_user)
+        exec_page = sales_page(self.sales_a_user)
+        self.assertEqual(exec_page["total"], exec_dashboard["total_leads"])
+        self.assertEqual(page_ids(exec_page), {self.sales_a_lead.id})
 
 
 if __name__ == "__main__":

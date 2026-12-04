@@ -819,6 +819,11 @@ def dashboard_stats(
     if scope == "none":
         scope = get_user_view_scope(current_user, "leads", db)
 
+    # Use the same department half of lead visibility as the default Leads
+    # list so a BD lead can never enter the Sales total through the unassigned
+    # bucket or a stale Sales assignment.
+    lead_query = apply_lead_department_scope(lead_query, current_user, db)
+
     # The Sales dashboard is Sales-only even for Admins. Admin department
     # switching happens by rendering the separate support/finance payloads.
     sales_employee_ids = get_department_performance_employee_ids(

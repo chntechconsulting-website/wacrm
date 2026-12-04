@@ -424,6 +424,38 @@ class BdDepartmentIsolationTests(unittest.TestCase):
         self.assertNotEqual(payload.get("dashboard_type"), "bd")
         self.assertNotIn("bd", payload)
 
+    def test_normal_admin_dashboard_total_excludes_bd_leads_in_sales_buckets(self):
+        # A BD lead must stay out of the Sales total even when its assignment is
+        # missing or stale. These two rows are exactly the cases that the Sales
+        # roster filter alone cannot catch.
+        unassigned_bd_lead = Lead(
+            name="BD Unassigned Lead",
+            phone="9300000091",
+            status="NEW",
+            source="MANUAL",
+            department_id=DEPT_BD,
+            assigned_to=None,
+        )
+        misassigned_bd_lead = Lead(
+            name="BD Stale Sales Assignment",
+            phone="9300000092",
+            status="NEW",
+            source="MANUAL",
+            department_id=DEPT_BD,
+            assigned_to=self.sales_exec.id,
+        )
+        self.db.add_all([unassigned_bd_lead, misassigned_bd_lead])
+        self.db.commit()
+
+        payload = dashboard_stats(
+            db=self.db, current_user=self.normal_admin_user
+        )
+
+        self.assertEqual(payload["total_leads"], 1)
+
+        default_ids = self._list_ids(self.normal_admin_user)
+        self.assertEqual(default_ids, {self.sales_lead.id})
+
     # ------------------------------------------------------------------
     # Users & Roles employee management
     # ------------------------------------------------------------------
