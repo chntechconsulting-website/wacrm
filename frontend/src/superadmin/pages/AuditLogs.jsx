@@ -1,105 +1,282 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   Copy,
   Eye,
+  Layers,
   RefreshCw,
   Search,
+  ShieldCheck,
+  Users,
   X,
 } from 'lucide-react';
-import { auditLogsList } from '../mockData';
+import { getErrorMessage, platformApi } from '../api';
+import { formatDateTime, humanizeAction } from '../format';
 import {
-  DemoToast,
   EmptyState,
+  ErrorBanner,
   Modal,
+  PageLoader,
   Pagination,
   SectionCard,
+  StatCard,
+  SuccessBanner,
 } from '../components/UI';
 
-const PAGE_SIZE = 6;
+const PAGE_SIZE = 12;
+
+const actionTone = (action) => {
+  const value = String(action || '').toUpperCase();
+  if (
+    value.includes('DELETE') ||
+    value.includes('REVOKE') ||
+    value.includes('SUSPEND') ||
+    value.includes('ARCHIVE') ||
+    value.includes('VOID') ||
+    value.includes('DEACTIVATE')
+  ) {
+    return 'danger';
+  }
+  if (
+    value.includes('CREATE') ||
+    value.includes('GRANT') ||
+    value.includes('PUBLISH') ||
+    value.includes('ACTIVATE')
+  ) {
+    return 'success';
+  }
+  if (
+    value.includes('UPDATE') ||
+    value.includes('EDIT') ||
+    value.includes('RESET') ||
+    value.includes('CHANGE')
+  ) {
+    return 'warning';
+  }
+  return 'indigo';
+};
+
+const prettyDetails = (details) => {
+  if (details === null || details === undefined || details === '') return '—';
+  if (typeof details === 'string') return details;
+  try {
+    return JSON.stringify(details, null, 2);
+  } catch {
+    return String(details);
+  }
+};
+
+const eventPayload = (log) => ({
+  event_id: log.id,
+  created_at: log.created_at,
+  actor: {
+    id: log.actor_id,
+    username: log.actor_username,
+  },
+  action: log.action,
+  target: {
+    type: log.target_type,
+    id: log.target_id,
+    tenant_id: log.target_tenant_id,
+  },
+  ip_address: log.ip_address,
+  details: log.details,
+});
 
 const AuditLogs = () => {
-  const [logs, setLogs] = useState(auditLogsList);
-  const [search, setSearch] = useState('');
-  const [actionFilter, setActionFilter] = useState('ALL');
-  const [dateFilter, setDateFilter] = useState('ALL');
+  const [logs, setLogs] = useState([]);
+  const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [actionFilter, setActionFilter] = useState('ALL');
+  const [targetFilter, setTargetFilter] = useState('ALL');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  const [actions, setActions] = useState([]);
+  const [summary, setSummary] = useState(null);
   const [selectedLog, setSelectedLog] = useState(null);
 
-  // Toast
-  const [toastMessage, setToastMessage] = useState('');
-  const [toastVisible, setToastVisible] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-  const triggerToast = (msg) => {
-    setToastMessage(msg);
-    setToastVisible(true);
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, actionFilter, targetFilter, dateFrom, dateTo]);
+
+  const loadMeta = useCallback(async () => {
+    const results = await Promise.allSettled([
+      platformApi.audit.actions(),
+      platformApi.audit.summary(),
+    ]);
+    if (results[0].status === 'fulfilled') {
+      setActions(results[0].value.data?.actions || []);
+    }
+    if (results[1].status === 'fulfilled') {
+      setSummary(results[1].value.data || null);
+    }
+  }, []);
+
+  const loadLogs = useCallback(async () => {
+    if (dateFrom && dateTo && dateFrom > dateTo) {
+      setError('The start date must be before or equal to the end date.');
+      setLogs([]);
+      setTotal(0);
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const params = { page, page_size: PAGE_SIZE };
+      if (debouncedSearch) params.search = debouncedSearch;
+      if (actionFilter !== 'ALL') params.action = actionFilter;
+      if (targetFilter !== 'ALL') params.target_type = targetFilter;
+      if (dateFrom) params.date_from = `${dateFrom}T00:00:00`;
+      if (dateTo) params.date_to = `${dateTo}T23:59:59`;
+      const response = await platformApi.audit.list(params);
+      setLogs(response.data?.items || []);
+      setTotal(response.data?.total || 0);
+    } catch (err) {
+      setError(getErrorMessage(err, 'Could not load the audit trail.'));
+      setLogs([]);
+      setTotal(0);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, debouncedSearch, actionFilter, targetFilter, dateFrom, dateTo]);
+
+  useEffect(() => {
+    loadLogs();
+  }, [loadLogs]);
+
+  useEffect(() => {
+    loadMeta();
+  }, [loadMeta]);
+
+  const targetTypes = useMemo(
+    () =>
+      (summary?.by_target_type || [])
+        .map((row) => row.target_type)
+        .filter(Boolean),
+    [summary],
+  );
+
+  const hasFilters =
+    Boolean(search) ||
+    actionFilter !== 'ALL' ||
+    targetFilter !== 'ALL' ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo);
+
+  const clearFilters = () => {
+    setSearch('');
+    setActionFilter('ALL');
+    setTargetFilter('ALL');
+    setDateFrom('');
+    setDateTo('');
+    setPage(1);
   };
 
-  const filteredLogs = useMemo(() => {
-    return logs.filter((log) => {
-      const matchSearch =
-        search === '' ||
-        log.actor.toLowerCase().includes(search.toLowerCase()) ||
-        log.action.toLowerCase().includes(search.toLowerCase()) ||
-        log.target.toLowerCase().includes(search.toLowerCase()) ||
-        log.ipAddress.toLowerCase().includes(search.toLowerCase());
-
-      const matchAction =
-        actionFilter === 'ALL' || log.actionBadge === actionFilter;
-
-      return matchSearch && matchAction;
-    });
-  }, [logs, search, actionFilter]);
-
-  const paginatedLogs = useMemo(() => {
-    const start = (page - 1) * PAGE_SIZE;
-    return filteredLogs.slice(start, start + PAGE_SIZE);
-  }, [filteredLogs, page]);
-
-  const handleCopyJson = () => {
-    navigator.clipboard?.writeText(JSON.stringify(selectedLog, null, 2));
-    triggerToast('Copied audit log event JSON to clipboard.');
+  const handleCopyJson = async () => {
+    if (!selectedLog) return;
+    try {
+      await navigator.clipboard.writeText(
+        JSON.stringify(eventPayload(selectedLog), null, 2),
+      );
+      setSuccess('Copied the audit event JSON to the clipboard.');
+    } catch {
+      setError('The clipboard is unavailable in this browser.');
+    }
   };
+
+  const topActor = summary?.top_actors?.[0];
 
   return (
     <div className="sa-page">
-      {/* Intro */}
       <div className="sa-page-intro">
         <div>
           <h2>Platform Audit Trail &amp; Accountability</h2>
           <p>
-            Immutable cryptographic security event log of Super Admin actions, company provisioning, and credential modifications.
+            Append-only record of Super Admin actions, company provisioning,
+            billing changes, support access, and credential updates.
           </p>
         </div>
         <div className="sa-intro-actions">
           <button
             type="button"
             className="sa-btn sa-btn-secondary"
-            onClick={() => triggerToast('Audit trail verified against SHA-256 integrity tree (Demo).')}
+            onClick={() => {
+              loadLogs();
+              loadMeta();
+            }}
+            disabled={loading}
           >
-            <RefreshCw size={15} /> Verify Integrity Tree
+            <RefreshCw size={15} className={loading ? 'sa-spin' : ''} /> Refresh
+            Trail
           </button>
         </div>
       </div>
 
-      {/* Filter and Search Bar */}
+      <ErrorBanner message={error} onRetry={loadLogs} />
+      <SuccessBanner message={success} />
+
+      <div className="sa-stats-grid">
+        <StatCard
+          label="Total Audit Events"
+          value={summary?.total ?? '—'}
+          hint="Append-only platform records"
+          icon={Activity}
+          tone="indigo"
+        />
+        <StatCard
+          label="Distinct Actions"
+          value={summary?.by_action?.length ?? '—'}
+          hint="Action codes recorded by the platform"
+          icon={Layers}
+          tone="emerald"
+        />
+        <StatCard
+          label="Target Types"
+          value={summary?.by_target_type?.length ?? '—'}
+          hint="Companies, invoices, settings, and more"
+          icon={ShieldCheck}
+          tone="blue"
+        />
+        <StatCard
+          label="Top Actor"
+          value={topActor?.actor_username || '—'}
+          hint={
+            topActor
+              ? `${topActor.count} recorded action${topActor.count === 1 ? '' : 's'}`
+              : 'No actor activity recorded'
+          }
+          icon={Users}
+          tone="amber"
+        />
+      </div>
+
       <div className="sa-filter-bar">
         <div className="sa-search-wrap">
           <Search size={16} className="sa-search-icon" />
           <input
             type="text"
             className="sa-search-input"
-            placeholder="Search actor, action type, target company or IP address…"
+            placeholder="Search actor, action, target, or details…"
             value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
+            onChange={(event) => setSearch(event.target.value)}
           />
           {search ? (
             <button
               type="button"
               className="sa-search-clear"
               onClick={() => setSearch('')}
+              aria-label="Clear search"
             >
               <X size={14} />
             </button>
@@ -107,164 +284,254 @@ const AuditLogs = () => {
         </div>
 
         <div className="sa-filter-group">
-          {/* Action Filter */}
           <select
             className="sa-select"
             value={actionFilter}
-            onChange={(e) => {
-              setActionFilter(e.target.value);
-              setPage(1);
-            }}
+            onChange={(event) => setActionFilter(event.target.value)}
           >
-            <option value="ALL">All Action Categories</option>
-            <option value="PLAN_CHANGE">Plan Upgrades &amp; Downgrades</option>
-            <option value="MODULE_MGMT">Module Toggles</option>
-            <option value="SECURITY">Support Access Grants</option>
-            <option value="PAYMENT">Invoice Payments</option>
-            <option value="DOMAIN_DNS">Domain &amp; SSL Verifications</option>
-            <option value="SYSTEM_BACKUP">System Snapshots</option>
-            <option value="SUSPENSION">Company Suspensions</option>
+            <option value="ALL">All Actions</option>
+            {actions.map((action) => (
+              <option key={action} value={action}>
+                {humanizeAction(action)}
+              </option>
+            ))}
           </select>
 
-          {/* Date Filter */}
           <select
             className="sa-select"
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
+            value={targetFilter}
+            onChange={(event) => setTargetFilter(event.target.value)}
           >
-            <option value="ALL">All Time</option>
-            <option value="TODAY">Today (Last 24 Hours)</option>
-            <option value="WEEK">Past 7 Days</option>
-            <option value="MONTH">Past 30 Days</option>
+            <option value="ALL">All Target Types</option>
+            {targetTypes.map((targetType) => (
+              <option key={targetType} value={targetType}>
+                {targetType}
+              </option>
+            ))}
           </select>
+
+          <div className="sa-input-wrap" style={{ width: '160px' }}>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(event) => setDateFrom(event.target.value)}
+              aria-label="From date"
+              title="From date"
+            />
+          </div>
+          <div className="sa-input-wrap" style={{ width: '160px' }}>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(event) => setDateTo(event.target.value)}
+              aria-label="To date"
+              title="To date"
+            />
+          </div>
+
+          {hasFilters ? (
+            <button
+              type="button"
+              className="sa-btn sa-btn-secondary sa-btn-sm"
+              onClick={clearFilters}
+            >
+              <X size={14} /> Clear Filters
+            </button>
+          ) : null}
         </div>
       </div>
 
-      {/* Audit Logs Table & Timeline */}
       <SectionCard padded={false}>
-        <div className="sa-table-wrap">
-          <table className="sa-table sa-table-clickable">
-            <thead>
-              <tr>
-                <th>Timestamp</th>
-                <th>Administrator (Actor)</th>
-                <th>Action Category</th>
-                <th>Target Resource</th>
-                <th>IP Address &amp; Location</th>
-                <th>Device / Client</th>
-                <th className="sa-text-right">Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {paginatedLogs.length === 0 ? (
-                <tr>
-                  <td colSpan={7}>
-                    <EmptyState
-                      title="No audit events found"
-                      description="No records match your search filter."
-                    />
-                  </td>
-                </tr>
-              ) : (
-                paginatedLogs.map((log) => (
-                  <tr
-                    key={log.id}
-                    onClick={() => setSelectedLog(log)}
-                    title="Click to view full event JSON"
-                  >
-                    <td>
-                      <span className="sa-text-mono">{log.timestamp}</span>
-                    </td>
-                    <td>
-                      <div className="sa-table-primary">
-                        <strong>{log.actor}</strong>
-                        <span className="sa-text-muted">{log.actorEmail}</span>
-                      </div>
-                    </td>
-                    <td>
-                      <span className={`sa-badge sa-badge-${log.actionTone}`}>
-                        {log.actionBadge}
-                      </span>
-                    </td>
-                    <td>
-                      <strong>{log.target}</strong>
-                    </td>
-                    <td>
-                      <code>{log.ipAddress}</code>
-                    </td>
-                    <td>
-                      <span className="sa-text-muted">{log.device}</span>
-                    </td>
-                    <td className="sa-text-right" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        className="sa-btn sa-btn-ghost sa-btn-icon"
-                        onClick={() => setSelectedLog(log)}
-                        title="View Full Event Details"
-                      >
-                        <Eye size={16} />
-                      </button>
-                    </td>
+        {loading ? (
+          <PageLoader label="Loading the audit trail…" />
+        ) : (
+          <>
+            <div className="sa-table-wrap">
+              <table className="sa-table sa-table-clickable">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Administrator (Actor)</th>
+                    <th>Action</th>
+                    <th>Target Resource</th>
+                    <th>IP Address</th>
+                    <th className="sa-text-right">Details</th>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody>
+                  {logs.length === 0 ? (
+                    <tr>
+                      <td colSpan={6}>
+                        <EmptyState
+                          title="No audit events found"
+                          description="No records match the current search, action, target, or date filters."
+                          action={
+                            hasFilters ? (
+                              <button
+                                type="button"
+                                className="sa-btn sa-btn-secondary sa-btn-sm"
+                                onClick={clearFilters}
+                              >
+                                Clear Filters
+                              </button>
+                            ) : null
+                          }
+                        />
+                      </td>
+                    </tr>
+                  ) : (
+                    logs.map((log) => (
+                      <tr
+                        key={log.id}
+                        onClick={() => setSelectedLog(log)}
+                        title="Click to view the full event JSON"
+                      >
+                        <td>
+                          <span className="sa-text-mono">
+                            {formatDateTime(log.created_at)}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="sa-table-primary">
+                            <strong>{log.actor_username || 'System'}</strong>
+                            <span className="sa-text-muted">
+                              {log.actor_id != null
+                                ? `Actor ID: ${log.actor_id}`
+                                : 'No actor ID'}
+                            </span>
+                          </div>
+                        </td>
+                        <td>
+                          <span
+                            className={`sa-badge sa-badge-${actionTone(log.action)}`}
+                          >
+                            {humanizeAction(log.action)}
+                          </span>
+                          <span className="sa-text-muted">
+                            <code>{log.action}</code>
+                          </span>
+                        </td>
+                        <td>
+                          <strong>{log.target_type || '—'}</strong>
+                          {log.target_id ? (
+                            <span className="sa-text-muted">
+                              {' '}
+                              #{log.target_id}
+                            </span>
+                          ) : null}
+                          {log.target_tenant_id ? (
+                            <span className="sa-text-muted">
+                              <br />
+                              Tenant: {log.target_tenant_id}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td>
+                          <code>{log.ip_address || '—'}</code>
+                        </td>
+                        <td
+                          className="sa-text-right"
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            className="sa-btn sa-btn-ghost sa-btn-icon"
+                            onClick={() => setSelectedLog(log)}
+                            title="View Full Event Details"
+                          >
+                            <Eye size={16} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
 
-        <div className="sa-card-foot">
-          <Pagination
-            page={page}
-            pageSize={PAGE_SIZE}
-            total={filteredLogs.length}
-            onChange={(newPage) => setPage(newPage)}
-          />
-        </div>
+            <div className="sa-card-foot">
+              <Pagination
+                page={page}
+                pageSize={PAGE_SIZE}
+                total={total}
+                onChange={setPage}
+              />
+            </div>
+          </>
+        )}
       </SectionCard>
 
-      {/* Event Details & JSON Payload Modal */}
       <Modal
         isOpen={Boolean(selectedLog)}
         onClose={() => setSelectedLog(null)}
-        title={`Audit Event: ${selectedLog?.actionBadge}`}
-        subtitle={`Event ID: ${selectedLog?.id} · Timestamp: ${selectedLog?.timestamp}`}
-        maxWidth="640px"
+        title={`Audit Event: ${selectedLog ? humanizeAction(selectedLog.action) : ''}`}
+        subtitle={
+          selectedLog
+            ? `Event ID: ${selectedLog.id} · ${formatDateTime(selectedLog.created_at)}`
+            : undefined
+        }
+        maxWidth="700px"
       >
         {selectedLog ? (
           <div className="sa-audit-detail">
             <div className="sa-detail-badges">
-              <span className={`sa-badge sa-badge-${selectedLog.actionTone}`}>
+              <span
+                className={`sa-badge sa-badge-${actionTone(selectedLog.action)}`}
+              >
                 {selectedLog.action}
               </span>
-              <span className="sa-badge sa-badge-neutral">{selectedLog.role}</span>
-              <span className="sa-badge sa-badge-success">SHA-256 Verified</span>
+              <span className="sa-badge sa-badge-neutral">
+                {selectedLog.target_type || 'No target type'}
+              </span>
+              {selectedLog.target_tenant_id ? (
+                <span className="sa-badge sa-badge-indigo">
+                  Tenant {selectedLog.target_tenant_id}
+                </span>
+              ) : null}
             </div>
 
             <div className="sa-info-grid">
               <div className="sa-info-item">
                 <span>Actor</span>
-                <strong>{selectedLog.actor} ({selectedLog.actorEmail})</strong>
+                <strong>{selectedLog.actor_username || 'System'}</strong>
               </div>
               <div className="sa-info-item">
-                <span>Target Entity</span>
-                <strong>{selectedLog.target}</strong>
+                <span>Actor ID</span>
+                <strong>{selectedLog.actor_id ?? '—'}</strong>
+              </div>
+              <div className="sa-info-item">
+                <span>Target Type</span>
+                <strong>{selectedLog.target_type || '—'}</strong>
+              </div>
+              <div className="sa-info-item">
+                <span>Target ID</span>
+                <strong>{selectedLog.target_id || '—'}</strong>
+              </div>
+              <div className="sa-info-item">
+                <span>Tenant ID</span>
+                <code>{selectedLog.target_tenant_id || '—'}</code>
               </div>
               <div className="sa-info-item">
                 <span>Source IP</span>
-                <code>{selectedLog.ipAddress}</code>
+                <code>{selectedLog.ip_address || '—'}</code>
               </div>
               <div className="sa-info-item">
-                <span>User Agent</span>
-                <span>{selectedLog.device}</span>
+                <span>Created At</span>
+                <strong>{formatDateTime(selectedLog.created_at)}</strong>
+              </div>
+              <div className="sa-info-item">
+                <span>Event ID</span>
+                <strong>{selectedLog.id}</strong>
               </div>
             </div>
 
             <div className="sa-audit-desc-box">
-              <span>Action Summary:</span>
-              <p>{selectedLog.details}</p>
+              <span>Action Details</span>
+              <pre className="sa-code-pre">
+                {prettyDetails(selectedLog.details)}
+              </pre>
             </div>
 
-            {/* JSON Code Box */}
             <div className="sa-json-viewer">
               <div className="sa-json-bar">
                 <span>JSON Event Payload</span>
@@ -277,43 +544,22 @@ const AuditLogs = () => {
                 </button>
               </div>
               <pre className="sa-code-pre">
-                {JSON.stringify(
-                  {
-                    event_id: selectedLog.id,
-                    timestamp: selectedLog.timestamp,
-                    actor: {
-                      name: selectedLog.actor,
-                      email: selectedLog.actorEmail,
-                      role: selectedLog.role,
-                    },
-                    action: selectedLog.action,
-                    category: selectedLog.actionBadge,
-                    target: selectedLog.target,
-                    client: {
-                      ip: selectedLog.ipAddress,
-                      user_agent: selectedLog.device,
-                    },
-                    details: selectedLog.details,
-                    integrity: {
-                      hash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-                      verified: true,
-                    },
-                  },
-                  null,
-                  2,
-                )}
+                {JSON.stringify(eventPayload(selectedLog), null, 2)}
               </pre>
+            </div>
+
+            <div className="sa-modal-actions">
+              <button
+                type="button"
+                className="sa-btn sa-btn-primary"
+                onClick={() => setSelectedLog(null)}
+              >
+                Close
+              </button>
             </div>
           </div>
         ) : null}
       </Modal>
-
-      {/* Demo Toast Notification */}
-      <DemoToast
-        visible={toastVisible}
-        message={toastMessage}
-        onClose={() => setToastVisible(false)}
-      />
     </div>
   );
 };

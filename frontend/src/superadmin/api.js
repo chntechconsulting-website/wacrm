@@ -124,6 +124,152 @@ export const platformApi = {
     reset: (companyId, moduleKey) =>
       api.delete(`/superadmin/companies/${companyId}/modules/${moduleKey}`),
   },
+
+  users: {
+    list: (params = {}) => api.get('/superadmin/users', { params }),
+    get: (userId) => api.get(`/superadmin/users/${userId}`),
+    create: (payload) => api.post('/superadmin/users', payload),
+    update: (userId, payload) =>
+      api.patch(`/superadmin/users/${userId}`, payload),
+    resetPassword: (userId, payload = {}) =>
+      api.post(`/superadmin/users/${userId}/reset-password`, payload),
+    unlock: (userId) => api.post(`/superadmin/users/${userId}/unlock`),
+    sessions: (userId) => api.get(`/superadmin/users/${userId}/sessions`),
+    revokeSessions: (userId) =>
+      api.post(`/superadmin/users/${userId}/sessions/revoke`),
+  },
+
+  billing: {
+    metrics: () => api.get('/superadmin/billing/metrics'),
+    recentPayments: (limit = 10) =>
+      api.get('/superadmin/billing/recent-payments', { params: { limit } }),
+    invoices: {
+      list: (params = {}) => api.get('/superadmin/billing/invoices', { params }),
+      get: (invoiceId) => api.get(`/superadmin/billing/invoices/${invoiceId}`),
+      create: (payload) => api.post('/superadmin/billing/invoices', payload),
+      update: (invoiceId, payload) =>
+        api.patch(`/superadmin/billing/invoices/${invoiceId}`, payload),
+      void: (invoiceId, reason) =>
+        api.post(`/superadmin/billing/invoices/${invoiceId}/void`, null, {
+          params: reason ? { reason } : {},
+        }),
+    },
+    payments: {
+      list: (params = {}) => api.get('/superadmin/billing/payments', { params }),
+      get: (paymentId) => api.get(`/superadmin/billing/payments/${paymentId}`),
+      create: (payload) => api.post('/superadmin/billing/payments', payload),
+      updateStatus: (paymentId, payload) =>
+        api.patch(`/superadmin/billing/payments/${paymentId}/status`, payload),
+    },
+    subscriptionHistory: (subscriptionId) =>
+      api.get(`/superadmin/billing/subscriptions/${subscriptionId}/history`),
+  },
+
+  branding: {
+    list: (params = {}) => api.get('/superadmin/branding', { params }),
+    get: (companyId) =>
+      api.get(`/superadmin/branding/companies/${companyId}`),
+    update: (companyId, payload) =>
+      api.patch(`/superadmin/branding/companies/${companyId}`, payload),
+    checkDomain: (companyId) =>
+      api.post(`/superadmin/branding/companies/${companyId}/check-domain`),
+  },
+
+  integrations: {
+    company: (companyId) =>
+      api.get(`/superadmin/integrations/companies/${companyId}`),
+    get: (companyId, integrationType) =>
+      api.get(
+        `/superadmin/integrations/companies/${companyId}/${integrationType}`,
+      ),
+    update: (companyId, integrationType, payload) =>
+      api.patch(
+        `/superadmin/integrations/companies/${companyId}/${integrationType}`,
+        payload,
+      ),
+    test: (companyId, integrationType) =>
+      api.post(
+        `/superadmin/integrations/companies/${companyId}/${integrationType}/test`,
+      ),
+  },
+
+  notifications: {
+    list: (params = {}) => api.get('/superadmin/notifications', { params }),
+    metrics: () => api.get('/superadmin/notifications/metrics'),
+    get: (notificationId) =>
+      api.get(`/superadmin/notifications/${notificationId}`),
+    create: (payload) => api.post('/superadmin/notifications', payload),
+    update: (notificationId, payload) =>
+      api.patch(`/superadmin/notifications/${notificationId}`, payload),
+    preview: (payload) =>
+      api.post('/superadmin/notifications/preview', payload),
+    publish: (notificationId) =>
+      api.post(`/superadmin/notifications/${notificationId}/publish`),
+    archive: (notificationId) =>
+      api.post(`/superadmin/notifications/${notificationId}/archive`),
+    deliveries: (notificationId) =>
+      api.get(`/superadmin/notifications/${notificationId}/deliveries`),
+    updateDelivery: (deliveryId, status) =>
+      api.patch(`/superadmin/notifications/deliveries/${deliveryId}`, {
+        status,
+      }),
+  },
+
+  support: {
+    metrics: () => api.get('/superadmin/support/metrics'),
+    requests: {
+      list: (params = {}) =>
+        api.get('/superadmin/support/requests', { params }),
+      create: (payload) => api.post('/superadmin/support/requests', payload),
+      get: (requestId) =>
+        api.get(`/superadmin/support/requests/${requestId}`),
+      update: (requestId, payload) =>
+        api.patch(`/superadmin/support/requests/${requestId}`, payload),
+      message: (requestId, payload) =>
+        api.post(`/superadmin/support/requests/${requestId}/messages`, payload),
+      grantAccess: (requestId, payload) =>
+        api.post(`/superadmin/support/requests/${requestId}/access`, payload),
+    },
+    access: {
+      list: (params = {}) => api.get('/superadmin/support/access', { params }),
+      revoke: (accessId, reason) =>
+        api.post(`/superadmin/support/access/${accessId}/revoke`, {
+          reason: reason || null,
+        }),
+    },
+    diagnostics: (companyId) =>
+      api.get(`/superadmin/support/companies/${companyId}/diagnostics`),
+  },
+
+  audit: {
+    list: (params = {}) => api.get('/superadmin/audit-logs', { params }),
+    actions: () => api.get('/superadmin/audit-logs/actions'),
+    summary: () => api.get('/superadmin/audit-logs/summary'),
+  },
+
+  systemHealth: {
+    overview: () => api.get('/superadmin/system-health'),
+    storage: () => api.get('/superadmin/system-health/storage'),
+    database: () => api.get('/superadmin/system-health/database'),
+    platformData: () => api.get('/superadmin/system-health/platform-data'),
+    integrations: () => api.get('/superadmin/system-health/integrations'),
+  },
+
+  usage: {
+    list: (params = {}) => api.get('/superadmin/usage', { params }),
+    company: (companyId) =>
+      api.get(`/superadmin/usage/companies/${companyId}`),
+    companyStorage: (companyId) =>
+      api.get(`/superadmin/usage/companies/${companyId}/storage`),
+  },
+
+  settings: {
+    list: () => api.get('/superadmin/settings'),
+    update: (key, value) =>
+      api.patch(`/superadmin/settings/${encodeURIComponent(key)}`, { value }),
+    reset: (key) =>
+      api.post(`/superadmin/settings/${encodeURIComponent(key)}/reset`),
+  },
 };
 
 export default api;

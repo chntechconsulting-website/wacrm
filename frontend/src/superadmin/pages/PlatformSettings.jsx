@@ -1,635 +1,399 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
   Coins,
-  Palette,
+  Headphones,
   Power,
+  RefreshCw,
+  RotateCcw,
   Save,
   Settings,
+  ShieldCheck,
 } from 'lucide-react';
-import { platformSettingsData } from '../mockData';
-import { DemoToast, SectionCard } from '../components/UI';
+import { getErrorMessage, platformApi } from '../api';
+import { formatDateTime } from '../format';
+import {
+  ErrorBanner,
+  PageLoader,
+  SectionCard,
+  SuccessBanner,
+} from '../components/UI';
+
+const CATEGORY_ORDER = [
+  'general',
+  'billing',
+  'support',
+  'security',
+  'notifications',
+  'maintenance',
+];
+
+const CATEGORY_META = {
+  general: {
+    label: 'General',
+    icon: Settings,
+    title: 'Core Platform Identity',
+    subtitle:
+      'Platform name, signup policy, and the health dashboard polling interval.',
+  },
+  billing: {
+    label: 'Billing',
+    icon: Coins,
+    title: 'Billing Defaults',
+    subtitle:
+      'Currency label and invoice due period used by the platform ledger.',
+  },
+  support: {
+    label: 'Support',
+    icon: Headphones,
+    title: 'Support Policies',
+    subtitle:
+      'Reply-to address and the maximum lifetime of a diagnostic access grant.',
+  },
+  security: {
+    label: 'Security',
+    icon: ShieldCheck,
+    title: 'Security & Retention',
+    subtitle: 'Audit-log retention target. Purging remains an explicit job.',
+  },
+  notifications: {
+    label: 'Notifications',
+    icon: Bell,
+    title: 'Notification Retention',
+    subtitle: 'How long published platform announcements remain available.',
+  },
+  maintenance: {
+    label: 'Maintenance',
+    icon: Power,
+    title: 'Platform Maintenance Notice',
+    subtitle:
+      'Shows a maintenance notice to tenant users. It never disables authentication.',
+  },
+};
+
+const EMPTY_DRAFTS = {};
 
 const PlatformSettings = () => {
-  const [activeTab, setActiveTab] = useState('general'); // 'general' | 'branding' | 'localization' | 'notifications' | 'maintenance'
+  const [items, setItems] = useState([]);
+  const [drafts, setDrafts] = useState(EMPTY_DRAFTS);
+  const [activeTab, setActiveTab] = useState('general');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [resetBusy, setResetBusy] = useState('');
 
-  // Settings state
-  const [settings, setSettings] = useState(platformSettingsData);
+  const loadSettings = useCallback(async (showLoader = true) => {
+    if (showLoader) setLoading(true);
+    setError('');
+    try {
+      const response = await platformApi.settings.list();
+      const rows = response.data?.items || [];
+      setItems(rows);
+      const next = {};
+      rows.forEach((row) => {
+        next[row.key] = row.value;
+      });
+      setDrafts(next);
+      setActiveTab((current) =>
+        rows.some((row) => row.category === current)
+          ? current
+          : rows[0]?.category || 'general',
+      );
+    } catch (err) {
+      setError(getErrorMessage(err, 'Could not load platform settings.'));
+    } finally {
+      if (showLoader) setLoading(false);
+    }
+  }, []);
 
-  // Toast
-  const [toastMessage, setToastMessage] = useState('');
-  const [toastVisible, setToastVisible] = useState(false);
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
 
-  const triggerToast = (msg) => {
-    setToastMessage(msg);
-    setToastVisible(true);
+  const itemByKey = useMemo(() => {
+    const map = new Map();
+    items.forEach((item) => map.set(item.key, item));
+    return map;
+  }, [items]);
+
+  const dirtyKeys = useMemo(
+    () =>
+      items
+        .filter((item) => drafts[item.key] !== item.value)
+        .map((item) => item.key),
+    [items, drafts],
+  );
+
+  const categories = useMemo(
+    () =>
+      CATEGORY_ORDER.filter((category) =>
+        items.some((item) => item.category === category),
+      ),
+    [items],
+  );
+
+  const categoryItems = useMemo(
+    () => items.filter((item) => item.category === activeTab),
+    [items, activeTab],
+  );
+
+  const setDraft = (key, value) => {
+    setDrafts((current) => ({ ...current, [key]: value }));
+    setSuccess('');
   };
 
-  const handleSave = (e) => {
-    e.preventDefault();
-    triggerToast('Demo: Platform settings saved successfully.');
+  const handleSave = async () => {
+    if (dirtyKeys.length === 0) return;
+    for (const key of dirtyKeys) {
+      const item = itemByKey.get(key);
+      if (!item) continue;
+      if (
+        item.type === 'integer' &&
+        (drafts[key] === '' || !Number.isFinite(Number(drafts[key])))
+      ) {
+        setError(`"${item.description || key}" needs a whole number.`);
+        return;
+      }
+    }
+    setSaving(true);
+    setError('');
+    setSuccess('');
+    try {
+      for (const key of dirtyKeys) {
+        await platformApi.settings.update(key, drafts[key]);
+      }
+      setSuccess(
+        `Saved ${dirtyKeys.length} platform setting${dirtyKeys.length === 1 ? '' : 's'}.`,
+      );
+      await loadSettings(false);
+    } catch (err) {
+      setError(getErrorMessage(err, 'Could not save the platform settings.'));
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleToggleMaintenance = () => {
-    const nextState = !settings.maintenanceMode.enabled;
-    setSettings({
-      ...settings,
-      maintenanceMode: {
-        ...settings.maintenanceMode,
-        enabled: nextState,
-      },
-    });
-    triggerToast(
-      `Demo: Maintenance Mode ${nextState ? 'ACTIVATED' : 'DEACTIVATED'}.`,
+  const handleReset = async (item) => {
+    if (
+      !window.confirm(
+        `Reset "${item.description || item.key}" to its default value?`,
+      )
+    ) {
+      return;
+    }
+    setResetBusy(item.key);
+    setError('');
+    setSuccess('');
+    try {
+      await platformApi.settings.reset(item.key);
+      setSuccess('Setting restored to its default value.');
+      await loadSettings(false);
+    } catch (err) {
+      setError(getErrorMessage(err, 'Could not reset the setting.'));
+    } finally {
+      setResetBusy('');
+    }
+  };
+
+  const renderField = (item) => {
+    const value = drafts[item.key];
+    const dirty = value !== item.value;
+    return (
+      <div className="sa-field" key={item.key}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+          }}
+        >
+          <label style={{ marginBottom: 0 }}>{item.key}</label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {dirty ? (
+              <span className="sa-badge sa-badge-warning">Unsaved</span>
+            ) : null}
+            <span
+              className={`sa-badge ${item.is_default ? 'sa-badge-neutral' : 'sa-badge-indigo'}`}
+            >
+              {item.is_default ? 'Default' : 'Custom'}
+            </span>
+            {!item.is_default ? (
+              <button
+                type="button"
+                className="sa-btn sa-btn-ghost sa-btn-sm"
+                onClick={() => handleReset(item)}
+                disabled={resetBusy === item.key}
+              >
+                <RotateCcw size={13} />
+                {resetBusy === item.key ? 'Resetting…' : 'Reset'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        {item.type === 'boolean' ? (
+          <label className="sa-checkbox-label" style={{ marginTop: '8px' }}>
+            <input
+              type="checkbox"
+              checked={Boolean(value)}
+              onChange={(event) => setDraft(item.key, event.target.checked)}
+            />
+            <span>{item.description || item.key}</span>
+          </label>
+        ) : (
+          <>
+            <input
+              type={
+                item.type === 'integer'
+                  ? 'number'
+                  : item.key === 'platform.support_email'
+                    ? 'email'
+                    : 'text'
+              }
+              min={item.minimum ?? undefined}
+              max={item.maximum ?? undefined}
+              value={value ?? ''}
+              onChange={(event) =>
+                setDraft(
+                  item.key,
+                  item.type === 'integer'
+                    ? event.target.value === ''
+                      ? ''
+                      : Number(event.target.value)
+                    : event.target.value,
+                )
+              }
+            />
+            <span className="sa-text-muted">{item.description}</span>
+          </>
+        )}
+
+        <span className="sa-text-muted">
+          {item.is_default
+            ? 'Using the platform default.'
+            : `Last updated by ${item.updated_by || '—'} on ${formatDateTime(item.updated_at)}.`}
+          {item.minimum !== null && item.minimum !== undefined
+            ? ` Allowed range: ${item.minimum}–${item.maximum}.`
+            : ''}
+        </span>
+      </div>
     );
   };
 
+  const maintenanceEnabled = Boolean(drafts['platform.maintenance_mode']);
+  const maintenanceMessage =
+    drafts['platform.maintenance_message'] ||
+    'The platform is undergoing scheduled maintenance. Please try again shortly.';
+
   return (
     <div className="sa-page">
-      {/* Intro */}
       <div className="sa-page-intro">
         <div>
           <h2>Global Platform Settings</h2>
           <p>
-            Configure platform branding, security policies, regional currency/timezone, and maintenance windows.
+            Every value below is stored by the platform settings service. Changes
+            are written per key and recorded in the Super Admin audit trail.
           </p>
         </div>
         <div className="sa-intro-actions">
           <button
             type="button"
+            className="sa-btn sa-btn-secondary"
+            onClick={() => loadSettings()}
+            disabled={loading || saving}
+          >
+            <RefreshCw size={15} className={loading ? 'sa-spin' : ''} /> Refresh
+            Settings
+          </button>
+          <button
+            type="button"
             className="sa-btn sa-btn-primary"
             onClick={handleSave}
+            disabled={saving || dirtyKeys.length === 0}
           >
-            <Save size={15} /> Save All Changes (Demo)
+            <Save size={15} />
+            {saving
+              ? 'Saving…'
+              : dirtyKeys.length
+                ? `Save Changes (${dirtyKeys.length})`
+                : 'Save Changes'}
           </button>
         </div>
       </div>
 
-      {/* Settings Navigation Tabs */}
+      <ErrorBanner message={error} onRetry={() => loadSettings()} />
+      <SuccessBanner message={success} />
+
       <div className="sa-subnav-tabs">
-        <button
-          type="button"
-          className={`sa-subnav-btn ${activeTab === 'general' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('general')}
-        >
-          <Settings size={15} /> General Settings
-        </button>
-        <button
-          type="button"
-          className={`sa-subnav-btn ${activeTab === 'branding' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('branding')}
-        >
-          <Palette size={15} /> Branding &amp; Accents
-        </button>
-        <button
-          type="button"
-          className={`sa-subnav-btn ${activeTab === 'localization' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('localization')}
-        >
-          <Coins size={15} /> Currency &amp; Regional
-        </button>
-        <button
-          type="button"
-          className={`sa-subnav-btn ${activeTab === 'notifications' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('notifications')}
-        >
-          <Bell size={15} /> Notification Policies
-        </button>
-        <button
-          type="button"
-          className={`sa-subnav-btn ${activeTab === 'maintenance' ? 'is-active' : ''}`}
-          onClick={() => setActiveTab('maintenance')}
-        >
-          <Power size={15} /> Maintenance Mode UI
-        </button>
+        {categories.map((category) => {
+          const meta = CATEGORY_META[category];
+          const Icon = meta?.icon || Settings;
+          const dirtyInCategory = items.filter(
+            (item) =>
+              item.category === category && drafts[item.key] !== item.value,
+          ).length;
+          return (
+            <button
+              key={category}
+              type="button"
+              className={`sa-subnav-btn ${activeTab === category ? 'is-active' : ''}`}
+              onClick={() => setActiveTab(category)}
+            >
+              <Icon size={15} /> {meta?.label || category}
+              {dirtyInCategory ? (
+                <span className="sa-badge sa-badge-warning">
+                  {dirtyInCategory}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Tab 1: General Settings */}
-      {activeTab === 'general' ? (
-        <form onSubmit={handleSave} className="sa-settings-pane">
+      {loading ? (
+        <PageLoader label="Loading platform settings…" />
+      ) : categoryItems.length === 0 ? (
+        <SectionCard>
+          <p className="sa-text-muted">No settings are defined in this category.</p>
+        </SectionCard>
+      ) : (
+        <div className="sa-settings-pane">
           <SectionCard
-            title="Core Platform Identity &amp; Sessions"
-            subtitle="Platform name, console domain, and administrator session policies"
-            icon={Settings}
+            title={CATEGORY_META[activeTab]?.title || 'Platform Settings'}
+            subtitle={CATEGORY_META[activeTab]?.subtitle}
+            icon={CATEGORY_META[activeTab]?.icon || Settings}
           >
-            <div className="sa-form-grid">
-              <div className="sa-field">
-                <label>Platform Name</label>
-                <input
-                  type="text"
-                  value={settings.general.platformName}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      general: {
-                        ...settings.general,
-                        platformName: e.target.value,
-                      },
-                    })
-                  }
-                />
-              </div>
+            <div className="sa-form-grid">{categoryItems.map(renderField)}</div>
 
-              <div className="sa-field">
-                <label>Target Super Admin Domain</label>
-                <input
-                  type="text"
-                  readOnly
-                  value={settings.general.targetDomain}
-                  className="sa-input-readonly"
-                />
-                <span className="sa-text-muted">Target domain: admin.wapluscrm.in</span>
-              </div>
-
-              <div className="sa-field">
-                <label>Support Escalation Email</label>
-                <input
-                  type="email"
-                  value={settings.general.supportEmail}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      general: {
-                        ...settings.general,
-                        supportEmail: e.target.value,
-                      },
-                    })
-                  }
-                />
-              </div>
-
-              <div className="sa-field">
-                <label>Session Inactivity Timeout</label>
-                <select
-                  value={settings.general.sessionTimeoutMinutes}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      general: {
-                        ...settings.general,
-                        sessionTimeoutMinutes: Number(e.target.value),
-                      },
-                    })
-                  }
-                >
-                  <option value={30}>30 Minutes</option>
-                  <option value={60}>60 Minutes (Recommended)</option>
-                  <option value={120}>2 Hours</option>
-                  <option value={480}>8 Hours (Full Shift)</option>
-                </select>
-              </div>
-
-              <div className="sa-field">
-                <label>Max Consecutive Login Failures Before Lockout</label>
-                <select
-                  value={settings.general.maxLoginAttempts}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      general: {
-                        ...settings.general,
-                        maxLoginAttempts: Number(e.target.value),
-                      },
-                    })
-                  }
-                >
-                  <option value={3}>3 Attempts</option>
-                  <option value={5}>5 Attempts (Default)</option>
-                  <option value={10}>10 Attempts</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="sa-checkbox-row" style={{ marginTop: '16px' }}>
-              <label className="sa-checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={settings.general.enforce2FA}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      general: {
-                        ...settings.general,
-                        enforce2FA: e.target.checked,
-                      },
-                    })
-                  }
-                />
-                <span>Enforce mandatory Two-Factor Authentication (TOTP) for all Super Admins</span>
-              </label>
-            </div>
-          </SectionCard>
-        </form>
-      ) : null}
-
-      {/* Tab 2: Branding Settings */}
-      {activeTab === 'branding' ? (
-        <form onSubmit={handleSave} className="sa-settings-pane">
-          <SectionCard
-            title="Super Admin Console Branding"
-            subtitle="Logo mark, subtle brand red accent, and navigation styling"
-            icon={Palette}
-          >
-            <div className="sa-form-grid">
-              <div className="sa-field">
-                <label>Portal Header Title</label>
-                <input
-                  type="text"
-                  value={settings.branding.portalTitle}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      branding: {
-                        ...settings.branding,
-                        portalTitle: e.target.value,
-                      },
-                    })
-                  }
-                />
-              </div>
-
-              <div className="sa-field">
-                <label>WA!CRM Brand Red Accent (Hex)</label>
-                <div className="sa-color-input-wrap">
-                  <input
-                    type="color"
-                    className="sa-color-picker"
-                    value={settings.branding.brandAccentColor}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        branding: {
-                          ...settings.branding,
-                          brandAccentColor: e.target.value,
-                        },
-                      })
-                    }
-                  />
-                  <input
-                    type="text"
-                    value={settings.branding.brandAccentColor}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        branding: {
-                          ...settings.branding,
-                          brandAccentColor: e.target.value,
-                        },
-                      })
-                    }
-                  />
-                </div>
-                <span className="sa-text-muted">Subtle signature red exclamation mark &amp; accent bar</span>
-              </div>
-            </div>
-
-            <div className="sa-branding-preview-card">
-              <span className="sa-field-label">Console Logo Mark Preview:</span>
-              <div className="sa-brand sa-brand-preview-box">
-                <div className="sa-brand-mark sa-brand-mark-lg">
-                  <span>WA</span>
-                  <i
-                    className="sa-brand-bang"
-                    style={{ color: settings.branding.brandAccentColor }}
-                  >
-                    !
-                  </i>
-                </div>
-                <div className="sa-brand-text">
-                  <strong>WA!CRM</strong>
-                  <span className="sa-brand-sub">Platform Console</span>
-                </div>
-              </div>
-            </div>
-          </SectionCard>
-        </form>
-      ) : null}
-
-      {/* Tab 3: Currency & Regional */}
-      {activeTab === 'localization' ? (
-        <form onSubmit={handleSave} className="sa-settings-pane">
-          <SectionCard
-            title="Default Currency &amp; Regional Localization"
-            subtitle="Financial denomination, timezones, and calendar formats"
-            icon={Coins}
-          >
-            <div className="sa-form-grid">
-              <div className="sa-field">
-                <label>Default Billing Currency</label>
-                <select
-                  value={settings.localization.defaultCurrency}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      localization: {
-                        ...settings.localization,
-                        defaultCurrency: e.target.value,
-                      },
-                    })
-                  }
-                >
-                  <option value="INR (₹)">Indian Rupee — INR (₹)</option>
-                  <option value="USD ($)">US Dollar — USD ($)</option>
-                  <option value="AED (د.إ)">UAE Dirham — AED (د.إ)</option>
-                  <option value="EUR (€)">Euro — EUR (€)</option>
-                </select>
-              </div>
-
-              <div className="sa-field">
-                <label>Platform Timezone</label>
-                <select
-                  value={settings.localization.timezone}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      localization: {
-                        ...settings.localization,
-                        timezone: e.target.value,
-                      },
-                    })
-                  }
-                >
-                  <option value="Asia/Kolkata (IST +05:30)">
-                    Asia/Kolkata (IST +05:30) — Primary
-                  </option>
-                  <option value="Asia/Dubai (GST +04:00)">
-                    Asia/Dubai (GST +04:00)
-                  </option>
-                  <option value="Europe/London (GMT +00:00)">
-                    Europe/London (GMT +00:00)
-                  </option>
-                  <option value="America/New_York (EST -05:00)">
-                    America/New_York (EST -05:00)
-                  </option>
-                </select>
-              </div>
-
-              <div className="sa-field">
-                <label>Default Date Format</label>
-                <select
-                  value={settings.localization.dateFormat}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      localization: {
-                        ...settings.localization,
-                        dateFormat: e.target.value,
-                      },
-                    })
-                  }
-                >
-                  <option value="DD/MM/YYYY">DD/MM/YYYY (e.g. 26/11/2026)</option>
-                  <option value="YYYY-MM-DD">YYYY-MM-DD (ISO)</option>
-                  <option value="MM/DD/YYYY">MM/DD/YYYY</option>
-                </select>
-              </div>
-
-              <div className="sa-field">
-                <label>Time Format</label>
-                <select
-                  value={settings.localization.timeFormat}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      localization: {
-                        ...settings.localization,
-                        timeFormat: e.target.value,
-                      },
-                    })
-                  }
-                >
-                  <option value="12-Hour (AM/PM)">12-Hour (e.g. 02:45 PM)</option>
-                  <option value="24-Hour">24-Hour (e.g. 14:45)</option>
-                </select>
-              </div>
-            </div>
-          </SectionCard>
-        </form>
-      ) : null}
-
-      {/* Tab 4: Notification Policies */}
-      {activeTab === 'notifications' ? (
-        <form onSubmit={handleSave} className="sa-settings-pane">
-          <SectionCard
-            title="Automated Platform Alert Policies"
-            subtitle="Email and webhook dispatches for operational alerts"
-            icon={Bell}
-          >
-            <div className="sa-field" style={{ maxWidth: '420px', marginBottom: '20px' }}>
-              <label>Administrator Alert Recipient Email</label>
-              <input
-                type="email"
-                value={settings.notifications.alertRecipientEmail}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    notifications: {
-                      ...settings.notifications,
-                      alertRecipientEmail: e.target.value,
-                    },
-                  })
-                }
-              />
-            </div>
-
-            <div className="sa-policy-checkboxes">
-              <label className="sa-checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={settings.notifications.alertOnFailedPayments}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      notifications: {
-                        ...settings.notifications,
-                        alertOnFailedPayments: e.target.checked,
-                      },
-                    })
-                  }
-                />
-                <div>
-                  <strong>Payment Failure Alarm</strong>
-                  <p className="sa-text-muted">Instant alert when subscription payment transaction fails</p>
-                </div>
-              </label>
-
-              <label className="sa-checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={settings.notifications.alertOnSlaBreach}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      notifications: {
-                        ...settings.notifications,
-                        alertOnSlaBreach: e.target.checked,
-                      },
-                    })
-                  }
-                />
-                <div>
-                  <strong>Support SLA Breach Warning</strong>
-                  <p className="sa-text-muted">Notify when customer ticket has under 30 minutes SLA remaining</p>
-                </div>
-              </label>
-
-              <label className="sa-checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={settings.notifications.alertOnCpuSpike}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      notifications: {
-                        ...settings.notifications,
-                        alertOnCpuSpike: e.target.checked,
-                      },
-                    })
-                  }
-                />
-                <div>
-                  <strong>High Server Cluster Load Alert (&gt;{settings.notifications.cpuThresholdPercent}%)</strong>
-                  <p className="sa-text-muted">Trigger urgent notice if CPU/RAM load exceeds threshold for 5+ mins</p>
-                </div>
-              </label>
-
-              <label className="sa-checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={settings.notifications.dailyDigestEnabled}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      notifications: {
-                        ...settings.notifications,
-                        dailyDigestEnabled: e.target.checked,
-                      },
-                    })
-                  }
-                />
-                <div>
-                  <strong>Daily Morning Executive Digest (08:00 AM IST)</strong>
-                  <p className="sa-text-muted">Summary of new registrations, renewals, and revenue</p>
-                </div>
-              </label>
-            </div>
-          </SectionCard>
-        </form>
-      ) : null}
-
-      {/* Tab 5: Maintenance Mode UI */}
-      {activeTab === 'maintenance' ? (
-        <form onSubmit={handleSave} className="sa-settings-pane">
-          <SectionCard
-            title="Platform Maintenance Mode"
-            subtitle="Temporarily restrict tenant CRM access during major infrastructure updates"
-            icon={Power}
-          >
-            {/* Toggle Switch */}
-            <div className="sa-maintenance-toggle-box">
-              <div className="sa-toggle-desc">
-                <label className="sa-switch">
-                  <input
-                    type="checkbox"
-                    checked={settings.maintenanceMode.enabled}
-                    onChange={handleToggleMaintenance}
-                  />
-                  <span className="sa-switch-slider" />
-                </label>
-                <div>
-                  <strong>
-                    Maintenance Mode is currently{' '}
-                    <span className={settings.maintenanceMode.enabled ? 'sa-text-danger' : 'sa-text-success'}>
-                      {settings.maintenanceMode.enabled ? 'ACTIVE (Tenants Blocked)' : 'DISABLED (Platform Live)'}
-                    </span>
-                  </strong>
-                  <p className="sa-text-muted">
-                    When active, tenant company users will see the maintenance banner. Super Admins bypass restriction.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Banner Content Editor */}
-            <div className="sa-form" style={{ marginTop: '20px' }}>
-              <div className="sa-field">
-                <label>Maintenance Banner Title</label>
-                <input
-                  type="text"
-                  value={settings.maintenanceMode.bannerTitle}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      maintenanceMode: {
-                        ...settings.maintenanceMode,
-                        bannerTitle: e.target.value,
-                      },
-                    })
-                  }
-                />
-              </div>
-
-              <div className="sa-field">
-                <label>Maintenance Message for Tenant Users</label>
-                <textarea
-                  rows={3}
-                  value={settings.maintenanceMode.bannerMessage}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      maintenanceMode: {
-                        ...settings.maintenanceMode,
-                        bannerMessage: e.target.value,
-                      },
-                    })
-                  }
-                />
-              </div>
-
-              <div className="sa-field">
-                <label>Whitelisted IP Addresses (Comma-separated)</label>
-                <input
-                  type="text"
-                  value={settings.maintenanceMode.whitelistedIps}
-                  onChange={(e) =>
-                    setSettings({
-                      ...settings,
-                      maintenanceMode: {
-                        ...settings.maintenanceMode,
-                        whitelistedIps: e.target.value,
-                      },
-                    })
-                  }
-                />
-                <span className="sa-text-muted">
-                  These network IP addresses can bypass maintenance mode and access tenant CRMs.
+            {activeTab === 'maintenance' ? (
+              <div className="sa-maintenance-preview">
+                <span className="sa-field-label">
+                  Tenant Maintenance Notice Preview:
                 </span>
-              </div>
-            </div>
-
-            {/* Live Banner Preview */}
-            <div className="sa-maintenance-preview">
-              <span className="sa-field-label">Tenant Maintenance Screen Live Preview:</span>
-              <div className="sa-maintenance-banner-box">
-                <AlertTriangle size={24} className="sa-maint-icon" />
-                <div>
-                  <h4>{settings.maintenanceMode.bannerTitle}</h4>
-                  <p>{settings.maintenanceMode.bannerMessage}</p>
-                  <small>WA!CRM Status: https://status.wapluscrm.in</small>
+                <div className="sa-maintenance-banner-box">
+                  <AlertTriangle size={24} className="sa-maint-icon" />
+                  <div>
+                    <h4>
+                      {maintenanceEnabled
+                        ? 'Maintenance mode is active'
+                        : 'Maintenance mode is disabled'}
+                    </h4>
+                    <p>{maintenanceMessage}</p>
+                    <small>
+                      {maintenanceEnabled
+                        ? 'Tenant users will see this notice. Super Admin authentication remains available.'
+                        : 'Tenant users are not shown a maintenance notice.'}
+                    </small>
+                  </div>
                 </div>
               </div>
-            </div>
+            ) : null}
           </SectionCard>
-        </form>
-      ) : null}
-
-      {/* Demo Toast Notification */}
-      <DemoToast
-        visible={toastVisible}
-        message={toastMessage}
-        onClose={() => setToastVisible(false)}
-      />
+        </div>
+      )}
     </div>
   );
 };

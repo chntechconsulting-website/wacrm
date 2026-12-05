@@ -136,16 +136,41 @@ export const statusTone = (status) => {
     case 'ACTIVE':
     case 'OK':
     case 'CONNECTED':
+    case 'PAID':
+    case 'SUCCEEDED':
+    case 'VERIFIED':
+    case 'PUBLISHED':
+    case 'RESOLVED':
+    case 'DELIVERED':
+    case 'READ':
+    case 'LOW':
       return 'success';
     case 'TRIAL':
     case 'WARNING':
     case 'PENDING':
+    case 'SENT':
+    case 'SCHEDULED':
+    case 'WAITING_CUSTOMER':
+    case 'MEDIUM':
       return 'warning';
     case 'SUSPENDED':
     case 'EXPIRED':
+    case 'OVERDUE':
+    case 'FAILED':
+    case 'VOID':
+    case 'URGENT':
+    case 'HIGH':
+    case 'ERROR':
+    case 'LOCKED':
       return 'danger';
     case 'DEACTIVATED':
     case 'CRITICAL':
+    case 'ARCHIVED':
+    case 'CLOSED':
+    case 'NOT_CONFIGURED':
+    case 'DISCONNECTED':
+    case 'INACTIVE':
+    case 'REVOKED':
       return 'neutral';
     default:
       return 'info';

@@ -1,378 +1,678 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
+  AlertTriangle,
   Gauge,
   HardDrive,
   Layers,
   RefreshCw,
-  Sliders,
+  Search,
   Users,
-  Zap,
+  X,
 } from 'lucide-react';
-import { usageGauges, highUsageTenants } from '../mockData';
-import { DemoToast, Modal, SectionCard } from '../components/UI';
+import { getErrorMessage, platformApi } from '../api';
+import {
+  formatDateTime,
+  formatNumber,
+  formatQuota,
+  humanBytes,
+} from '../format';
+import {
+  EmptyState,
+  ErrorBanner,
+  Modal,
+  PageLoader,
+  Pagination,
+  SectionCard,
+  StatCard,
+  StatusBadge,
+  SuccessBanner,
+} from '../components/UI';
+
+const PAGE_SIZE = 10;
+const COMPANY_STATUSES = [
+  'TRIAL',
+  'ACTIVE',
+  'SUSPENDED',
+  'EXPIRED',
+  'DEACTIVATED',
+];
+
+const quotaTone = (state) => {
+  switch (String(state || '').toLowerCase()) {
+    case 'exceeded':
+      return 'danger';
+    case 'warning':
+      return 'warning';
+    case 'unlimited':
+      return 'neutral';
+    default:
+      return 'success';
+  }
+};
+
+const quotaLabel = (state) => {
+  switch (String(state || '').toLowerCase()) {
+    case 'exceeded':
+      return 'Exceeded';
+    case 'warning':
+      return 'Approaching';
+    case 'unlimited':
+      return 'Unlimited';
+    default:
+      return 'Healthy';
+  }
+};
+
+const worstState = (item) => {
+  const states = [item.users?.state, item.leads?.state, item.storage?.state];
+  if (states.includes('exceeded')) return 'exceeded';
+  if (states.includes('warning')) return 'warning';
+  if (states.every((state) => state === 'unlimited')) return 'unlimited';
+  return 'ok';
+};
 
 const UsageMonitoring = () => {
-  const [gauges] = useState(usageGauges);
-  const [tenants] = useState(highUsageTenants);
-  const [alertModalOpen, setAlertModalOpen] = useState(false);
-  const [warningThreshold, setWarningThreshold] = useState(85);
+  const [allItems, setAllItems] = useState([]);
+  const [totalCompanies, setTotalCompanies] = useState(0);
+  const [totals, setTotals] = useState(null);
+  const [alerts, setAlerts] = useState({});
+  const [generatedAt, setGeneratedAt] = useState(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
 
-  // Toast
-  const [toastMessage, setToastMessage] = useState('');
-  const [toastVisible, setToastVisible] = useState(false);
+  const [detailItem, setDetailItem] = useState(null);
+  const [detailUsage, setDetailUsage] = useState(null);
+  const [detailStorage, setDetailStorage] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState('');
 
-  const triggerToast = (msg) => {
-    setToastMessage(msg);
-    setToastVisible(true);
+  const loadUsage = useCallback(async (announce = false) => {
+    setLoading(true);
+    setError('');
+    if (announce) setSuccess('');
+    try {
+      const response = await platformApi.usage.list({
+        page: 1,
+        page_size: 100,
+      });
+      const data = response.data || {};
+      setAllItems(data.items || []);
+      setTotalCompanies(data.total || 0);
+      setTotals(data.totals || null);
+      setAlerts(data.alerts || {});
+      setGeneratedAt(data.generated_at || null);
+      if (announce) {
+        setSuccess('Usage counters recalculated from live tenant data.');
+      }
+    } catch (err) {
+      setError(getErrorMessage(err, 'Could not load platform usage.'));
+      setAllItems([]);
+      setTotalCompanies(0);
+      setTotals(null);
+      setAlerts({});
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadUsage();
+  }, [loadUsage]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, statusFilter]);
+
+  const filteredItems = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return allItems.filter((item) => {
+      const matchSearch =
+        !term ||
+        String(item.company_name || '')
+          .toLowerCase()
+          .includes(term) ||
+        String(item.company_slug || '')
+          .toLowerCase()
+          .includes(term) ||
+        String(item.tenant_id || '')
+          .toLowerCase()
+          .includes(term);
+      const matchStatus =
+        statusFilter === 'ALL' || item.company_status === statusFilter;
+      return matchSearch && matchStatus;
+    });
+  }, [allItems, search, statusFilter]);
+
+  const pageItems = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return filteredItems.slice(start, start + PAGE_SIZE);
+  }, [filteredItems, page]);
+
+  const alertTotal = Object.values(alerts).reduce(
+    (sum, value) => sum + (Number(value) || 0),
+    0,
+  );
+
+  const openDetail = async (item) => {
+    setDetailItem(item);
+    setDetailUsage(null);
+    setDetailStorage(null);
+    setDetailError('');
+    setDetailLoading(true);
+    const results = await Promise.allSettled([
+      platformApi.usage.company(item.company_id),
+      platformApi.usage.companyStorage(item.company_id),
+    ]);
+    const failures = [];
+    if (results[0].status === 'fulfilled') {
+      setDetailUsage(results[0].value.data);
+    } else {
+      failures.push(
+        getErrorMessage(results[0].reason, 'Could not load company usage.'),
+      );
+    }
+    if (results[1].status === 'fulfilled') {
+      setDetailStorage(results[1].value.data);
+    } else {
+      failures.push(
+        getErrorMessage(results[1].reason, 'Could not load storage breakdown.'),
+      );
+    }
+    if (failures.length) setDetailError(failures.join(' '));
+    setDetailLoading(false);
   };
 
-  const handleSaveThreshold = (e) => {
-    e.preventDefault();
-    setAlertModalOpen(false);
-    triggerToast(`Demo: Platform quota alert threshold updated to ${warningThreshold}%.`);
+  const closeDetail = () => {
+    setDetailItem(null);
+    setDetailUsage(null);
+    setDetailStorage(null);
+    setDetailError('');
+  };
+
+  const storageCategories = useMemo(() => {
+    const rows = Object.entries(detailStorage?.by_category_bytes || {});
+    return rows.sort((a, b) => Number(b[1]) - Number(a[1]));
+  }, [detailStorage]);
+
+  const renderQuotaBar = (label, metric, tone) => {
+    if (!metric) return null;
+    const percent =
+      metric.percent === null || metric.percent === undefined
+        ? null
+        : Math.min(100, Number(metric.percent));
+    return (
+      <div className="sa-field">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+          }}
+        >
+          <label style={{ marginBottom: 0 }}>{label}</label>
+          <span className={`sa-badge sa-badge-${quotaTone(metric.state)}`}>
+            {quotaLabel(metric.state)}
+          </span>
+        </div>
+        <div className="sa-progress-bar sa-progress-lg">
+          <div
+            className={`sa-progress-fill ${tone}`}
+            style={{ width: `${percent || 0}%` }}
+          />
+        </div>
+        <span className="sa-text-muted">
+          {formatNumber(metric.used)} used
+          {metric.limit === null || metric.limit === undefined
+            ? ' · unlimited plan'
+            : ` of ${formatNumber(metric.limit)}`}
+          {percent !== null ? ` (${metric.percent}%)` : ''}
+        </span>
+      </div>
+    );
   };
 
   return (
     <div className="sa-page">
-      {/* Intro */}
       <div className="sa-page-intro">
         <div>
           <h2>Usage &amp; Capacity Monitoring</h2>
           <p>
-            Platform-wide consumption telemetry: active seats, lead volume, S3 cloud storage, and API traffic.
+            Real per-tenant consumption measured from CRM users, leads, and files
+            that actually exist on disk.
           </p>
         </div>
         <div className="sa-intro-actions">
           <button
             type="button"
             className="sa-btn sa-btn-secondary"
-            onClick={() => triggerToast('Consumption counters recalculated (Demo).')}
+            onClick={() => loadUsage(true)}
+            disabled={loading}
           >
-            <RefreshCw size={15} /> Recalculate Quotas
-          </button>
-          <button
-            type="button"
-            className="sa-btn sa-btn-primary"
-            onClick={() => setAlertModalOpen(true)}
-          >
-            <Sliders size={16} /> Configure Alert Thresholds
+            <RefreshCw size={15} className={loading ? 'sa-spin' : ''} />{' '}
+            Recalculate Usage
           </button>
         </div>
       </div>
 
-      {/* 4 Core Utilization Progress Meters */}
-      <div className="sa-usage-grid">
-        {/* Metric 1: User Seats */}
-        <div className="sa-usage-card">
-          <div className="sa-usage-head">
-            <div className="sa-usage-icon is-indigo">
-              <Users size={20} />
-            </div>
-            <div>
-              <span className="sa-usage-title">User Seats Allocated</span>
-              <h4>{gauges.userSeats.allocated.toLocaleString()} / {gauges.userSeats.totalCapacity.toLocaleString()}</h4>
-            </div>
-            <span className="sa-usage-percent">{gauges.userSeats.percent}%</span>
-          </div>
-          <div className="sa-progress-bar sa-progress-lg">
-            <div
-              className="sa-progress-fill is-indigo"
-              style={{ width: `${gauges.userSeats.percent}%` }}
-            />
-          </div>
-          <div className="sa-usage-foot">
-            <span>{gauges.userSeats.trend}</span>
-            <span className="sa-text-muted">1,050 seats available</span>
-          </div>
-        </div>
+      <ErrorBanner message={error} onRetry={() => loadUsage()} />
+      <SuccessBanner message={success} />
 
-        {/* Metric 2: Lead Ingest Storage */}
-        <div className="sa-usage-card">
-          <div className="sa-usage-head">
-            <div className="sa-usage-icon is-blue">
-              <Layers size={20} />
-            </div>
-            <div>
-              <span className="sa-usage-title">Lead Storage Volume</span>
-              <h4>{gauges.leadStorage.storedFormatted} / {gauges.leadStorage.totalFormatted}</h4>
-            </div>
-            <span className="sa-usage-percent">{gauges.leadStorage.percent}%</span>
-          </div>
-          <div className="sa-progress-bar sa-progress-lg">
-            <div
-              className="sa-progress-fill is-blue"
-              style={{ width: `${gauges.leadStorage.percent}%` }}
-            />
-          </div>
-          <div className="sa-usage-foot">
-            <span>{gauges.leadStorage.trend}</span>
-            <span className="sa-text-muted">680k buffer capacity</span>
-          </div>
-        </div>
-
-        {/* Metric 3: File & Audio Storage */}
-        <div className="sa-usage-card">
-          <div className="sa-usage-head">
-            <div className="sa-usage-icon is-cyan">
-              <HardDrive size={20} />
-            </div>
-            <div>
-              <span className="sa-usage-title">S3 &amp; Media Storage</span>
-              <h4>{gauges.fileStorage.usedFormatted} / {gauges.fileStorage.totalFormatted}</h4>
-            </div>
-            <span className="sa-usage-percent">{gauges.fileStorage.percent}%</span>
-          </div>
-          <div className="sa-progress-bar sa-progress-lg">
-            <div
-              className="sa-progress-fill is-cyan"
-              style={{ width: `${gauges.fileStorage.percent}%` }}
-            />
-          </div>
-          <div className="sa-usage-foot">
-            <span>{gauges.fileStorage.trend}</span>
-            <span className="sa-text-muted">1.6 TB remaining</span>
-          </div>
-        </div>
-
-        {/* Metric 4: API Monthly Requests */}
-        <div className="sa-usage-card">
-          <div className="sa-usage-head">
-            <div className="sa-usage-icon is-emerald">
-              <Zap size={20} />
-            </div>
-            <div>
-              <span className="sa-usage-title">Monthly API Calls</span>
-              <h4>{gauges.apiRequests.monthlyFormatted} / {gauges.apiRequests.quotaFormatted}</h4>
-            </div>
-            <span className="sa-usage-percent">{gauges.apiRequests.percent}%</span>
-          </div>
-          <div className="sa-progress-bar sa-progress-lg">
-            <div
-              className="sa-progress-fill is-emerald"
-              style={{ width: `${gauges.apiRequests.percent}%` }}
-            />
-          </div>
-          <div className="sa-usage-foot">
-            <span>{gauges.apiRequests.trend}</span>
-            <span className="sa-text-muted">1.2M headroom</span>
-          </div>
-        </div>
-      </div>
-
-      {/* SVG Usage Charts Row */}
-      <div className="sa-grid-two">
-        {/* Chart 1: API Request Traffic */}
-        <SectionCard
-          title="Daily API Request Ingestion (Last 14 Days)"
-          subtitle="Meta lead webhooks, WhatsApp messages, and agent CRM queries"
-          icon={Activity}
-          action={<span className="sa-date-chip">Average 160k req/day</span>}
-        >
-          <div className="sa-chart-container">
-            <svg viewBox="0 0 540 180" className="sa-svg-chart">
-              {/* Grid lines */}
-              <line x1="35" y1="20" x2="520" y2="20" stroke="#f1f5f9" strokeWidth="1" />
-              <line x1="35" y1="70" x2="520" y2="70" stroke="#f1f5f9" strokeWidth="1" />
-              <line x1="35" y1="120" x2="520" y2="120" stroke="#f1f5f9" strokeWidth="1" />
-              <line x1="35" y1="150" x2="520" y2="150" stroke="#e2e8f0" strokeWidth="1" />
-
-              <text x="28" y="24" className="sa-chart-text" textAnchor="end">250k</text>
-              <text x="28" y="74" className="sa-chart-text" textAnchor="end">150k</text>
-              <text x="28" y="124" className="sa-chart-text" textAnchor="end">50k</text>
-
-              {/* Area graph path */}
-              <defs>
-                <linearGradient id="apiGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#059669" stopOpacity="0.3" />
-                  <stop offset="100%" stopColor="#059669" stopOpacity="0.0" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M 45 125 L 80 110 L 115 118 L 150 95 L 185 85 L 220 102 L 255 78 L 290 82 L 325 60 L 360 74 L 395 55 L 430 48 L 465 58 L 505 45 L 505 150 L 45 150 Z"
-                fill="url(#apiGrad)"
-              />
-              <path
-                d="M 45 125 L 80 110 L 115 118 L 150 95 L 185 85 L 220 102 L 255 78 L 290 82 L 325 60 L 360 74 L 395 55 L 430 48 L 465 58 L 505 45"
-                fill="none"
-                stroke="#059669"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-              />
-              <circle cx="505" cy="45" r="4.5" fill="#059669" stroke="#fff" strokeWidth="2" />
-            </svg>
-            <div className="sa-chart-foot-note">
-              <span>Peak Day: <strong>218,400 requests</strong></span>
-              <span className="sa-chart-highlight">System Latency: 42 ms</span>
-            </div>
-          </div>
-        </SectionCard>
-
-        {/* Chart 2: Storage Growth */}
-        <SectionCard
-          title="Storage Consumption Growth (Last 6 Months)"
-          subtitle="Audio call recordings, attachments, and database snapshots"
+      <div className="sa-stats-grid">
+        <StatCard
+          label="Tenant Companies"
+          value={formatNumber(totalCompanies)}
+          hint={
+            allItems.length < totalCompanies
+              ? `${allItems.length} companies analysed (API limit 100)`
+              : `${allItems.length} companies analysed`
+          }
+          icon={Layers}
+          tone="indigo"
+        />
+        <StatCard
+          label="User Seats In Use"
+          value={formatNumber(totals?.users || 0)}
+          hint={`${alerts.users_warning || 0} approaching · ${alerts.users_exceeded || 0} exceeded`}
+          icon={Users}
+          tone="emerald"
+        />
+        <StatCard
+          label="Leads Stored"
+          value={formatNumber(totals?.leads || 0)}
+          hint={`${alerts.leads_warning || 0} approaching · ${alerts.leads_exceeded || 0} exceeded`}
+          icon={Gauge}
+          tone="blue"
+        />
+        <StatCard
+          label="Storage Consumed"
+          value={totals?.storage_human || '0 B'}
+          hint={`${formatNumber(totals?.storage_files || 0)} files tracked on disk`}
           icon={HardDrive}
-          action={<span className="sa-date-chip">3.4 TB Total</span>}
-        >
-          <div className="sa-chart-container">
-            <svg viewBox="0 0 540 180" className="sa-svg-chart">
-              {/* Grid */}
-              <line x1="35" y1="20" x2="520" y2="20" stroke="#f1f5f9" strokeWidth="1" />
-              <line x1="35" y1="70" x2="520" y2="70" stroke="#f1f5f9" strokeWidth="1" />
-              <line x1="35" y1="120" x2="520" y2="120" stroke="#f1f5f9" strokeWidth="1" />
-              <line x1="35" y1="150" x2="520" y2="150" stroke="#e2e8f0" strokeWidth="1" />
-
-              <text x="28" y="24" className="sa-chart-text" textAnchor="end">5 TB</text>
-              <text x="28" y="74" className="sa-chart-text" textAnchor="end">3 TB</text>
-              <text x="28" y="124" className="sa-chart-text" textAnchor="end">1 TB</text>
-
-              {/* Monthly bars */}
-              {[
-                { m: 'Jun', tb: 1.8 },
-                { m: 'Jul', tb: 2.1 },
-                { m: 'Aug', tb: 2.4 },
-                { m: 'Sep', tb: 2.7 },
-                { m: 'Oct', tb: 3.1 },
-                { m: 'Nov', tb: 3.4 },
-              ].map((d, i) => {
-                const height = (d.tb / 5) * 125;
-                const x = 60 + i * 75;
-                const y = 150 - height;
-                return (
-                  <g key={d.m}>
-                    <rect
-                      x={x}
-                      y={y}
-                      width="38"
-                      height={height}
-                      rx="4"
-                      fill={i === 5 ? '#0284c7' : '#94a3b8'}
-                    />
-                    <text x={x + 19} y={y - 6} textAnchor="middle" className="sa-chart-val-text">
-                      {d.tb} TB
-                    </text>
-                    <text x={x + 19} y="166" textAnchor="middle" className="sa-chart-text-x">
-                      {d.m}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-            <div className="sa-chart-foot-note">
-              <span>Storage growth rate: <strong>+300 GB / month</strong></span>
-              <span className="sa-chart-highlight">Capacity buffer: 1.6 TB</span>
-            </div>
-          </div>
-        </SectionCard>
+          tone="amber"
+        />
       </div>
 
-      {/* High-Consumption Tenant Rankings Table */}
+      {alertTotal > 0 ? (
+        <SectionCard
+          title="Quota Alerts"
+          subtitle={`${alertTotal} quota condition${alertTotal === 1 ? '' : 's'} detected across the analysed companies`}
+          icon={AlertTriangle}
+        >
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+            <span className="sa-badge sa-badge-warning">
+              Users: {alerts.users_warning || 0} approaching ·{' '}
+              {alerts.users_exceeded || 0} exceeded
+            </span>
+            <span className="sa-badge sa-badge-warning">
+              Leads: {alerts.leads_warning || 0} approaching ·{' '}
+              {alerts.leads_exceeded || 0} exceeded
+            </span>
+            <span className="sa-badge sa-badge-warning">
+              Storage: {alerts.storage_warning || 0} approaching ·{' '}
+              {alerts.storage_exceeded || 0} exceeded
+            </span>
+          </div>
+        </SectionCard>
+      ) : null}
+
+      <div className="sa-filter-bar">
+        <div className="sa-search-wrap">
+          <Search size={16} className="sa-search-icon" />
+          <input
+            type="text"
+            className="sa-search-input"
+            placeholder="Search company, slug, or tenant ID…"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          {search ? (
+            <button
+              type="button"
+              className="sa-search-clear"
+              onClick={() => setSearch('')}
+              aria-label="Clear search"
+            >
+              <X size={14} />
+            </button>
+          ) : null}
+        </div>
+
+        <div className="sa-filter-group">
+          <select
+            className="sa-select"
+            value={statusFilter}
+            onChange={(event) => setStatusFilter(event.target.value)}
+          >
+            <option value="ALL">All Company Statuses</option>
+            {COMPANY_STATUSES.map((status) => (
+              <option key={status} value={status}>
+                {status}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
       <SectionCard
-        title="High-Consumption Tenant Ranks"
-        subtitle="Companies utilizing highest volume of platform infrastructure"
+        title="Tenant Consumption"
+        subtitle={
+          generatedAt
+            ? `Measured at ${formatDateTime(generatedAt)}`
+            : 'Live usage by tenant'
+        }
         icon={Gauge}
         padded={false}
       >
-        <div className="sa-table-wrap">
-          <table className="sa-table">
-            <thead>
-              <tr>
-                <th>Company Name</th>
-                <th>Subscribed Plan</th>
-                <th>Users Allocation</th>
-                <th>Lead Ingest Volume</th>
-                <th>Storage Consumed</th>
-                <th>Monthly API Calls</th>
-                <th>Threshold State</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tenants.map((t) => (
-                <tr key={t.name}>
-                  <td>
-                    <strong>{t.name}</strong>
-                  </td>
-                  <td>
-                    <span className="sa-badge sa-badge-indigo">{t.plan}</span>
-                  </td>
-                  <td>{t.users}</td>
-                  <td>{t.leads}</td>
-                  <td>
-                    <strong>{t.storage}</strong>
-                  </td>
-                  <td>{t.apiCalls}</td>
-                  <td>
-                    <span
-                      className={`sa-badge ${t.status.includes('Approaching') ? 'sa-badge-warning' : 'sa-badge-success'}`}
-                    >
-                      {t.status}
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        {loading ? (
+          <PageLoader label="Measuring tenant usage…" />
+        ) : (
+          <>
+            <div className="sa-table-wrap">
+              <table className="sa-table sa-table-clickable">
+                <thead>
+                  <tr>
+                    <th>Company</th>
+                    <th>Plan</th>
+                    <th>Status</th>
+                    <th>Users</th>
+                    <th>Leads</th>
+                    <th>Storage</th>
+                    <th>Quota State</th>
+                    <th className="sa-text-right">Details</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pageItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={8}>
+                        <EmptyState
+                          title="No tenant usage records"
+                          description="No company matches the current search and status filters."
+                          action={
+                            <button
+                              type="button"
+                              className="sa-btn sa-btn-secondary sa-btn-sm"
+                              onClick={() => {
+                                setSearch('');
+                                setStatusFilter('ALL');
+                              }}
+                            >
+                              Reset Filters
+                            </button>
+                          }
+                        />
+                      </td>
+                    </tr>
+                  ) : (
+                    pageItems.map((item) => (
+                      <tr
+                        key={item.company_id}
+                        onClick={() => openDetail(item)}
+                        title="Click to inspect company usage"
+                      >
+                        <td>
+                          <span className="sa-table-primary">
+                            <strong>{item.company_name}</strong>
+                            <span className="sa-text-muted">
+                              {item.tenant_id || '—'}
+                            </span>
+                          </span>
+                        </td>
+                        <td>
+                          <span className="sa-badge sa-badge-indigo">
+                            {item.plan_name || 'No plan'}
+                          </span>
+                        </td>
+                        <td>
+                          <StatusBadge status={item.company_status} />
+                        </td>
+                        <td>
+                          <strong>{formatNumber(item.users?.used || 0)}</strong>
+                          <span className="sa-text-muted">
+                            {' '}
+                            / {formatQuota(item.users?.limit)}
+                          </span>
+                          <span
+                            className={`sa-badge sa-badge-${quotaTone(item.users?.state)}`}
+                          >
+                            {quotaLabel(item.users?.state)}
+                          </span>
+                        </td>
+                        <td>
+                          <strong>{formatNumber(item.leads?.used || 0)}</strong>
+                          <span className="sa-text-muted">
+                            {' '}
+                            / {formatQuota(item.leads?.limit)}
+                          </span>
+                          <span
+                            className={`sa-badge sa-badge-${quotaTone(item.leads?.state)}`}
+                          >
+                            {quotaLabel(item.leads?.state)}
+                          </span>
+                        </td>
+                        <td>
+                          <strong>{item.storage?.used_human || '0 B'}</strong>
+                          <span className="sa-text-muted">
+                            {' '}
+                            · {formatNumber(item.storage?.files || 0)} files
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`sa-badge sa-badge-${quotaTone(worstState(item))}`}
+                          >
+                            {quotaLabel(worstState(item))}
+                          </span>
+                        </td>
+                        <td className="sa-text-right">
+                          <button
+                            type="button"
+                            className="sa-btn sa-btn-ghost sa-btn-sm"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              openDetail(item);
+                            }}
+                          >
+                            View
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="sa-card-foot">
+              <Pagination
+                page={page}
+                pageSize={PAGE_SIZE}
+                total={filteredItems.length}
+                onChange={setPage}
+              />
+            </div>
+          </>
+        )}
       </SectionCard>
 
-      {/* Threshold Configurator Modal */}
       <Modal
-        isOpen={alertModalOpen}
-        onClose={() => setAlertModalOpen(false)}
-        title="Configure Usage Alert Thresholds"
-        subtitle="Set automated warnings for tenant resource exhaustion (Visual Demo)"
+        isOpen={Boolean(detailItem)}
+        onClose={closeDetail}
+        title={detailItem?.company_name || 'Company Usage'}
+        subtitle={
+          detailItem
+            ? `${detailItem.plan_name || 'No plan'} · ${detailItem.tenant_id || '—'}`
+            : undefined
+        }
+        maxWidth="680px"
       >
-        <form onSubmit={handleSaveThreshold} className="sa-form">
-          <div className="sa-field">
-            <label>Warning Alert Threshold ({warningThreshold}%)</label>
-            <input
-              type="range"
-              min="60"
-              max="95"
-              step="5"
-              value={warningThreshold}
-              onChange={(e) => setWarningThreshold(Number(e.target.value))}
+        {detailItem ? (
+          <div className="sa-form">
+            <div className="sa-detail-badges">
+              <StatusBadge status={detailItem.company_status} />
+              <span
+                className={`sa-badge sa-badge-${quotaTone(worstState(detailItem))}`}
+              >
+                {quotaLabel(worstState(detailItem))} quota state
+              </span>
+              <span className="sa-badge sa-badge-indigo">
+                {detailItem.plan_name || 'No plan'}
+              </span>
+            </div>
+
+            <ErrorBanner
+              message={detailError}
+              onRetry={() => openDetail(detailItem)}
             />
-            <p className="sa-text-muted">
-              Super Admins and Tenant Admins will receive proactive notifications when consumption exceeds {warningThreshold}%.
-            </p>
-          </div>
 
-          <div className="sa-checkbox-row">
-            <label className="sa-checkbox-label">
-              <input type="checkbox" defaultChecked />
-              <span>Send high API spike warning email</span>
-            </label>
-          </div>
-          <div className="sa-checkbox-row">
-            <label className="sa-checkbox-label">
-              <input type="checkbox" defaultChecked />
-              <span>Notify company admin when storage exceeds quota</span>
-            </label>
-          </div>
+            {detailLoading ? (
+              <p className="sa-text-muted">Loading company usage…</p>
+            ) : detailUsage ? (
+              <>
+                <div className="sa-info-grid">
+                  <div className="sa-info-item">
+                    <span>Company ID</span>
+                    <strong>{detailUsage.company_id}</strong>
+                  </div>
+                  <div className="sa-info-item">
+                    <span>Tenant ID</span>
+                    <code>{detailUsage.tenant_id || '—'}</code>
+                  </div>
+                  <div className="sa-info-item">
+                    <span>New Leads (30 days)</span>
+                    <strong>
+                      {formatNumber(detailUsage.leads?.new_last_30_days || 0)}
+                    </strong>
+                  </div>
+                  <div className="sa-info-item">
+                    <span>Active / Inactive Users</span>
+                    <strong>
+                      {formatNumber(detailUsage.users?.active || 0)} /{' '}
+                      {formatNumber(detailUsage.users?.inactive || 0)}
+                    </strong>
+                  </div>
+                </div>
 
-          <div className="sa-modal-actions">
-            <button
-              type="button"
-              className="sa-btn sa-btn-secondary"
-              onClick={() => setAlertModalOpen(false)}
-            >
-              Cancel
-            </button>
-            <button type="submit" className="sa-btn sa-btn-primary">
-              Save Alert Policy (Demo)
-            </button>
+                {renderQuotaBar(
+                  'User Seats',
+                  detailUsage.users,
+                  'is-indigo',
+                )}
+                {renderQuotaBar('Lead Storage', detailUsage.leads, 'is-blue')}
+
+                <div className="sa-field">
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '12px',
+                    }}
+                  >
+                    <label style={{ marginBottom: 0 }}>File Storage</label>
+                    <span
+                      className={`sa-badge sa-badge-${quotaTone(detailUsage.storage?.state)}`}
+                    >
+                      {quotaLabel(detailUsage.storage?.state)}
+                    </span>
+                  </div>
+                  <div className="sa-progress-bar sa-progress-lg">
+                    <div
+                      className="sa-progress-fill is-cyan"
+                      style={{
+                        width: `${Math.min(100, Number(detailUsage.storage?.percent) || 0)}%`,
+                      }}
+                    />
+                  </div>
+                  <span className="sa-text-muted">
+                    {detailUsage.storage?.used_human || '0 B'} used
+                    {detailUsage.storage?.limit_gb === null ||
+                    detailUsage.storage?.limit_gb === undefined
+                      ? ' · unlimited plan'
+                      : ` of ${formatNumber(detailUsage.storage.limit_gb)} GB`}
+                    {detailUsage.storage?.percent !== null &&
+                    detailUsage.storage?.percent !== undefined
+                      ? ` (${detailUsage.storage.percent}%)`
+                      : ''}
+                  </span>
+                </div>
+              </>
+            ) : null}
+
+            {detailStorage ? (
+              <div className="sa-audit-desc-box">
+                <span>Storage Breakdown</span>
+                <div className="sa-info-grid">
+                  <div className="sa-info-item">
+                    <span>Total Files</span>
+                    <strong>{formatNumber(detailStorage.files || 0)}</strong>
+                  </div>
+                  <div className="sa-info-item">
+                    <span>Total Size</span>
+                    <strong>{detailStorage.human || '0 B'}</strong>
+                  </div>
+                  <div className="sa-info-item">
+                    <span>Missing References</span>
+                    <strong>{formatNumber(detailStorage.missing_references || 0)}</strong>
+                  </div>
+                  <div className="sa-info-item">
+                    <span>Measured At</span>
+                    <strong>{formatDateTime(detailUsage?.generated_at)}</strong>
+                  </div>
+                </div>
+
+                {storageCategories.length ? (
+                  <div className="sa-table-wrap">
+                    <table className="sa-table">
+                      <thead>
+                        <tr>
+                          <th>Category</th>
+                          <th>Size</th>
+                          <th>Share</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {storageCategories.map(([category, bytes]) => (
+                          <tr key={category}>
+                            <td>
+                              <strong>{category.replace(/_/g, ' ')}</strong>
+                            </td>
+                            <td>{humanBytes(bytes)}</td>
+                            <td>
+                              {detailStorage.bytes
+                                ? `${Math.round((Number(bytes) / detailStorage.bytes) * 100)}%`
+                                : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="sa-text-muted">
+                    No tenant-owned files are currently counted for this company.
+                  </p>
+                )}
+              </div>
+            ) : null}
+
+            <div className="sa-modal-actions">
+              <button
+                type="button"
+                className="sa-btn sa-btn-primary"
+                onClick={closeDetail}
+              >
+                Close
+              </button>
+            </div>
           </div>
-        </form>
+        ) : null}
       </Modal>
-
-      {/* Demo Toast Notification */}
-      <DemoToast
-        visible={toastVisible}
-        message={toastMessage}
-        onClose={() => setToastVisible(false)}
-      />
     </div>
   );
 };
