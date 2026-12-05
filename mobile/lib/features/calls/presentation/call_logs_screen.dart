@@ -384,7 +384,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
     final capability = await MobileCallRecordingManager.capability();
     if (!mounted) return;
 
-    final choice = await showModalBottomSheet<String>(
+    var choice = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: AppColors.card,
       isScrollControlled: true,
@@ -397,16 +397,25 @@ class _CallLogsScreenState extends State<CallLogsScreen>
             mainAxisSize: MainAxisSize.min,
             children: [
               const SizedBox(height: 8),
-              if (capability.audioPermission)
+              if (capability.audioPermission ||
+                  capability.recordingsFolderConfigured)
                 ListTile(
                   leading: const Icon(Icons.manage_search_rounded),
                   title: const Text('Find on this device'),
                   subtitle: Text(
-                    capability.mediaStoreRecordingCount > 0
+                    capability.recordingsFolderConfigured &&
+                            capability.audioPermission
+                        ? 'Search Android media storage and '
+                              '${capability.recordingsFolderName ?? 'your recordings folder'}. '
+                              'Only an exact match is attached.'
+                        : capability.recordingsFolderConfigured
+                        ? 'Search ${capability.recordingsFolderName ?? 'your recordings folder'} '
+                              'for this call. Only an exact match is attached.'
+                        : capability.mediaStoreRecordingCount > 0
                         ? '${capability.mediaStoreRecordingCount} readable recording(s) '
                               'in Android media storage. Only an exact match is attached.'
                         : 'No readable recordings in Android media storage yet. '
-                              'Use Choose a file instead.',
+                              'Choose the recordings folder or a file.',
                   ),
                   onTap: () => Navigator.pop(ctx, 'auto'),
                 )
@@ -421,6 +430,20 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                   onTap: () => Navigator.pop(ctx, 'grant'),
                 ),
               ListTile(
+                leading: const Icon(Icons.folder_special_rounded),
+                title: Text(
+                  capability.recordingsFolderConfigured
+                      ? 'Change recordings folder'
+                      : 'Choose recordings folder',
+                ),
+                subtitle: Text(
+                  capability.recordingsFolderConfigured
+                      ? 'Current: ${capability.recordingsFolderName ?? 'selected folder'}'
+                      : 'For phones that save recordings outside Android media storage.',
+                ),
+                onTap: () => Navigator.pop(ctx, 'folder'),
+              ),
+              ListTile(
                 leading: const Icon(Icons.folder_open_rounded),
                 title: const Text('Choose a recording file'),
                 subtitle: const Text(
@@ -431,11 +454,14 @@ class _CallLogsScreenState extends State<CallLogsScreen>
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                 child: Text(
-                  capability.mediaStoreRecordingCount == 0 &&
-                          capability.audioPermission
+                  capability.recordingsFolderConfigured
+                      ? 'WACRM scans the selected folder for exact matches. '
+                            'It never records calls itself.'
+                      : capability.mediaStoreRecordingCount == 0 &&
+                            capability.audioPermission
                       ? 'Samsung/Vivo/Oppo may keep recordings in a folder '
-                            'Android media scan does not index. In that case use '
-                            'Choose a file or share from the phone recorder app.'
+                            'Android media scan does not index. Choose the '
+                            'recordings folder, or use Choose a file.'
                       : 'WACRM never records calls. It only imports a file your '
                             'phone already created.',
                   style: const TextStyle(
@@ -461,14 +487,22 @@ class _CallLogsScreenState extends State<CallLogsScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Audio access was not granted. You can still import through '
-              'Choose a file.',
+              'Audio access was not granted. You can still choose the '
+              'recordings folder or import a file.',
             ),
             backgroundColor: Color(0xFFB45309),
           ),
         );
       }
       return;
+    }
+
+    if (choice == 'folder') {
+      final selected = await _chooseRecordingsFolder();
+      if (!selected || !mounted) return;
+      // The folder is now available to the automatic matcher; continue with
+      // the same search instead of asking the employee to reopen the sheet.
+      choice = 'auto';
     }
 
     ImportedCallRecording? recording;
@@ -511,13 +545,14 @@ class _CallLogsScreenState extends State<CallLogsScreen>
         await AutomaticCallSyncService.scheduleOneOffSync();
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
               'No unambiguous device recording was found yet. The call stays '
-              'queued and WACRM will retry automatically. You can also use '
-              'Choose a file.',
+              'queued and WACRM will retry automatically. If your phone saves '
+              'recordings in its own folder, choose that folder once in '
+              'Import recording.',
             ),
-            backgroundColor: Color(0xFFB45309),
+            backgroundColor: const Color(0xFFB45309),
           ),
         );
         return;
@@ -560,6 +595,52 @@ class _CallLogsScreenState extends State<CallLogsScreen>
     if (!uploaded) {
       await AutomaticCallSyncService.scheduleOneOffSync();
     }
+  }
+
+  Future<bool> _chooseRecordingsFolder() async {
+    final result = await MobileCallRecordingManager.pickRecordingsFolder();
+    if (!mounted) return false;
+    if (result.selected) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Recordings folder set to ${result.folderName}. WACRM will search '
+            'it automatically for new calls.',
+          ),
+          backgroundColor: const Color(0xFF10B981),
+        ),
+      );
+      await AutomaticCallSyncService.scheduleOneOffSync();
+      return true;
+    }
+    if (!result.cancelled) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.error ?? 'Android did not grant access to that folder.',
+          ),
+          backgroundColor: const Color(0xFFB45309),
+        ),
+      );
+    }
+    return false;
+  }
+
+  Future<void> _clearRecordingsFolder() async {
+    final cleared = await MobileCallRecordingManager.clearRecordingsFolder();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          cleared
+              ? 'Recordings folder access removed.'
+              : 'The recordings folder could not be removed.',
+        ),
+        backgroundColor: cleared
+            ? const Color(0xFF10B981)
+            : const Color(0xFFB45309),
+      ),
+    );
   }
 
   DateTime? _startedAtFor(CallLogModel call) {
@@ -655,13 +736,49 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                 'Readable recordings',
                 capability.audioPermission
                     ? '${capability.mediaStoreRecordingCount} in media storage'
+                    : capability.recordingsFolderConfigured
+                    ? 'Not used; scanning the selected folder'
                     : 'Unavailable until audio access is granted',
               ),
               _capabilityRow(
-                'Recording folders',
+                'Recordings folder',
+                capability.recordingsFolderConfigured
+                    ? (capability.recordingsFolderName ?? 'Selected')
+                    : 'Not selected',
+              ),
+              _capabilityRow(
+                'Media folders',
                 capability.recordingFolderHints.isEmpty
                     ? 'None detected'
                     : capability.recordingFolderHints.join(', '),
+              ),
+              Wrap(
+                spacing: 4,
+                children: [
+                  TextButton.icon(
+                    onPressed: () async {
+                      Navigator.pop(ctx);
+                      final selected = await _chooseRecordingsFolder();
+                      if (selected && mounted) _showRecordingCapability();
+                    },
+                    icon: const Icon(Icons.folder_special_rounded, size: 18),
+                    label: Text(
+                      capability.recordingsFolderConfigured
+                          ? 'Change folder'
+                          : 'Choose folder',
+                    ),
+                  ),
+                  if (capability.recordingsFolderConfigured)
+                    TextButton.icon(
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await _clearRecordingsFolder();
+                        if (mounted) _showRecordingCapability();
+                      },
+                      icon: const Icon(Icons.folder_off_rounded, size: 18),
+                      label: const Text('Remove'),
+                    ),
+                ],
               ),
               const SizedBox(height: 10),
               const Text(
@@ -692,6 +809,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                 'oem=${capability.oemFamily}',
                 'dialer=${capability.nativeDialerPackage ?? "unknown"}',
                 'audioPermission=${capability.audioPermission}',
+                'recordingsFolder=${capability.recordingsFolderConfigured ? (capability.recordingsFolderName ?? "selected") : "none"}',
                 'capability=${capability.recordingCapability}',
                 'readableRecordings=${capability.mediaStoreRecordingCount}',
                 'folders=${capability.recordingFolderHints.join("|")}',
@@ -1217,6 +1335,12 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                                                 : 'Import recording',
                                             onTap: () => _attachRecording(call),
                                           ),
+                                          if (!call.hasRecording)
+                                            _recordingAction(
+                                              icon: Icons.help_outline_rounded,
+                                              label: 'Why?',
+                                              onTap: _showRecordingCapability,
+                                            ),
                                         ],
                                       ),
                                     ],

@@ -72,6 +72,8 @@ void main() {
         'oemRecordingMayExist': true,
         'recordingCapability': 'AUTOMATIC_MEDIASTORE',
         'automaticSyncSupported': true,
+        'recordingsFolderConfigured': true,
+        'recordingsFolderName': 'Call',
         'manualImportSupported': true,
         'mediaStoreRecordingCount': 12,
         'recordingFolderHints': ['Recordings/Call/'],
@@ -85,6 +87,8 @@ void main() {
       expect(capability.platformLabel, 'vivo V2310');
       expect(capability.mediaStoreRecordingCount, 12);
       expect(capability.recordingFolderHints, ['Recordings/Call/']);
+      expect(capability.recordingsFolderConfigured, isTrue);
+      expect(capability.recordingsFolderName, 'Call');
       expect(capability.recentMediaStoreRecordings, hasLength(1));
       expect(capability.notes.single, contains('OEM'));
     });
@@ -100,6 +104,82 @@ void main() {
 
       expect(capability.hasAutomaticDiscovery, isFalse);
       expect(capability.manualImportSupported, isTrue);
+    });
+
+    test('supports a selected recordings folder without audio access', () {
+      final capability = RecordingCapability.fromMap(<String, dynamic>{
+        'manufacturer': 'Xiaomi',
+        'androidSdk': 34,
+        'audioPermission': false,
+        'recordingCapability': 'AUTOMATIC_FOLDER',
+        'automaticSyncSupported': true,
+        'recordingsFolderConfigured': true,
+        'recordingsFolderName': 'call_rec',
+      });
+
+      expect(capability.hasAutomaticDiscovery, isTrue);
+      expect(capability.automaticSyncLabel, contains('call_rec'));
+      expect(capability.audioPermission, isFalse);
+    });
+  });
+
+  group('Recording duration matching', () {
+    test('allows ring-inclusive audio on short calls', () {
+      expect(
+        MobileCallRecordingManager.recordingDurationMatches(
+          recordingSeconds: 33,
+          callSeconds: 13,
+        ),
+        isTrue,
+      );
+      expect(
+        MobileCallRecordingManager.recordingDurationMatches(
+          recordingSeconds: 41,
+          callSeconds: 21,
+        ),
+        isTrue,
+      );
+      expect(
+        MobileCallRecordingManager.recordingDurationMatches(
+          recordingSeconds: 55,
+          callSeconds: 13,
+        ),
+        isFalse,
+      );
+    });
+
+    test('uses the same 30 percent tolerance as the server', () {
+      expect(
+        MobileCallRecordingManager.recordingDurationMatches(
+          recordingSeconds: 55,
+          callSeconds: 60,
+        ),
+        isTrue,
+      );
+      expect(
+        MobileCallRecordingManager.recordingDurationMatches(
+          recordingSeconds: 85,
+          callSeconds: 60,
+        ),
+        isFalse,
+      );
+    });
+
+    test('ignores missing durations so verification can decide', () {
+      expect(
+        MobileCallRecordingManager.recordingDurationMatches(
+          recordingSeconds: 0,
+          callSeconds: 30,
+        ),
+        isTrue,
+      );
+      expect(
+        MobileCallRecordingManager.recordingDurationMatches(
+          recordingSeconds: 30,
+          callSeconds: 0,
+        ),
+        isTrue,
+      );
     });
   });
 

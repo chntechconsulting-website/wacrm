@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -95,6 +96,8 @@ class RecordingCapability {
   final String oemRecordingSupport;
   final String recordingCapability;
   final bool automaticSyncSupported;
+  final bool recordingsFolderConfigured;
+  final String? recordingsFolderName;
   final bool manualImportSupported;
   final int mediaStoreRecordingCount;
   final List<String> recordingFolderHints;
@@ -118,6 +121,8 @@ class RecordingCapability {
     this.oemRecordingSupport = 'NO_KNOWN_OEM_RECORDING',
     this.recordingCapability = 'MANUAL_IMPORT_ONLY',
     this.automaticSyncSupported = false,
+    this.recordingsFolderConfigured = false,
+    this.recordingsFolderName,
     this.manualImportSupported = true,
     this.mediaStoreRecordingCount = 0,
     this.recordingFolderHints = const [],
@@ -150,13 +155,14 @@ class RecordingCapability {
       recordingCapability: (map['recordingCapability'] ?? 'MANUAL_IMPORT_ONLY')
           .toString(),
       automaticSyncSupported: map['automaticSyncSupported'] == true,
+      recordingsFolderConfigured: map['recordingsFolderConfigured'] == true,
+      recordingsFolderName: map['recordingsFolderName']?.toString(),
       manualImportSupported: map['manualImportSupported'] != false,
       mediaStoreRecordingCount:
           (map['mediaStoreRecordingCount'] as num?)?.toInt() ?? 0,
-      recordingFolderHints:
-          (map['recordingFolderHints'] as List? ?? const [])
-              .map((item) => item.toString())
-              .toList(),
+      recordingFolderHints: (map['recordingFolderHints'] as List? ?? const [])
+          .map((item) => item.toString())
+          .toList(),
       recentMediaStoreRecordings: recents,
       notes: (map['notes'] as List? ?? const [])
           .map((item) => item.toString())
@@ -165,7 +171,10 @@ class RecordingCapability {
   }
 
   bool get hasAutomaticDiscovery =>
-      automaticSyncSupported && recordingCapability == 'AUTOMATIC_MEDIASTORE';
+      automaticSyncSupported &&
+      (recordingCapability == 'AUTOMATIC_MEDIASTORE' ||
+          recordingCapability == 'AUTOMATIC_FOLDER' ||
+          recordingsFolderConfigured);
 }
 
 /// A recording that passed native metadata/integrity checks.
@@ -237,6 +246,23 @@ class RecordingPickResult {
   static const RecordingPickResult empty = RecordingPickResult();
 }
 
+/// Result of choosing the folder where the OEM dialer stores recordings.
+class RecordingFolderPickResult {
+  final String? folderName;
+  final bool cancelled;
+  final String? error;
+
+  const RecordingFolderPickResult({
+    this.folderName,
+    this.cancelled = false,
+    this.error,
+  });
+
+  static const RecordingFolderPickResult empty = RecordingFolderPickResult();
+
+  bool get selected => folderName != null && folderName!.isNotEmpty;
+}
+
 /// Separate Flutter module for Mobile SIM call recording import and sync.
 ///
 /// This module never records audio. It only asks Android for capability data,
@@ -279,7 +305,52 @@ class MobileCallRecordingManager {
       return const RecordingPickResult(cancelled: true);
     }
     if (decoded['path'] == null) return RecordingPickResult.empty;
-    return RecordingPickResult(recording: ImportedCallRecording.fromMap(decoded));
+    return RecordingPickResult(
+      recording: ImportedCallRecording.fromMap(decoded),
+    );
+  }
+
+  /// Lets the employee choose the OEM recorder folder once. The native side
+  /// keeps persistent read access, so later calls are matched automatically even
+  /// when Android does not index that folder in MediaStore.
+  static Future<RecordingFolderPickResult> pickRecordingsFolder() async {
+    if (!isSupported) return RecordingFolderPickResult.empty;
+    try {
+      final map = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'pickRecordingsFolder',
+      );
+      if (map == null) return RecordingFolderPickResult.empty;
+      final decoded = Map<String, dynamic>.from(map);
+      if (decoded['cancelled'] == true) {
+        return const RecordingFolderPickResult(cancelled: true);
+      }
+      final name = (decoded['folderName'] ?? '').toString().trim();
+      return RecordingFolderPickResult(
+        folderName: name.isEmpty ? 'Selected folder' : name,
+      );
+    } on PlatformException catch (error) {
+      return RecordingFolderPickResult(
+        error: (error.message ?? '').trim().isEmpty
+            ? 'Android did not grant access to that folder.'
+            : error.message,
+      );
+    } on MissingPluginException {
+      return const RecordingFolderPickResult(
+        error: 'Folder access is not available on this device.',
+      );
+    }
+  }
+
+  static Future<bool> clearRecordingsFolder() async {
+    if (!isSupported) return false;
+    try {
+      return await _channel.invokeMethod<bool>('clearRecordingsFolder') ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
   }
 
   /// Strict automatic lookup. Returns null unless exactly one file matches the
@@ -308,6 +379,18 @@ class MobileCallRecordingManager {
     } on MissingPluginException {
       return null;
     }
+  }
+
+  /// Mirrors the backend's duration check so a valid OEM file is not rejected
+  /// by the app first. A dialer may include ring time in the recording, which
+  /// is why short calls get a 20-second tolerance.
+  static bool recordingDurationMatches({
+    required int recordingSeconds,
+    required int callSeconds,
+  }) {
+    if (callSeconds <= 0 || recordingSeconds <= 0) return true;
+    final tolerance = math.max(20, (callSeconds * 0.30).round());
+    return (recordingSeconds - callSeconds).abs() <= tolerance;
   }
 
   /// Uploads a verified file and mirrors the resulting status to the backend.
@@ -368,20 +451,18 @@ class MobileCallRecordingManager {
       );
       return RecordingUploadOutcome.uploadFailed;
     }
-    if (callDurationSeconds > 0) {
-      final tolerance = callDurationSeconds < 20
-          ? 20
-          : (callDurationSeconds * 0.30).round();
-      if ((recording.durationSeconds - callDurationSeconds).abs() > tolerance) {
-        await reportStatus(
-          callId: callId,
-          status: RecordingSyncStatus.verificationFailed,
-          detail:
-              'Recording duration ${recording.durationSeconds}s does not match '
-              'call duration ${callDurationSeconds}s.',
-        );
-        return RecordingUploadOutcome.verificationFailed;
-      }
+    if (!recordingDurationMatches(
+      recordingSeconds: recording.durationSeconds,
+      callSeconds: callDurationSeconds,
+    )) {
+      await reportStatus(
+        callId: callId,
+        status: RecordingSyncStatus.verificationFailed,
+        detail:
+            'Recording duration ${recording.durationSeconds}s does not match '
+            'call duration ${callDurationSeconds}s.',
+      );
+      return RecordingUploadOutcome.verificationFailed;
     }
     try {
       await _client.postMultipart(
@@ -404,11 +485,7 @@ class MobileCallRecordingManager {
       final status = (error.statusCode ?? 0) == 422
           ? RecordingSyncStatus.verificationFailed
           : RecordingSyncStatus.uploadFailed;
-      await reportStatus(
-        callId: callId,
-        status: status,
-        detail: error.message,
-      );
+      await reportStatus(callId: callId, status: status, detail: error.message);
       return status == RecordingSyncStatus.verificationFailed
           ? RecordingUploadOutcome.verificationFailed
           : RecordingUploadOutcome.uploadFailed;
@@ -580,9 +657,15 @@ extension RecordingCapabilitySummary on RecordingCapability {
     model.trim(),
   ].where((part) => part.isNotEmpty).join(' ');
 
-  String get automaticSyncLabel => automaticSyncSupported
-      ? 'Automatic MediaStore discovery available'
-      : 'Manual import only (audio access not granted)';
+  String get automaticSyncLabel {
+    if (recordingCapability == 'AUTOMATIC_FOLDER') {
+      return 'Automatic scan of ${recordingsFolderName ?? 'selected folder'}';
+    }
+    if (automaticSyncSupported) {
+      return 'Automatic MediaStore discovery available';
+    }
+    return 'Manual import only (no audio access or folder selected)';
+  }
 
   String get oemSupportLabel {
     switch (oemRecordingSupport) {

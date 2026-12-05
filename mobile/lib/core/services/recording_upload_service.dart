@@ -154,7 +154,8 @@ class RecordingUploadService {
       }
 
       final capability = await MobileCallRecordingManager.capability();
-      final canReadAudio = capability.audioPermission;
+      final canDiscover =
+          capability.audioPermission || capability.recordingsFolderConfigured;
       final due = queue.dueEntries(forceRetry: forceRetry);
       var attempted = 0;
       for (final entry in due) {
@@ -168,16 +169,17 @@ class RecordingUploadService {
         }
 
         if (!entry.hasFile) {
-          if (!canReadAudio) {
+          if (!canDiscover) {
             await _handleNoRecording(
               queue,
               entry,
               reason:
-                  'Android audio media access is not granted, so the OEM/dialer '
-                  'recording cannot be read. Allow Music and audio access for '
-                  'WACRM, then refresh.',
+                  'Android audio media access is not granted and no recordings '
+                  'folder is selected, so the OEM/dialer recording cannot be '
+                  'read. Allow Music and audio access or choose the recorder '
+                  'folder, then refresh.',
             );
-            lastError = 'Audio media permission is not granted.';
+            lastError = 'No audio access or recordings folder.';
             continue;
           }
           final match = await MobileCallRecordingManager.findRecordingForCall(
@@ -191,10 +193,9 @@ class RecordingUploadService {
               queue,
               entry,
               reason:
-                  'No readable OEM/dialer recording was found for this call. '
-                  'The phone may not have recorded it, the recording may be in '
-                  'a private manufacturer folder, or the file may not be '
-                  'indexed by Android yet.',
+                  'No phone recording was found for this call yet. Check that '
+                  'call recording is enabled in the phone dialer, or tap Import '
+                  'recording to choose the file yourself.',
             );
             lastError = 'No device recording found yet.';
             continue;

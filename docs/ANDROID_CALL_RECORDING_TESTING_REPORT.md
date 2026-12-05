@@ -10,9 +10,10 @@
 | Check | Command | Result |
 | --- | --- | --- |
 | Backend unit/integration suite | `backend\venv\Scripts\python.exe -m unittest discover -s backend/tests -q` | **143 tests – OK** |
-| Mobile recording module tests | `flutter test test/mobile_call_recording_manager_test.dart test/mobile_sim_call_service_test.dart test/call_log_model_test.dart` | **18 tests – passed** |
-| Flutter static analysis | `flutter analyze` | No errors/warnings; existing info-level lint only |
-| Kotlin compilation | `gradlew :app:compileDebugKotlin` | **BUILD SUCCESSFUL** |
+| Mobile recording/SIM tests | `flutter test test/mobile_call_recording_manager_test.dart test/pending_recording_upload_queue_test.dart test/mobile_sim_call_service_test.dart test/call_log_model_test.dart` | **45 tests – passed** |
+| Full mobile test suite | `flutter test` | **97 passed, 2 failed** – both failures are pre-existing LeadDetail/Drawer widget expectations unrelated to recordings |
+| Flutter static analysis | `flutter analyze` (changed recording files) | No errors/warnings; existing info-level lint only |
+| Kotlin compilation | `gradlew :app:compileDebugKotlin` | **BUILD SUCCESSFUL** (after folder-picker changes) |
 | Web production build | `npm run build` | **Built successfully** (existing chunk-size warning only) |
 | Database migration | `python backend/migrations/apply_call_recording_management_migration.py` | Applied to local MySQL `wa_crm` |
 
@@ -39,6 +40,11 @@
   `RECORDING_PROCESSING` → `PENDING_SYNC`, etc.).
 - A real recording URL always wins over a stale failure status.
 - Capability payload parsing, OEM diagnostics and automatic-vs-manual flags.
+- A selected recordings folder (`AUTOMATIC_FOLDER`) enables automatic discovery
+  even when audio media permission is denied.
+- Duration matching mirrors the backend: `max(20 s, 30%)` tolerance, including
+  ring-inclusive recordings on short calls, with missing durations left to the
+  server-side check.
 - Consent is stored per employee, independent between employees, and revocable.
 - Playback resolves the stored media URL (never the POST upload endpoint) and
   rebases managed `/uploads/...` links onto the configured backend, while
@@ -52,6 +58,8 @@
 | `Unable to play this recording (1/-1015); HTTP 206, text/html` | Production Caddy serves the web app for `/uploads/...` (SPA fallback); it only proxies `/api/*` to FastAPI, so uploaded recordings were unreachable at their stored URL. | Added a read-only `GET /api/ivr/media/recordings/{call_id}/{filename}` route that serves the file with an explicit audio content type and HTTP Range support. Stored links are rewritten to it, including legacy rows and old app responses. |
 | Picker cancellation showed “No unambiguous device recording was found” | Native picker returned `null` for both cancel and no-match. | Cancellation is a distinct result; backing out is silent. |
 | Samsung recordings were not found by automatic search | Discovery was gated on already-readable recordings and only queried one volume. | Discovery uses read-only audio access and queries every external volume; capability sheet reports readable count and folder hints. |
+| Completed short SIM calls stayed **Pending Sync** with “no readable recording” although the dialer had recorded them | The native matcher applied a strict duration window and ignored files Android classified as music or had no duration for; some dialers include ring time, so a 13 s call produced a 33 s file. | Filename-matched files now use the backend's `max(20 s, 30%)` tolerance, music-classified rows are included, duration is probed for filename-matched rows, and the modified-time window was widened. The app-side duration check now uses the same tolerance. |
+| Recordings kept in an OEM folder not indexed by MediaStore (Samsung `Recordings/Call`, Xiaomi `MIUI/sound_recorder/call_rec`, etc.) could never be found automatically | Android scoped storage/media scan does not index those directories, and manual file picking was required for every call. | **Import recording → Choose recordings folder** persists SAF read access and scans the tree (direct children plus one subfolder level) automatically for current and future calls, even without audio media permission. |
 | Incoming mobile SIM calls displayed as **OUTBOUND** | Direction was not consistently sourced from Android's `CallLog.Calls.TYPE`: the live result map hardcoded `OUTBOUND`, and Dart/bridge layers defaulted a missing direction to `OUTBOUND`. | Added one explicit mapping (`1,3,5,6,7 → INBOUND`, `2 → OUTBOUND`, unsupported → skip) in the native bridge, both Flutter parsers and the backend. A retry that omits `call_direction` no longer overwrites a stored INBOUND row. All six types are covered by unit tests. |
 
 Direction mapping is based only on Android's native call type. Employee phone,
@@ -83,6 +91,10 @@ For every device, complete the per-device template in
 | 13 | Keypad and SIM calling regression | Outgoing/incoming/duration/lead mapping unchanged | **NOT RUN** |
 | 14 | App restart with pending sync | No duplicates; one row per native call | **NOT RUN** |
 | 15 | Android 10, 12, 13, 14, 15, 16 device coverage | Capability/status behave as documented | **NOT RUN** |
+| 16 | Choose an OEM recordings folder while audio media permission is denied | Capability becomes `AUTOMATIC_FOLDER`; a new call's file in that folder is matched and uploaded automatically | **NOT RUN** |
+| 17 | Restart the app after choosing the folder | SAF grant persists; no folder re-selection needed; pending calls retry | **NOT RUN** |
+| 18 | Remove/change the recordings folder | Old grant released; scanning stops or switches; manual import still works | **NOT RUN** |
+| 19 | Two calls to the same number within minutes, both recorded (e.g. 21 s and 13 s) | Each call uses the file written closest to its own end; no cross-attachment; equal-time ties stay unmatched | **NOT RUN** |
 
 ## 4. Required devices / OS coverage
 
@@ -115,6 +127,7 @@ recording-file availability.
 | Kotlin module implemented | Yes (`MobileCallRecordingManager.kt`) |
 | Flutter MethodChannel module implemented | Yes (`mobile_call_recording_manager.dart`) |
 | SAF manual import | Yes |
+| SAF recordings-folder scan (persisted grant) | Yes (`pickRecordingsFolder` / `clearRecordingsFolder`) |
 | Capability/OEM detection | Yes |
 | Consent/disclosure | Yes, enforced in app and backend |
 | Recording status machine | Yes |
