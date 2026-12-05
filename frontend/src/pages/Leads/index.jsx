@@ -250,6 +250,26 @@ const normalizeChannelPartnerCrmStatus = (value) => {
   return normalized === 'NEW' || normalized === 'NEW_LEAD' ? 'NEW LEAD' : normalized;
 };
 
+// Open Sales statuses must capture a next action before they are saved. Keep
+// this list in sync with backend/utils/lead_status.py FOLLOWUP_EXEMPT_STATUSES.
+const FOLLOWUP_EXEMPT_STATUS_TOKENS = new Set([
+  'WON',
+  'CONVERTED',
+  'CONVERTED_TO_SUPPORT',
+  'LOST',
+  'NOT_INTERESTED',
+  'CANCELLED',
+  'CANCELED',
+  'JUNK',
+  'REJECTED',
+  'TRIAL'
+]);
+
+const statusRequiresFollowup = (status) => {
+  const token = normalizeLeadStatusValue(status);
+  return Boolean(token) && !FOLLOWUP_EXEMPT_STATUS_TOKENS.has(token);
+};
+
 // Server-side pagination window for the Leads table
 const LEADS_PAGE_SIZE = 150;
 
@@ -518,6 +538,13 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     followup_time: '10:00 AM',
     priority: 'MEDIUM',
     notes: ''
+  });
+  // The status that will be saved together with the follow-up. This lets the
+  // same prompt serve FOLLOW-UP, PROPOSAL SENT and Channel Partner syncs.
+  const [pendingFollowupContext, setPendingFollowupContext] = useState({
+    targetStatus: 'FOLLOW-UP',
+    reviewNote: null,
+    source: 'lead'
   });
 
   // Deal WON & Support Manager Assignment State
@@ -1707,7 +1734,13 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     });
   };
 
-  const submitLeadStatusChange = async (leadId, newStatus, reviewNote = null) => {
+  const submitLeadStatusChange = async (
+    leadId,
+    newStatus,
+    reviewNote = null,
+    followup = null,
+    options = {}
+  ) => {
     const cpLead = leads.find(l => l.id === leadId) || (selectedLead && selectedLead.id === leadId ? selectedLead : null);
     const isPartnerLead = Boolean(
       cpLead && (
@@ -1719,10 +1752,11 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       isPartnerLead &&
       normalizeLeadStatusValue(newStatus) === normalizeLeadStatusValue(cpLead.status) &&
       String(cpLead.channel_partner_sync_status || '').toUpperCase() === 'SYNCED' &&
-      !reviewNote
+      !reviewNote &&
+      !followup
     ) {
       setSuccess(`Lead #${leadId} is already ${newStatus} and synced with WA HRMS.`);
-      return;
+      return { status: cpLead.status, already_synced: true };
     }
     try {
       setSavingLeadId(leadId);
@@ -1730,13 +1764,21 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       setSuccess('');
       const payload = { status: newStatus };
       if (reviewNote) payload.review_note = reviewNote;
+      if (followup) {
+        if (followup.followup_date) payload.followup_date = followup.followup_date;
+        if (followup.followup_time) payload.followup_time = followup.followup_time;
+        if (followup.followup_priority) payload.followup_priority = followup.followup_priority;
+        if (followup.followup_notes) payload.followup_notes = followup.followup_notes;
+      }
       const res = await API.put(`/leads/${leadId}/status`, payload);
       const data = res.data || {};
-      PingoPopupService.triggerStatusUpdate({
-        module: 'Lead',
-        status: newStatus,
-        reference: `Lead #${leadId}`
-      });
+      if (!options.skipPingo) {
+        PingoPopupService.triggerStatusUpdate({
+          module: 'Lead',
+          status: newStatus,
+          reference: `Lead #${leadId}`
+        });
+      }
       applyChannelPartnerSyncFields(leadId, data);
       if (data.channel_partner_sync_status === 'FAILED') {
         setError(
@@ -1761,9 +1803,11 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
         detail: { lead_id: leadId, status: newStatus }
       }));
       window.dispatchEvent(new Event('leadStatsUpdated'));
+      return data;
     } catch (err) {
       console.error(err);
       setError(err.response?.data?.detail || 'Failed to update status.');
+      return null;
     } finally {
       setSavingLeadId(current => (current === leadId ? null : current));
     }
@@ -1780,6 +1824,32 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     const { leadId, status } = cpNotePrompt;
     setCpNotePrompt(null);
     await submitLeadStatusChange(leadId, status, note);
+  };
+
+  const openFollowupPrompt = (leadId, targetStatus, options = {}) => {
+    const targetLead = leads.find(l => l.id === leadId) || (selectedLead && selectedLead.id === leadId ? selectedLead : null);
+    const today = toISODate(new Date());
+    const tomorrow = addDaysToISO(today, 1);
+    const existingDate = targetLead?.followup_date && targetLead.followup_date >= today
+      ? targetLead.followup_date
+      : tomorrow;
+
+    setPendingFollowupContext({
+      targetStatus: targetStatus || 'FOLLOW-UP',
+      reviewNote: options.reviewNote || null,
+      source: options.source || 'lead'
+    });
+    setPendingFollowupLead(targetLead || { id: leadId, name: `Lead #${leadId}` });
+    setPendingFollowupData({
+      followup_date: existingDate || tomorrow,
+      followup_time: targetLead?.followup_time || '10:00 AM',
+      priority: targetLead?.priority === 'High' || targetLead?.priority === 'HIGH'
+        ? 'HIGH'
+        : (targetLead?.priority === 'Low' || targetLead?.priority === 'LOW' ? 'LOW' : 'MEDIUM'),
+      notes: ''
+    });
+    setError('');
+    setShowFollowupPromptModal(true);
   };
 
   const handleStatusChange = async (leadId, newStatus) => {
@@ -1853,40 +1923,12 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       return;
     }
 
-    // If status is changed to FOLLOW-UP or FOLLOW_UP, prompt for Next Follow-up Date via Modal
-    if (newStatus === 'FOLLOW-UP' || newStatus === 'FOLLOW_UP') {
-      const targetLead = leads.find(l => l.id === leadId) || (selectedLead && selectedLead.id === leadId ? selectedLead : null);
-      const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
-      
-      setPendingFollowupLead(targetLead || { id: leadId, name: `Lead #${leadId}` });
-      setPendingFollowupData({
-        followup_date: targetLead?.followup_date || tomorrow,
-        followup_time: targetLead?.followup_time || '10:00 AM',
-        priority: targetLead?.priority === 'High' || targetLead?.priority === 'HIGH' ? 'HIGH' : (targetLead?.priority === 'Low' || targetLead?.priority === 'LOW' ? 'LOW' : 'MEDIUM'),
-        notes: ''
-      });
-      setShowFollowupPromptModal(true);
+    // Every open Sales status needs a next action. FOLLOW-UP, PROPOSAL SENT
+    // and every other active stage use the same prompt so a lead is never left
+    // without a scheduled follow-up.
+    if (statusRequiresFollowup(newStatus)) {
+      openFollowupPrompt(leadId, newStatus);
       return;
-    }
-
-    // If status is changed to PROPOSAL SENT, automatically navigate to Quotation Creation page for this lead
-    if (newStatus?.toUpperCase() === 'PROPOSAL SENT') {
-      try {
-        await API.put(`/leads/${leadId}/status`, { status: 'PROPOSAL SENT' });
-        PingoPopupService.triggerStatusUpdate({
-          module: 'Lead',
-          status: 'PROPOSAL SENT',
-          reference: `Lead #${leadId}`
-        });
-        setSuccess(`Lead #${leadId} status changed to PROPOSAL SENT. Opening Quotation Creation...`);
-        patchLeadRow(leadId, { status: 'PROPOSAL SENT' });
-        navigate(`/waquotes?create=quotation&leadId=${leadId}`);
-        return;
-      } catch (err) {
-        console.error(err);
-        setError(err.response?.data?.detail || 'Failed to update status.');
-        return;
-      }
     }
 
     await submitLeadStatusChange(leadId, newStatus);
@@ -1914,6 +1956,17 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       !note
     ) {
       setCpSyncMessage('CRM and WA HRMS are already synchronized for this status.');
+      return;
+    }
+    // Open statuses still need a next action. The shared prompt saves the
+    // status, follow-up row and WA HRMS sync in one request.
+    if (statusRequiresFollowup(targetStatus)) {
+      setCpSyncError('');
+      setCpSyncMessage('');
+      openFollowupPrompt(selectedLead.id, targetStatus, {
+        reviewNote: note || null,
+        source: 'channel-partner'
+      });
       return;
     }
     setCpSyncSaving(true);
@@ -1978,45 +2031,71 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       return;
     }
 
+    const leadId = pendingFollowupLead.id;
+    const targetStatus = pendingFollowupContext.targetStatus || 'FOLLOW-UP';
+    const source = pendingFollowupContext.source || 'lead';
+
     try {
       setSubmitting(true);
-      const leadId = pendingFollowupLead.id;
+      // One request saves the status, the Followup row and the lead's next
+      // action together, so the two records cannot drift apart.
+      const data = await submitLeadStatusChange(
+        leadId,
+        targetStatus,
+        pendingFollowupContext.reviewNote,
+        {
+          followup_date: pendingFollowupData.followup_date,
+          followup_time: pendingFollowupData.followup_time || '10:00 AM',
+          followup_priority: pendingFollowupData.priority || 'MEDIUM',
+          followup_notes: pendingFollowupData.notes
+            || `Scheduled via status change to ${targetStatus}`
+        },
+        { skipPingo: true }
+      );
+      if (!data) return;
 
-      // 1. Update Lead status to FOLLOW-UP and set followup_date/time on lead
-      await API.put(`/leads/${leadId}/status`, { status: 'FOLLOW-UP' });
-      await API.put(`/leads/${leadId}`, {
-        followup_date: pendingFollowupData.followup_date,
-        followup_time: pendingFollowupData.followup_time
-      });
-
-      // 2. Schedule Followup task in backend followups table
-      const followupPayload = {
-        lead_id: leadId,
-        assigned_to: pendingFollowupLead.assigned_to || currentUser?.employee_id || 1,
-        followup_date: pendingFollowupData.followup_date,
-        followup_time: pendingFollowupData.followup_time || '10:00 AM',
-        priority: pendingFollowupData.priority || 'MEDIUM',
-        notes: pendingFollowupData.notes || 'Scheduled via status change to FOLLOW-UP',
-        status: 'Pending'
-      };
-
-      await API.post('/followups/', followupPayload);
+      if (source === 'channel-partner') {
+        if (String(data.channel_partner_sync_status || '').toUpperCase() === 'FAILED') {
+          setCpSyncError(
+            data.channel_partner_last_sync_error ||
+            data.channel_partner_sync_message ||
+            'WA HRMS rejected the update.'
+          );
+        } else {
+          setCpSyncMessage(
+            data.channel_partner_sync_message || 'CRM status updated and synced to WA HRMS.'
+          );
+          setCpSyncNote('');
+        }
+      }
 
       PingoPopupService.triggerStatusUpdate({
         module: 'Lead',
-        status: 'FOLLOW-UP',
+        status: targetStatus,
         reference: `Lead #${leadId}`,
         customMessage: `Follow-up scheduled for ${formatDateDDMMYYYY(pendingFollowupData.followup_date)} at ${formatTime12Hour(pendingFollowupData.followup_time)}!`
       });
 
-      setSuccess(`Lead status changed to FOLLOW-UP & follow-up scheduled for ${formatDateDDMMYYYY(pendingFollowupData.followup_date)} at ${formatTime12Hour(pendingFollowupData.followup_time)}!`);
+      setSuccess(
+        `Lead #${leadId} status changed to ${targetStatus} and follow-up scheduled for ` +
+        `${formatDateDDMMYYYY(pendingFollowupData.followup_date)} at ` +
+        `${formatTime12Hour(pendingFollowupData.followup_time)}.`
+      );
       setShowFollowupPromptModal(false);
       setPendingFollowupLead(null);
       patchLeadRow(leadId, {
-        status: 'FOLLOW-UP',
+        status: targetStatus,
         followup_date: pendingFollowupData.followup_date,
         followup_time: pendingFollowupData.followup_time
       });
+
+      if (normalizeLeadStatusValue(targetStatus) === 'PROPOSAL_SENT') {
+        setSuccess(
+          `Lead #${leadId} status changed to ${targetStatus} and follow-up scheduled. ` +
+          'Opening Quotation Creation...'
+        );
+        navigate(`/waquotes?create=quotation&leadId=${leadId}`);
+      }
     } catch (err) {
       console.error(err);
       setError(err.response?.data?.detail || 'Failed to schedule follow-up.');
@@ -5447,7 +5526,9 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                 </div>
                 <div>
                   <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#0f172a', margin: 0 }}>Schedule Next Follow-up</h3>
-                  <span style={{ fontSize: '0.8rem', color: '#64748b' }}>Lead: {pendingFollowupLead.name || `#${pendingFollowupLead.id}`}</span>
+                  <span style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                    Lead: {pendingFollowupLead.name || `#${pendingFollowupLead.id}`} &bull; New status: {pendingFollowupContext.targetStatus}
+                  </span>
                 </div>
               </div>
               <button 

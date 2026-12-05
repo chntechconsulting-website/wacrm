@@ -152,6 +152,13 @@ class LeadStatusRequest(BaseModel):
     # Optional partner-facing reason. It is only sent to WA HRMS for mapped
     # Channel Partner statuses and is never populated from internal CRM notes.
     review_note: Optional[str] = None
+    # The next action captured with an open status change. The backend creates
+    # the Followup row in the same transaction as the status change so the two
+    # records can never drift apart.
+    followup_date: Optional[date] = None
+    followup_time: Optional[str] = None
+    followup_priority: Optional[str] = None
+    followup_notes: Optional[str] = None
 
 class LeadNoteRequest(BaseModel):
     note: str

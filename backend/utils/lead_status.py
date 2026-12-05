@@ -41,6 +41,21 @@ WON_OR_CONVERTED_STATUSES = WON_LEAD_STATUSES | {
     "CONVERTED-TO-SUPPORT",
 }
 
+# Closed outcomes and the Trial workflow do not need a next follow-up prompt.
+# Trial captures its own start/end dates in the Trial modal, and a closed deal
+# has no next Sales action. Legacy spellings stay in the set so imported rows
+# are treated the same as canonical ones.
+FOLLOWUP_EXEMPT_STATUSES = WON_OR_CONVERTED_STATUSES | {
+    "LOST",
+    "NOT_INTERESTED",
+    "NOT INTERESTED",
+    "CANCELLED",
+    "CANCELED",
+    "JUNK",
+    "REJECTED",
+    STATUS_TRIAL,
+}
+
 # A lead counts as "contacted" when it has reached the Contacted stage or any
 # later stage of the Sales funnel. ASSIGNED and NEW are deliberately excluded:
 # assignment alone is not contact. A lead is also contacted when it has at least
@@ -135,6 +150,16 @@ def is_converted_to_support_status(value: Optional[str]) -> bool:
 
 def is_won_or_converted_status(value: Optional[str]) -> bool:
     return normalize_lead_status(value) in WON_OR_CONVERTED_STATUSES
+
+
+def status_requires_followup(value: Optional[str]) -> bool:
+    """True when a Sales status change must capture a next follow-up date.
+
+    Every open Sales status requires a next action so a lead can never be left
+    without a next step. Terminal outcomes and Trial are exempt: a closed deal
+    has no next action, and the Trial modal collects its own dates.
+    """
+    return normalize_lead_status(value) not in FOLLOWUP_EXEMPT_STATUSES
 
 
 # ---------------------------------------------------------------------------

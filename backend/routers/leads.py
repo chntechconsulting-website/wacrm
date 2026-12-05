@@ -59,7 +59,10 @@ from services.permission_service import (
 from services.delete_request_service import handle_entity_deletion
 from services.audit import log_audit
 from services.reinquiry_service import ReInquiryService, ReInquiryLookupCache
-from services.followup_visibility_service import apply_followup_visibility_filter
+from services.followup_visibility_service import (
+    apply_followup_visibility_filter,
+    build_followup_ownership,
+)
 from services.channel_partner_sync import (
     ChannelPartnerStatusSyncError,
     retry_channel_partner_status_sync,
@@ -121,6 +124,7 @@ from utils.lead_status import (
     is_won_or_converted_status,
     is_won_status,
     normalize_lead_status,
+    status_requires_followup,
     trial_status_for,
 )
 
@@ -4228,6 +4232,27 @@ def change_lead_status(
                 detail=exc.message,
             )
 
+    followup_date = status_req.followup_date
+    if status_requires_followup(new_status) and not followup_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Select the next follow-up date before changing the status "
+                f"to {new_status}. Every open Sales status needs a next action."
+            ),
+        )
+    if followup_date and followup_date < get_ist_now().date():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The next follow-up date cannot be in the past.",
+        )
+    followup_priority = (status_req.followup_priority or "MEDIUM").strip().upper()
+    if followup_priority not in {"LOW", "MEDIUM", "HIGH"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Follow-up priority must be LOW, MEDIUM or HIGH.",
+        )
+
     if normalize_lead_status(new_status) == STATUS_CONVERTED_TO_SUPPORT:
         from services.workflow_service import WorkflowService
         try:
@@ -4277,6 +4302,64 @@ def change_lead_status(
         activity_type="STATUS_CHANGED",
         description=f"{emp_name} changed status {old_status} -> {new_status}"
     )
+
+    # The next action is captured in the same transaction as the status change,
+    # so an open Sales status can never be saved without a scheduled reminder.
+    if followup_date:
+        followup_assignee = None
+        followup_assignee_id = lead.assigned_to or emp_id
+        if followup_assignee_id:
+            followup_assignee = (
+                db.query(Employee)
+                .filter(Employee.id == followup_assignee_id)
+                .first()
+            )
+        if followup_assignee is None:
+            followup_assignee = current_emp
+        if followup_assignee is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Assign this lead to an employee before scheduling the "
+                    "next follow-up."
+                ),
+            )
+
+        followup_time = (status_req.followup_time or "").strip() or "10:00 AM"
+        followup_notes = (status_req.followup_notes or "").strip() or (
+            f"Scheduled while changing status to {new_status}"
+        )
+        ownership = build_followup_ownership(current_emp, followup_assignee)
+        db.add(
+            Followup(
+                lead_id=lead.id,
+                assigned_to=followup_assignee.id,
+                followup_date=followup_date,
+                followup_time=followup_time,
+                notes=followup_notes,
+                priority=followup_priority,
+                status="Pending",
+                created_by=emp_id,
+                creator_department=ownership["creator_department"],
+                assigned_department=ownership["assigned_department"],
+                owner_department=ownership["owner_department"],
+                reminder_sent=False,
+                reminder_dismissed=False,
+            )
+        )
+        lead.followup_date = followup_date
+        lead.followup_time = followup_time
+        log_lead_activity(
+            db=db,
+            lead_id=lead.id,
+            performed_by_id=emp_id,
+            activity_type="FOLLOW_UP_SCHEDULED",
+            description=(
+                f"Follow-up scheduled for {followup_date} at {followup_time} "
+                f"({followup_priority} Priority) by {emp_name}. "
+                f"Notes: {followup_notes}"
+            ),
+        )
 
     if normalize_lead_status(new_status) in {"CONVERTED", "WON"}:
         from services.workflow_service import WorkflowService

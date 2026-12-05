@@ -948,7 +948,7 @@ class DashboardDepartmentIsolationTests(unittest.TestCase):
             next(
                 stage["count"]
                 for stage in overview["sales_funnel"]
-                if stage["stage"] == "Contacted"
+                if stage["stage"].startswith("Contacted")
             ),
             2,
         )

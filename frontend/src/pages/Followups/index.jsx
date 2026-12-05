@@ -48,6 +48,7 @@ const Followups = () => {
   const queryParams = new URLSearchParams(location.search);
   const [statusFilter, setStatusFilter] = useState(queryParams.get('status') || queryParams.get('status_filter') || '');
   const [priorityFilter, setPriorityFilter] = useState(queryParams.get('priority') || queryParams.get('priority_filter') || '');
+  const [dateFilter, setDateFilter] = useState(queryParams.get('date_filter') || '');
   const [departmentFilter, setDepartmentFilter] = useState('');
   const [search, setSearch] = useState('');
 
@@ -59,15 +60,17 @@ const Followups = () => {
   followupFiltersRef.current = {
     statusFilter,
     priorityFilter,
+    dateFilter,
     departmentFilter,
     search
   };
 
-  const hasActiveFollowupFilters = Boolean(statusFilter || priorityFilter || departmentFilter || search);
+  const hasActiveFollowupFilters = Boolean(statusFilter || priorityFilter || dateFilter || departmentFilter || search);
 
   const handleClearAllFollowupFilters = () => {
     setStatusFilter('');
     setPriorityFilter('');
+    setDateFilter('');
     setDepartmentFilter('');
     setSearch('');
   };
@@ -116,6 +119,7 @@ const Followups = () => {
       const params = {};
       if (cur.statusFilter) params.status_filter = cur.statusFilter;
       if (cur.priorityFilter) params.priority_filter = cur.priorityFilter;
+      if (cur.dateFilter) params.date_filter = cur.dateFilter;
       if (cur.departmentFilter) params.department = cur.departmentFilter;
 
       const res = await API.get('/followups/', { params });
@@ -156,15 +160,17 @@ const Followups = () => {
     const params = new URLSearchParams(location.search);
     const urlStatus = params.get('status') || params.get('status_filter');
     const urlPriority = params.get('priority') || params.get('priority_filter');
+    const urlDate = params.get('date_filter');
     if (urlStatus !== null && urlStatus !== '') setStatusFilter(urlStatus);
     if (urlPriority !== null && urlPriority !== '') setPriorityFilter(urlPriority);
+    if (urlDate !== null && urlDate !== '') setDateFilter(urlDate);
     isFollowupInitialMount.current = false;
   }, [location.search]);
 
   // Fetch when filters change
   useEffect(() => {
     fetchFollowups(false);
-  }, [statusFilter, priorityFilter, departmentFilter]);
+  }, [statusFilter, priorityFilter, dateFilter, departmentFilter]);
 
   // Global listeners (without recursive leadStatsUpdated loop)
   useEffect(() => {
@@ -393,6 +399,18 @@ const Followups = () => {
                 <option value="SUPPORT">Support Department</option>
               </select>
             )}
+
+            <select
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              style={{ paddingLeft: '14px', width: '150px' }}
+              title="Filter by due date"
+            >
+              <option value="">All Dates</option>
+              <option value="today">Due Today</option>
+              <option value="overdue">Overdue</option>
+              <option value="upcoming">Upcoming</option>
+            </select>
 
             <select 
               value={statusFilter} 

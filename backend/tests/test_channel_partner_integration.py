@@ -12,7 +12,7 @@ import os
 import sys
 import time
 import unittest
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -1380,7 +1380,9 @@ class ChannelPartnerIntegrationTests(unittest.TestCase):
                     result = change_lead_status(
                         lead_id=lead.id,
                         status_req=LeadStatusRequest(
-                            status=crm_status, review_note=note
+                            status=crm_status,
+                            review_note=note,
+                            followup_date=date.today() + timedelta(days=2),
                         ),
                         db=self.db,
                         current_user=user,
@@ -1415,7 +1417,10 @@ class ChannelPartnerIntegrationTests(unittest.TestCase):
         with config_patch, client_patch:
             result = change_lead_status(
                 lead_id=lead.id,
-                status_req=LeadStatusRequest(status="NEW LEAD"),
+                status_req=LeadStatusRequest(
+                    status="NEW LEAD",
+                    followup_date=date.today() + timedelta(days=2),
+                ),
                 db=self.db,
                 current_user=user,
             )
@@ -1444,7 +1449,10 @@ class ChannelPartnerIntegrationTests(unittest.TestCase):
         with config_patch, client_patch:
             result = change_lead_status(
                 lead_id=lead.id,
-                status_req=LeadStatusRequest(status="INTERESTED"),
+                status_req=LeadStatusRequest(
+                    status="INTERESTED",
+                    followup_date=date.today() + timedelta(days=2),
+                ),
                 db=self.db,
                 current_user=user,
             )
@@ -1477,7 +1485,10 @@ class ChannelPartnerIntegrationTests(unittest.TestCase):
         with config_patch, client_patch:
             result = change_lead_status(
                 lead_id=lead.id,
-                status_req=LeadStatusRequest(status="INTERESTED"),
+                status_req=LeadStatusRequest(
+                    status="INTERESTED",
+                    followup_date=date.today() + timedelta(days=2),
+                ),
                 db=self.db,
                 current_user=user,
             )

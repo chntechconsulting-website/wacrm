@@ -326,7 +326,12 @@ def list_followups(
         today = date.today()
         df = date_filter.strip().lower()
         if df == "today":
-            query = query.filter(Followup.followup_date == today)
+            # "Due today" means work that is still open. Completed/cancelled
+            # rows are available through the status filter or date picker.
+            query = query.filter(
+                Followup.followup_date == today,
+                Followup.status == "Pending",
+            )
         elif df == "upcoming":
             query = query.filter(Followup.followup_date >= today, Followup.status == "Pending")
         elif df == "overdue":

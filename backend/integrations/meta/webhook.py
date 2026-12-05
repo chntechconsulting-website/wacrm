@@ -1,18 +1,25 @@
+import hashlib
 import hmac
+import json
 import logging
-from typing import Dict, Any, Optional, List
-from fastapi import APIRouter, Depends, Query, Response, HTTPException, status
+import os
+from typing import Any, Optional, List
+from fastapi import APIRouter, Depends, Query, Request, Response, HTTPException, status
 from sqlalchemy.orm import Session
 from database import get_db
 from config import settings
 from models.user import User
 from models.meta_page import MetaPage
 from models.lead import Lead
-from models.integration import IntegrationLog
+from models.integration import IntegrationConfig, IntegrationLog
 from services.auth import require_roles
 from services.business_development_service import non_bd_lead_clause
-from services.tenant_context import ensure_tenant_scope, tenant_scope
-from services.tenant_integrations import resolve_tenant_by_meta_page
+from services.tenant_context import ensure_tenant_scope, tenant_of, tenant_scope
+from services.tenant_integrations import (
+    get_tenant_config,
+    parse_config_data,
+    resolve_tenant_by_meta_page,
+)
 from .config import MetaConfig
 from .service import MetaLeadService
 from .crypto import decrypt_token, mask_token
@@ -27,6 +34,65 @@ from .schemas import (
 logger = logging.getLogger("meta_webhook")
 
 router = APIRouter(prefix="/integrations/meta", tags=["Meta Lead Ads Integration"])
+
+
+def _legacy_env_value(name: str, setting_value: str = "") -> str:
+    """Return a legacy CHN env value without reading another tenant's row."""
+    return (os.getenv(name) or setting_value or "").strip()
+
+
+def _tenant_app_secret(db: Session, tenant_id: str) -> str:
+    """Return the Meta app secret owned by one tenant.
+
+    A non-CHN tenant never falls back to the legacy environment credentials.
+    """
+    row = get_tenant_config(
+        db,
+        tenant_id,
+        "META",
+        allow_legacy_fallback=(tenant_id == settings.LEGACY_TENANT_ID),
+    )
+    data = parse_config_data(row.config_data) if row else {}
+    secret = str(data.get("app_secret") or "").strip()
+    if not secret and tenant_id == settings.LEGACY_TENANT_ID:
+        secret = _legacy_env_value("META_APP_SECRET", settings.META_APP_SECRET)
+    return secret
+
+
+def _valid_meta_signature(raw_body: bytes, header: Optional[str], secret: str) -> bool:
+    if not secret:
+        return False
+    signature = str(header or "").strip()
+    if not signature.startswith("sha256="):
+        return False
+    expected = "sha256=" + hmac.new(
+        secret.encode("utf-8"), raw_body, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(signature, expected)
+
+
+def _meta_page_ids(entries: List[Any]) -> List[str]:
+    """Collect every page id referenced by the webhook entries."""
+    page_ids = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        entry_page_id = str(entry.get("id") or "").strip()
+        if entry_page_id:
+            page_ids.add(entry_page_id)
+        changes = entry.get("changes") or []
+        if not isinstance(changes, list):
+            continue
+        for change in changes:
+            if not isinstance(change, dict):
+                continue
+            value = change.get("value") or {}
+            if not isinstance(value, dict):
+                continue
+            change_page_id = str(value.get("page_id") or "").strip()
+            if change_page_id:
+                page_ids.add(change_page_id)
+    return sorted(page_ids)
 
 def _to_page_out(page: MetaPage) -> MetaPageOut:
     plain = decrypt_token(page.encrypted_access_token)
@@ -64,20 +130,43 @@ def _log_hub_event(db: Session, event_type: str, status_val: str, message: str):
 def verify_meta_webhook(
     hub_mode: Optional[str] = Query(None, alias="hub.mode"),
     hub_verify_token: Optional[str] = Query(None, alias="hub.verify_token"),
-    hub_challenge: Optional[str] = Query(None, alias="hub.challenge")
+    hub_challenge: Optional[str] = Query(None, alias="hub.challenge"),
+    db: Session = Depends(get_db),
 ):
     """
     Meta Webhook Verification Endpoint (GET).
     Called by Meta Developer platform when configuring Webhook subscriptions.
-    Compares hub.verify_token against configured META_VERIFY_TOKEN.
+
+    Every tenant owns its Meta app and verify token. The GET request does not
+    identify a page, so the offered token is matched against the configured
+    tokens of all tenants. The legacy CHN environment token is also accepted so
+    an older installation can still complete the subscription handshake.
     """
-    expected_verify_token = MetaConfig.get_verify_token()
+    tokens = set()
+    rows = (
+        db.query(IntegrationConfig)
+        .filter(IntegrationConfig.integration_type == "META")
+        .all()
+    )
+    for row in rows:
+        data = parse_config_data(row.config_data)
+        token = str(data.get("verify_token") or "").strip()
+        if token:
+            tokens.add(token)
+
+    legacy_token = _legacy_env_value(
+        "META_VERIFY_TOKEN", settings.META_VERIFY_TOKEN
+    )
+    if legacy_token:
+        tokens.add(legacy_token)
 
     if (
-        expected_verify_token
-        and hub_mode == "subscribe"
+        hub_mode == "subscribe"
         and hub_verify_token
-        and hmac.compare_digest(str(hub_verify_token), str(expected_verify_token))
+        and any(
+            hmac.compare_digest(str(hub_verify_token), token)
+            for token in tokens
+        )
     ):
         logger.info("Meta webhook challenge verified successfully")
         return Response(content=hub_challenge, media_type="text/plain", status_code=200)
@@ -91,33 +180,111 @@ def verify_meta_webhook(
 
 @router.post("/webhook")
 async def receive_meta_leadgen_webhook(
-    payload: Dict[str, Any],
+    request: Request,
     db: Session = Depends(get_db)
 ):
     """
     Meta Leadgen Webhook Endpoint (POST).
     Receives real-time leadgen event notifications from Facebook Lead Ads.
-    Identifies the Facebook Page ID and uses that Page's specific Access Token
-    to fetch the lead details from Meta Graph API.
-    """
-    logger.info(f"Received Meta webhook payload: {payload}")
 
-    entries = payload.get("entry", [])
+    The payload is rejected unless every referenced page belongs to exactly one
+    tenant and the X-Hub-Signature-256 header matches that tenant's Meta app
+    secret. An unknown or mixed page list never reaches lead ingestion.
+    """
+    raw_body = await request.body()
+    try:
+        payload = json.loads(raw_body or b"{}")
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid webhook JSON payload.",
+        )
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid webhook JSON payload.",
+        )
+
+    entries = payload.get("entry") or []
+    if not isinstance(entries, list):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid webhook entry list.",
+        )
+    # Log only the envelope size; lead payloads contain personal data.
+    logger.info("Received Meta webhook with %d entr(ies)", len(entries))
+
+    page_ids = _meta_page_ids(entries)
+    if not page_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Webhook payload does not reference a Meta page.",
+        )
+
+    resolved_tenants = {}
+    for page_id in page_ids:
+        tenant_id = resolve_tenant_by_meta_page(db, page_id)
+        if not tenant_id:
+            logger.warning("Meta webhook rejected unknown page id %s", page_id)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Unknown Meta page.",
+            )
+        resolved_tenants[page_id] = tenant_id
+
+    tenant_ids = set(resolved_tenants.values())
+    if len(tenant_ids) != 1:
+        logger.warning(
+            "Meta webhook rejected mixed tenant page ids: %s",
+            ", ".join(page_ids),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Webhook entries span multiple tenants.",
+        )
+    tenant_id = tenant_ids.pop()
+
+    app_secret = _tenant_app_secret(db, tenant_id)
+    if not app_secret:
+        logger.error(
+            "Meta webhook rejected because no app secret is configured for "
+            "tenant %s",
+            tenant_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Webhook signature is not configured for this integration.",
+        )
+
+    if not _valid_meta_signature(
+        raw_body,
+        request.headers.get("X-Hub-Signature-256"),
+        app_secret,
+    ):
+        logger.warning(
+            "Meta webhook signature verification failed for tenant %s",
+            tenant_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid webhook signature.",
+        )
+
     processed_leads = []
 
-    for entry in entries:
-        entry_page_id = str(entry.get("id") or "")
-        changes = entry.get("changes", [])
-        page_id = str(
-            (changes[0].get("value", {}) if changes else {}).get("page_id")
-            or entry_page_id
-            or ""
-        )
-        tenant_id = resolve_tenant_by_meta_page(db, page_id) or settings.LEGACY_TENANT_ID
-        entry_leads = []
-        with tenant_scope(db, tenant_id, enforce=True):
+    with tenant_scope(db, tenant_id, enforce=True):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            entry_page_id = str(entry.get("id") or "")
+            changes = entry.get("changes", [])
+            entry_leads = []
             for change in changes:
+                if not isinstance(change, dict):
+                    continue
                 val = change.get("value", {})
+                if not isinstance(val, dict):
+                    continue
                 leadgen_id = str(val.get("leadgen_id") or "")
                 form_id = str(val.get("form_id") or "")
                 # Page ID can be inside change value or entry level

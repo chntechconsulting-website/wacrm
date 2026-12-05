@@ -1,0 +1,232 @@
+"""Follow-up discipline on Sales status changes.
+
+An open Sales status must capture the next action in the same request that
+changes the status. Terminal outcomes and Trial are exempt. These tests use an
+isolated in-memory SQLite database and never touch the live CRM.
+"""
+
+import os
+import sys
+import unittest
+from datetime import date, timedelta
+
+BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import models  # noqa: F401 - registers every model on Base.metadata
+from database import Base
+from models.activity import LeadActivity
+from models.employee import Employee
+from models.followup import Followup
+from models.lead import Lead, LeadStatusHistory
+from models.user import User
+from routers.leads import change_lead_status
+from schemas.lead import LeadStatusRequest
+
+
+class LeadStatusFollowupTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(bind=self.engine)
+        Session = sessionmaker(bind=self.engine, autoflush=False, autocommit=False)
+        self.db = Session()
+
+        self.sales_user, self.sales_emp = self._make_person(
+            "followup_sales", "SALES_EXECUTIVE", "SALES"
+        )
+        self.lead = Lead(
+            name="Follow-up Discipline Customer",
+            phone="9888000222",
+            email="followup.discipline@example.com",
+            company="Discipline Industries",
+            source="MANUAL",
+            status="NEW",
+            assigned_to=self.sales_emp.id,
+        )
+        self.db.add(self.lead)
+        self.db.commit()
+        self.db.refresh(self.lead)
+
+    def tearDown(self):
+        self.db.close()
+        Base.metadata.drop_all(bind=self.engine)
+        self.engine.dispose()
+
+    def _make_person(self, username, role, department):
+        user = User(
+            username=username,
+            hashed_password="not-used-in-tests",
+            role=role,
+            department=department,
+            is_active=True,
+        )
+        self.db.add(user)
+        self.db.commit()
+        self.db.refresh(user)
+
+        employee = Employee(
+            user_id=user.id,
+            name=username.replace("_", " ").title(),
+            email=f"{username}@example.com",
+            phone="9800000001",
+            username=username,
+            role=role,
+            department=department,
+            status="ACTIVE",
+        )
+        self.db.add(employee)
+        self.db.commit()
+        self.db.refresh(employee)
+        return user, employee
+
+    def _change(self, status, **followup):
+        return change_lead_status(
+            lead_id=self.lead.id,
+            status_req=LeadStatusRequest(status=status, **followup),
+            db=self.db,
+            current_user=self.sales_user,
+        )
+
+    def _followup_count(self):
+        return self.db.query(Followup).filter(Followup.lead_id == self.lead.id).count()
+
+    def test_open_status_without_followup_date_is_rejected(self):
+        for status in (
+            "CONTACTED",
+            "INTERESTED",
+            "QUALIFIED",
+            "PROPOSAL SENT",
+            "NEGOTIATION",
+            "RNR",
+            "FOLLOW-UP",
+            "NEW LEAD",
+        ):
+            with self.subTest(status=status):
+                with self.assertRaises(HTTPException) as ctx:
+                    self._change(status)
+                self.assertEqual(ctx.exception.status_code, 400)
+                self.assertIn("follow-up date", ctx.exception.detail.lower())
+
+                self.db.rollback()
+                self.db.refresh(self.lead)
+                self.assertEqual(self.lead.status, "NEW")
+                self.assertEqual(self._followup_count(), 0)
+                self.assertEqual(
+                    self.db.query(LeadStatusHistory)
+                    .filter(LeadStatusHistory.lead_id == self.lead.id)
+                    .count(),
+                    0,
+                )
+
+    def test_open_status_creates_followup_in_one_transaction(self):
+        target_date = date.today() + timedelta(days=2)
+        result = self._change(
+            "CONTACTED",
+            followup_date=target_date,
+            followup_time="11:30 AM",
+            followup_priority="HIGH",
+            followup_notes="Call back with the revised pricing",
+        )
+
+        self.assertEqual(result.status, "CONTACTED")
+        self.db.refresh(self.lead)
+        self.assertEqual(self.lead.status, "CONTACTED")
+        self.assertEqual(self.lead.followup_date, target_date)
+        self.assertEqual(self.lead.followup_time, "11:30 AM")
+
+        followups = (
+            self.db.query(Followup)
+            .filter(Followup.lead_id == self.lead.id)
+            .all()
+        )
+        self.assertEqual(len(followups), 1)
+        followup = followups[0]
+        self.assertEqual(followup.assigned_to, self.sales_emp.id)
+        self.assertEqual(followup.created_by, self.sales_emp.id)
+        self.assertEqual(followup.followup_date, target_date)
+        self.assertEqual(followup.followup_time, "11:30 AM")
+        self.assertEqual(followup.priority, "HIGH")
+        self.assertEqual(followup.status, "Pending")
+        self.assertEqual(
+            followup.notes, "Call back with the revised pricing"
+        )
+        self.assertEqual(followup.creator_department, "SALES")
+        self.assertEqual(followup.assigned_department, "SALES")
+        self.assertEqual(followup.owner_department, "SALES")
+
+        history = (
+            self.db.query(LeadStatusHistory)
+            .filter(LeadStatusHistory.lead_id == self.lead.id)
+            .all()
+        )
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0].old_status, "NEW")
+        self.assertEqual(history[0].new_status, "CONTACTED")
+
+        activities = (
+            self.db.query(LeadActivity)
+            .filter(LeadActivity.lead_id == self.lead.id)
+            .all()
+        )
+        activity_types = [activity.activity_type for activity in activities]
+        self.assertIn("STATUS_CHANGED", activity_types)
+        self.assertIn("FOLLOW_UP_SCHEDULED", activity_types)
+
+    def test_terminal_status_is_exempt(self):
+        result = self._change("LOST")
+
+        self.assertEqual(result.status, "LOST")
+        self.db.refresh(self.lead)
+        self.assertEqual(self.lead.status, "LOST")
+        self.assertEqual(self._followup_count(), 0)
+
+    def test_trial_status_is_exempt(self):
+        result = self._change("TRIAL")
+
+        self.assertEqual(result.status, "TRIAL")
+        self.db.refresh(self.lead)
+        self.assertEqual(self.lead.status, "TRIAL")
+        self.assertEqual(self._followup_count(), 0)
+
+    def test_past_followup_date_is_rejected(self):
+        with self.assertRaises(HTTPException) as ctx:
+            self._change(
+                "CONTACTED",
+                followup_date=date.today() - timedelta(days=2),
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("past", ctx.exception.detail.lower())
+
+        self.db.rollback()
+        self.db.refresh(self.lead)
+        self.assertEqual(self.lead.status, "NEW")
+        self.assertEqual(self._followup_count(), 0)
+
+    def test_invalid_priority_is_rejected(self):
+        with self.assertRaises(HTTPException) as ctx:
+            self._change(
+                "CONTACTED",
+                followup_date=date.today() + timedelta(days=2),
+                followup_priority="URGENT",
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("priority", ctx.exception.detail.lower())
+
+        self.db.rollback()
+        self.db.refresh(self.lead)
+        self.assertEqual(self.lead.status, "NEW")
+        self.assertEqual(self._followup_count(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
