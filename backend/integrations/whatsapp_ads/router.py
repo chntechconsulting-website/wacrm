@@ -170,7 +170,15 @@ def _apply_filters(
         elif st in {"ASSIGNED"}:
             query = query.filter(Lead.status == "ASSIGNED")
         elif st in {"WON", "CONVERTED"}:
-            query = query.filter(Lead.status.in_(["WON", "CONVERTED"]))
+            # A deal handed to Support is still a won deal, so the Won filter
+            # must return the same population its counter reports.
+            query = query.filter(Lead.status.in_([
+                "WON",
+                "CONVERTED",
+                "CONVERTED_TO_SUPPORT",
+                "CONVERTED TO SUPPORT",
+                "CONVERTED-TO-SUPPORT",
+            ]))
         elif st in {"TRIAL", "TRIAL_LEAD", "TRIAL LEAD"}:
             query = query.filter(Lead.status.in_(["TRIAL", "TRIAL LEAD", "TRIAL_LEAD"]))
         elif st in {"CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT", "CONVERTED-TO-SUPPORT"}:

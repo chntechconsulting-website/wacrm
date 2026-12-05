@@ -951,6 +951,56 @@ def empty_leads_response(page: Optional[int], page_size: Optional[int], skip: in
     return leads_page_response(0, [], eff_page, eff_page_size)
 
 
+def apply_lead_status_filter(query, status_filter: Optional[str]):
+    """Apply the canonical status aliases shared by the Leads list endpoints.
+
+    ``WON`` deliberately includes ``CONVERTED_TO_SUPPORT``: a converted deal is
+    still a won deal for Sales reporting, so the Won tab/filter must return the
+    same population its counter reports. The explicit
+    ``CONVERTED_TO_SUPPORT`` filter remains available to narrow the list to
+    deals that have already been handed to Support.
+    """
+    eff_status = (status_filter or "").strip()
+    if not eff_status or eff_status.upper() == "ALL":
+        return query
+
+    st_clean = eff_status.upper()
+    if st_clean in ["RE-INQUIRY", "REINQUIRY"]:
+        query = query.filter(or_(Lead.status == "RE-INQUIRY", Lead.is_reinquiry == True))
+    elif st_clean in ["NEW", "NEW LEAD", "NEW_LEAD"]:
+        query = query.filter(or_(Lead.status == "NEW", Lead.status == "NEW LEAD", Lead.status == "NEW_LEAD"))
+    elif st_clean in ["IN_PROGRESS", "IN PROGRESS"]:
+        query = query.filter(or_(Lead.status == "IN_PROGRESS", Lead.status == "IN PROGRESS", Lead.status == "CONTACTED", Lead.status == "INTERESTED"))
+    elif st_clean in ["TRIAL", "TRIAL_LEAD", "TRIAL LEAD"]:
+        query = query.filter(or_(Lead.status == "TRIAL", Lead.status == "TRIAL LEAD", Lead.status == "TRIAL_LEAD"))
+    elif st_clean in ["CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT", "CONVERTED-TO-SUPPORT"]:
+        query = query.filter(or_(
+            Lead.status == "CONVERTED_TO_SUPPORT",
+            Lead.status == "CONVERTED TO SUPPORT",
+            Lead.status == "CONVERTED-TO-SUPPORT"
+        ))
+    elif st_clean in ["WON", "CONVERTED"]:
+        query = query.filter(or_(
+            Lead.status == "WON",
+            Lead.status == "CONVERTED",
+            Lead.status == "Won",
+            Lead.status == "CONVERTED_TO_SUPPORT",
+            Lead.status == "CONVERTED TO SUPPORT",
+            Lead.status == "CONVERTED-TO-SUPPORT",
+        ))
+    elif st_clean in ["FOLLOW-UP", "FOLLOW_UP"]:
+        query = query.filter(or_(Lead.status == "FOLLOW-UP", Lead.status == "FOLLOW_UP"))
+    elif st_clean in ["DEMO", "MEETING", "DEMO / MEETING", "DEMO/MEETING"]:
+        query = query.filter(or_(Lead.status == "DEMO / MEETING", Lead.status == "DEMO", Lead.status == "MEETING"))
+    elif st_clean in ["RNR", "RINGING_NO_RESPONSE", "RINGING NO RESPONSE"]:
+        query = query.filter(or_(Lead.status == "RNR", Lead.status == "RINGING NO RESPONSE", Lead.status == "RINGING_NO_RESPONSE"))
+    elif st_clean in ["JUNK", "SPAM", "INVALID"]:
+        query = query.filter(or_(Lead.status == "JUNK", Lead.status == "SPAM", Lead.status == "INVALID"))
+    else:
+        query = query.filter(Lead.status.ilike(eff_status))
+    return query
+
+
 @router.get("")
 @router.get("/")
 def list_leads(
@@ -1060,35 +1110,7 @@ def list_leads(
             )
         query = query.filter(or_(*conditions))
 
-    eff_status = status_filter or status_val
-    if eff_status and eff_status.upper() != "ALL":
-        st_clean = eff_status.strip().upper()
-        if st_clean in ["RE-INQUIRY", "REINQUIRY"]:
-            query = query.filter(or_(Lead.status == "RE-INQUIRY", Lead.is_reinquiry == True))
-        elif st_clean in ["NEW", "NEW LEAD", "NEW_LEAD"]:
-            query = query.filter(or_(Lead.status == "NEW", Lead.status == "NEW LEAD", Lead.status == "NEW_LEAD"))
-        elif st_clean in ["IN_PROGRESS", "IN PROGRESS"]:
-            query = query.filter(or_(Lead.status == "IN_PROGRESS", Lead.status == "IN PROGRESS", Lead.status == "CONTACTED", Lead.status == "INTERESTED"))
-        elif st_clean in ["TRIAL", "TRIAL_LEAD", "TRIAL LEAD"]:
-            query = query.filter(or_(Lead.status == "TRIAL", Lead.status == "TRIAL LEAD", Lead.status == "TRIAL_LEAD"))
-        elif st_clean in ["CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT", "CONVERTED-TO-SUPPORT"]:
-            query = query.filter(or_(
-                Lead.status == "CONVERTED_TO_SUPPORT",
-                Lead.status == "CONVERTED TO SUPPORT",
-                Lead.status == "CONVERTED-TO-SUPPORT"
-            ))
-        elif st_clean in ["WON", "CONVERTED"]:
-            query = query.filter(or_(Lead.status == "WON", Lead.status == "CONVERTED"))
-        elif st_clean in ["FOLLOW-UP", "FOLLOW_UP"]:
-            query = query.filter(or_(Lead.status == "FOLLOW-UP", Lead.status == "FOLLOW_UP"))
-        elif st_clean in ["DEMO", "MEETING", "DEMO / MEETING", "DEMO/MEETING"]:
-            query = query.filter(or_(Lead.status == "DEMO / MEETING", Lead.status == "DEMO", Lead.status == "MEETING"))
-        elif st_clean in ["RNR", "RINGING_NO_RESPONSE", "RINGING NO RESPONSE"]:
-            query = query.filter(or_(Lead.status == "RNR", Lead.status == "RINGING NO RESPONSE", Lead.status == "RINGING_NO_RESPONSE"))
-        elif st_clean in ["JUNK", "SPAM", "INVALID"]:
-            query = query.filter(or_(Lead.status == "JUNK", Lead.status == "SPAM", Lead.status == "INVALID"))
-        else:
-            query = query.filter(Lead.status.ilike(eff_status.strip()))
+    query = apply_lead_status_filter(query, status_filter or status_val)
 
     if is_reinquiry_filter is not None:
         query = query.filter(Lead.is_reinquiry == is_reinquiry_filter)
@@ -1426,8 +1448,7 @@ def list_my_leads(
             )
         query = query.filter(or_(*conditions))
 
-    if status_filter:
-        query = query.filter(Lead.status == status_filter)
+    query = apply_lead_status_filter(query, status_filter)
 
     if source_filter:
         src_upper = source_filter.strip().upper()

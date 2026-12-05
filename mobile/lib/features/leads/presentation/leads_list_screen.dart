@@ -878,7 +878,13 @@ class _LeadsListScreenState extends State<LeadsListScreen> {
                       if (key == 'NEW') return s.contains('NEW');
                       if (key == 'IN_PROGRESS') return s.contains('PROGRESS') || s == 'CONTACTED' || s == 'INTERESTED';
                       if (key == 'HOT') return (l.priority?.toUpperCase() == 'HOT' || l.priority?.toUpperCase() == 'HIGH' || l.rating?.toUpperCase() == 'HOT');
-                      if (key == 'WON') return s == 'WON' || s == 'CONVERTED';
+                      if (key == 'WON') {
+                        return s == 'WON' ||
+                            s == 'CONVERTED' ||
+                            s == 'CONVERTED_TO_SUPPORT' ||
+                            s == 'CONVERTED TO SUPPORT' ||
+                            s == 'CONVERTED-TO-SUPPORT';
+                      }
                       return s == key;
                     }).length);
 
