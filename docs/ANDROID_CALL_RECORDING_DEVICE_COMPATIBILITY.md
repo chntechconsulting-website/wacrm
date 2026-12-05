@@ -152,6 +152,10 @@ so WACRM can scan it automatically for this and later calls. **Choose a
 recording file** (SAF) and the OEM recorder's share action remain available as
 one-off paths. This is a device limitation, not an upload failure.
 
+Vivo Funtouch/OriginOS (including Android 11) usually writes to
+`Internal storage/Record/CallRecord`; selecting either `CallRecord` or its
+parent `Record` works because the scanner includes one subfolder level.
+
 Backing out of the system file picker or folder picker is treated as a
 cancellation and does not show a “no recording found” error.
 

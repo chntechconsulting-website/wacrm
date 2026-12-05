@@ -375,6 +375,14 @@ class MobileCallRecordingManager(
                         "recorder share action."
                 )
             }
+            if (family == "VIVO") {
+                add(
+                    "Vivo Funtouch/OriginOS typically stores call recordings " +
+                        "in Record/CallRecord. Choose that folder (or its parent " +
+                        "Record) through Import recording → Choose recordings " +
+                        "folder so later calls are scanned automatically."
+                )
+            }
             if (recorderPackages.isEmpty()) {
                 add("No known OEM recorder app was detected on this device.")
             }
