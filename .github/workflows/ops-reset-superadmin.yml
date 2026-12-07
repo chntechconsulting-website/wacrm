@@ -1,0 +1,32 @@
+name: Reset Super Admin
+
+# Temporary operator workflow. Dispatched manually once, then removed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reset:
+    name: Reset live Super Admin password
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reset password
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 5m
+          envs: SUPERADMIN_TEMP_PASSWORD
+          script: |
+            set -eu
+            cd /opt/wacrm/backend
+            echo "=== bootstrap defaults ==="
+            grep -E '^SUPERADMIN_BOOTSTRAP_(USERNAME|EMAIL)=' .env 2>/dev/null || true
+            echo "=== reset ==="
+            ./venv/bin/python scripts/bootstrap_superadmin.py --reset-password --no-force-change --password "$SUPERADMIN_TEMP_PASSWORD"
+        env:
+          SUPERADMIN_TEMP_PASSWORD: ${{ secrets.SUPERADMIN_TEMP_PASSWORD }}
