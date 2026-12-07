@@ -1,0 +1,49 @@
+name: Diagnose Admin Host
+
+# Temporary read-only diagnostic for the live Caddy configuration.
+# Dispatched manually against a non-main branch so the normal deploy workflow
+# is not triggered.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Inspect live Caddy and admin host
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read live server state
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 5m
+          script: |
+            echo "=== HOST ==="
+            hostname || true
+            whoami || true
+            echo "=== SUDO ==="
+            if sudo -n true 2>/dev/null; then echo "passwordless sudo: YES"; else echo "passwordless sudo: NO"; fi
+            echo "=== CADDY SERVICE ==="
+            systemctl is-active caddy 2>/dev/null || true
+            command -v caddy 2>/dev/null || true
+            echo "=== CADDYFILES ==="
+            for f in /etc/caddy/Caddyfile /etc/caddy/caddyfile /opt/wacrm/Caddyfile /srv/Caddyfile; do
+              if [ -f "$f" ]; then echo "FOUND $f"; fi
+            done
+            echo "=== ADMIN REFERENCES ==="
+            sudo -n grep -n "admin.wapluscrm.in" /etc/caddy/Caddyfile 2>/dev/null || echo "no admin reference or cannot read"
+            echo "=== SITE BLOCKS / ROOTS / TLS ==="
+            sudo -n grep -nE "^[^[:space:]#].*\{|^[[:space:]]*root |^[[:space:]]*tls |reverse_proxy |admin.wapluscrm" /etc/caddy/Caddyfile 2>/dev/null | head -120 || true
+            echo "=== ADMIN BUILD ==="
+            ls -l /opt/wacrm/frontend/dist/admin.html 2>/dev/null || true
+            ls -l /var/www/wacrm/frontend/dist/admin.html 2>/dev/null || true
+            find /opt /var/www /srv -maxdepth 5 -name admin.html 2>/dev/null | head -20 || true
+            echo "=== CADDY LOGS ==="
+            sudo -n journalctl -u caddy --no-pager -n 400 2>/dev/null | grep -iE "admin|certificate|acme|tls|error" | tail -80 || true
+            echo "=== CADDY ADAPT CHECK ==="
+            sudo -n caddy adapt --config /etc/caddy/Caddyfile --pretty 2>/dev/null | grep -n "admin.wapluscrm.in" | head -20 || echo "adapt check did not find admin host"
