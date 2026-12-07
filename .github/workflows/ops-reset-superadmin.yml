@@ -66,13 +66,56 @@ jobs:
             if not password:
                 raise SystemExit("empty password file")
 
-            sys.argv = [
-                "bootstrap_superadmin.py",
-                "--reset-password",
-                "--no-force-change",
-                "--password",
-                password,
-            ]
+            from database import SessionLocal
+            from models.platform import SuperAdmin
+
+            db = SessionLocal()
+            try:
+                admins = db.query(SuperAdmin).order_by(SuperAdmin.id).all()
+                summary = [
+                    "ADMIN id=%s username=%s email=%s active=%s totp=%s must_change=%s"
+                    % (
+                        admin.id,
+                        admin.username,
+                        admin.email,
+                        admin.is_active,
+                        admin.totp_enabled,
+                        admin.must_change_password,
+                    )
+                    for admin in admins
+                ]
+                usernames = [admin.username for admin in admins]
+            finally:
+                db.close()
+
+            print("\n".join(summary) if summary else "ADMIN none")
+
+            if len(usernames) == 1:
+                args = [
+                    "bootstrap_superadmin.py",
+                    "--reset-password",
+                    "--no-force-change",
+                    "--password",
+                    password,
+                    "--username",
+                    usernames[0],
+                ]
+            elif len(usernames) == 0:
+                args = [
+                    "bootstrap_superadmin.py",
+                    "--reset-password",
+                    "--no-force-change",
+                    "--password",
+                    password,
+                    "--username",
+                    "superadmin",
+                    "--email",
+                    "superadmin@wapluscrm.in",
+                ]
+            else:
+                raise SystemExit("multiple Super Admins found; refusing to guess")
+
+            sys.argv = args
             output = io.StringIO()
             with redirect_stdout(output), redirect_stderr(output):
                 import bootstrap_superadmin
