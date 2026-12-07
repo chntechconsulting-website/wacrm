@@ -26,6 +26,10 @@ class EmployeeUpdate(BaseModel):
 class EmployeeOut(EmployeeBase):
     id: int
     user_id: Optional[int] = None
+    # Reporting relationship. Team-facing screens (e.g. manager Call Logs
+    # filters) use this to resolve a manager's team members client-side.
+    manager_id: Optional[int] = None
+    reporting_manager_id: Optional[int] = None
     photo_url: Optional[str] = None
     created_at: datetime
     updated_at: datetime
