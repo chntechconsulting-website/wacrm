@@ -47,3 +47,15 @@ jobs:
             sudo -n journalctl -u caddy --no-pager -n 400 2>/dev/null | grep -iE "admin|certificate|acme|tls|error" | tail -80 || true
             echo "=== CADDY ADAPT CHECK ==="
             sudo -n caddy adapt --config /etc/caddy/Caddyfile --pretty 2>/dev/null | grep -n "admin.wapluscrm.in" | head -20 || echo "adapt check did not find admin host"
+            echo "=== IDENTITY / GROUPS ==="
+            id || true
+            echo "=== SUDO ALLOWED COMMANDS ==="
+            sudo -n -l 2>&1 || true
+            echo "=== CADDYFILE PERMISSIONS ==="
+            ls -ld /etc/caddy /etc/caddy/Caddyfile 2>&1 || true
+            echo "=== DEPLOY SCRIPT PERMISSIONS ==="
+            ls -l /usr/local/sbin/wacrm-deploy 2>&1 || true
+            echo "=== DEPLOY SCRIPT CONTENT ==="
+            sed -n '1,320p' /usr/local/sbin/wacrm-deploy 2>&1 || true
+            echo "=== CADDY SYSTEMD UNIT ==="
+            systemctl cat caddy 2>&1 | head -100 || true
