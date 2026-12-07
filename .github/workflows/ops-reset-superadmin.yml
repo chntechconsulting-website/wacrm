@@ -56,6 +56,7 @@ jobs:
             from contextlib import redirect_stderr, redirect_stdout
 
             sys.path.insert(0, "/opt/wacrm/backend")
+            sys.path.insert(0, "/opt/wacrm/backend/scripts")
             with open(os.environ["WACRM_SA_PW_FILE"]) as f:
                 password = f.read().strip()
             if not password:
@@ -85,6 +86,7 @@ jobs:
                 try:
                     with open(LOG, "a") as f:
                         f.write(str(message) + "\n")
+                    os.chmod(LOG, 0o644)
                 except Exception:
                     pass
 
