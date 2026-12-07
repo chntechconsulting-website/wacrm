@@ -1,0 +1,42 @@
+name: Diagnose Admin 403
+
+# Temporary read-only operator workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    name: Inspect admin host and Caddy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read live server state
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 5m
+          script: |
+            set -eu
+            echo "=== IDENTITY ==="
+            id
+            echo "=== ADMIN FILE PATH ==="
+            namei -l /opt/wacrm/frontend/dist/admin.html 2>&1 || true
+            echo "=== ADMIN FILE STAT ==="
+            stat -c '%U %G %a %s %n' /opt/wacrm/frontend/dist/admin.html /opt/wacrm/frontend/dist/index.html /opt/wacrm/frontend/dist 2>&1 || true
+            echo "=== CADDYFILE ==="
+            cat /etc/caddy/Caddyfile 2>&1 || true
+            echo "=== CADDY SERVICE ==="
+            systemctl status caddy --no-pager -l 2>&1 | tail -20 || true
+            echo "=== CADDY LOG ==="
+            sudo -n journalctl -u caddy -n 100 --no-pager 2>&1 | tail -100 || true
+            echo "=== LOCAL HTTPS ==="
+            curl -sS -D - -o /dev/null --resolve admin.wapluscrm.in:443:127.0.0.1 https://admin.wapluscrm.in/ 2>&1 || true
+            echo "=== LOCAL HTTP ==="
+            curl -sS -D - -o /dev/null --resolve admin.wapluscrm.in:80:127.0.0.1 http://admin.wapluscrm.in/ 2>&1 || true
+            echo "=== CADDY ADMIN API ==="
+            curl -s http://localhost:2019/config/ 2>&1 | head -c 3000 || true
