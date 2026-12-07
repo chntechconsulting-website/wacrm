@@ -1,0 +1,47 @@
+# ==============================================================================
+# WA!CRM Platform Console - admin.wapluscrm.in
+# ==============================================================================
+# This is the block applied in /etc/caddy/Caddyfile on the live production
+# server on 2026-12-07. Production runs Caddy, so the nginx/ templates have no
+# effect there.
+#
+# Caddy obtains the Let's Encrypt certificate automatically once the DNS A
+# record for admin.wapluscrm.in points at the server and ports 80/443 are open.
+#
+# This vhost intentionally serves ONLY the Super Admin SPA. It never serves the
+# company CRM index.html, tenant uploads, webhooks or WebSockets.
+#
+# To apply on another server, append this block to /etc/caddy/Caddyfile, then:
+#
+#   sudo caddy validate --config /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy
+#
+# Verify:
+#
+#   curl -I https://admin.wapluscrm.in/             # 200
+#   curl -I https://admin.wapluscrm.in/companies    # 200 (SPA fallback)
+#   curl -I https://admin.wapluscrm.in/api/auth/me  # 404
+#   curl -I https://admin.wapluscrm.in/api/superadmin/auth/me  # 401
+# ==============================================================================
+
+admin.wapluscrm.in {
+	encode gzip
+
+	# Platform API only. Company CRM routes are not proxied on this domain.
+	handle /api/superadmin/* {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	# Explicitly deny every other API namespace on the admin domain.
+	handle /api/* {
+		respond 404
+	}
+
+	# Serve the Super Admin shell for the root and every client-side route.
+	# The frontend host guard still rejects unknown hosts and routes.
+	handle {
+		root * /opt/wacrm/frontend/dist
+		try_files {path} /admin.html
+		file_server
+	}
+}

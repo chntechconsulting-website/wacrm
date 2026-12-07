@@ -1,8 +1,9 @@
 # WA!CRM Super Admin Portal — Deployment Runbook
 
-**Status:** implementation artifacts are prepared locally. Nothing in this
-document has been applied. DNS, TLS certificates, Nginx reloads, database
-migrations and service restarts require explicit owner approval.
+**Status:** the platform console is live at `https://admin.wapluscrm.in`
+(verified 2026-12-07). The Caddy site block in `caddy/admin_vhost.caddy` is
+applied in `/etc/caddy/Caddyfile` on the production server. The `nginx/` files
+remain templates for an Nginx host and are not used in production.
 
 **Targets**
 
@@ -190,7 +191,59 @@ first issuance.
 
 ---
 
-## 7. Nginx
+## 7. Reverse proxy
+
+Production currently runs **Caddy**, not Nginx (live responses carry
+`Server: Caddy`). The `nginx/` files are templates for an Nginx host and have
+no effect on the current server. Use `caddy/admin_vhost.caddy` instead.
+
+### 7a. Caddy (current production)
+
+The live server already has the block from `caddy/admin_vhost.caddy` in
+`/etc/caddy/Caddyfile`; it was applied and verified on 2026-12-07. The file is
+kept in the repository so a rebuild or migration can reproduce it.
+
+1. Append the `admin.wapluscrm.in` block from `caddy/admin_vhost.caddy` to
+   `/etc/caddy/Caddyfile`. Adjust `root` to the live `frontend/dist` path.
+2. Validate and reload:
+
+```bash
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+```
+
+3. Watch certificate issuance on the first request:
+
+```bash
+sudo journalctl -u caddy -f
+```
+
+Caddy obtains the Let's Encrypt certificate automatically once the DNS `A`
+record points at the server and ports 80/443 are reachable. After the
+certificate is issued:
+
+```bash
+curl -I https://admin.wapluscrm.in/             # 200
+curl -I https://admin.wapluscrm.in/companies    # 200 (SPA fallback)
+curl -I https://admin.wapluscrm.in/api/auth/me  # 404
+```
+
+Verified on the live server on 2026-12-07:
+
+| Check | Result |
+|---|---|
+| `https://admin.wapluscrm.in/` | `200` |
+| `https://admin.wapluscrm.in/companies` | `200` |
+| `https://admin.wapluscrm.in/api/auth/me` | `404` |
+| `https://admin.wapluscrm.in/api/superadmin/auth/me` | `401` |
+| `https://wapluscrm.in/` | `200` |
+| Certificate | `CN=admin.wapluscrm.in`, Let's Encrypt, valid to 2027-03-07 |
+
+If the host already has a site block, remove any stale `tls` directive that
+points at a certificate path that does not exist; let Caddy manage the
+certificate.
+
+### 7b. Nginx (template only)
 
 1. Copy `nginx/admin_vhost.conf` into the Nginx `conf.d`/`sites-available`
    directory (or include it from the existing `http {}` block).
