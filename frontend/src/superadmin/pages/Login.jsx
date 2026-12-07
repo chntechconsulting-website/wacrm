@@ -3,10 +3,12 @@ import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowRight,
+  Check,
   CheckCircle2,
   Eye,
   EyeOff,
   Fingerprint,
+  Globe,
   KeyRound,
   Lock,
   Mail,
@@ -17,6 +19,7 @@ import {
 import { useAdminAuth } from '../AuthContext';
 import api, { getErrorMessage } from '../api';
 import { Modal } from '../components/UI';
+import './Login.css';
 
 const Login = () => {
   const {
@@ -122,20 +125,31 @@ const Login = () => {
 
   return (
     <div className="sa-login-page">
+      <div className="sa-login-backdrop-grid" aria-hidden="true" />
+
       <div className="sa-login-container">
         {/* Left Side: Brand & Showcase */}
-        <div className="sa-login-showcase">
-          <div className="sa-showcase-bg-pattern" />
+        <aside className="sa-login-showcase">
+          <div className="sa-showcase-bg-pattern" aria-hidden="true" />
+          <div className="sa-showcase-glow" aria-hidden="true" />
+
           <div className="sa-showcase-content">
-            <div className="sa-brand sa-brand-login">
-              <div className="sa-brand-mark sa-brand-mark-lg">
-                <span>WA</span>
-                <i className="sa-brand-bang">!</i>
+            <div className="sa-showcase-topbar">
+              <div className="sa-brand sa-brand-login">
+                <div className="sa-brand-mark sa-brand-mark-lg">
+                  <span>WA</span>
+                  <i className="sa-brand-bang">!</i>
+                </div>
+                <div className="sa-brand-text">
+                  <strong>WA!CRM</strong>
+                  <span className="sa-brand-sub">Platform Console</span>
+                </div>
               </div>
-              <div className="sa-brand-text">
-                <strong>WA!CRM</strong>
-                <span className="sa-brand-sub">Platform Console</span>
-              </div>
+
+              <span className="sa-showcase-status">
+                <span className="sa-showcase-status-dot" aria-hidden="true" />
+                Control Plane
+              </span>
             </div>
 
             <div className="sa-showcase-hero">
@@ -143,7 +157,11 @@ const Login = () => {
                 <Sparkles size={13} />
                 <span>Super Admin Portal</span>
               </span>
-              <h2>Enterprise Multi-Tenant Administration</h2>
+              <h1>
+                Enterprise Multi-Tenant
+                <br />
+                Administration
+              </h1>
               <p>
                 Centralized control plane for provisioning companies, managing
                 subscriptions, monitoring platform resource limits, and inspecting
@@ -179,14 +197,18 @@ const Login = () => {
             </div>
 
             <div className="sa-showcase-target">
-              <span>Target Domain:</span>
-              <code>admin.wapluscrm.in</code>
+              <div className="sa-showcase-domain-wrap">
+                <Globe size={13} aria-hidden="true" />
+                <span>Target Domain</span>
+                <code>admin.wapluscrm.in</code>
+              </div>
+              <span className="sa-showcase-env-tag">Zero-Trust Auth</span>
             </div>
           </div>
-        </div>
+        </aside>
 
         {/* Right Side: Login Form */}
-        <div className="sa-login-form-pane">
+        <main className="sa-login-form-pane">
           <div className="sa-login-card">
             {/* Mobile Brand */}
             <div className="sa-mobile-brand">
@@ -214,14 +236,16 @@ const Login = () => {
             </div>
 
             {!twoFactorChallenge ? (
-              <div className="sa-demo-callout">
-                <div className="sa-demo-callout-text">
+              <div className="sa-security-callout">
+                <div className="sa-security-callout-icon" aria-hidden="true">
+                  <ShieldCheck size={18} />
+                </div>
+                <div className="sa-security-callout-text">
                   <strong>Protected platform console</strong>
                   <span>
                     Sign-in attempts, sessions and platform actions are audited.
                   </span>
                 </div>
-                <ShieldCheck size={20} />
               </div>
             ) : null}
 
@@ -237,7 +261,7 @@ const Login = () => {
                 <div className="sa-field">
                   <label htmlFor="sa-login">Username or email</label>
                   <div className="sa-input-wrap">
-                    <span className="sa-input-icon">
+                    <span className="sa-input-icon" aria-hidden="true">
                       <User size={16} />
                     </span>
                     <input
@@ -265,7 +289,7 @@ const Login = () => {
                     </button>
                   </div>
                   <div className="sa-input-wrap">
-                    <span className="sa-input-icon">
+                    <span className="sa-input-icon" aria-hidden="true">
                       <Lock size={16} />
                     </span>
                     <input
@@ -292,16 +316,20 @@ const Login = () => {
                   <label className="sa-checkbox-label">
                     <input
                       type="checkbox"
+                      className="sa-checkbox-input"
                       checked={rememberMe}
                       onChange={(e) => setRememberMe(e.target.checked)}
                     />
+                    <span className="sa-checkbox-box" aria-hidden="true">
+                      {rememberMe ? <Check size={11} strokeWidth={3} /> : null}
+                    </span>
                     <span>Remember this device for 30 days</span>
                   </label>
                 </div>
 
                 <button
                   type="submit"
-                  className="sa-btn sa-btn-primary sa-btn-block sa-btn-lg"
+                  className="sa-btn sa-btn-block sa-login-submit"
                   disabled={submitting}
                 >
                   {submitting ? (
@@ -309,7 +337,7 @@ const Login = () => {
                   ) : (
                     <>
                       <span>Sign In to Super Admin</span>
-                      <ArrowRight size={16} />
+                      <ArrowRight size={16} className="sa-login-submit-arrow" />
                     </>
                   )}
                 </button>
@@ -317,7 +345,7 @@ const Login = () => {
             ) : (
               <form onSubmit={handleVerify} className="sa-form">
                 {challengeExpiresIn ? (
-                  <p className="sa-modal-text">
+                  <p className="sa-2fa-expiry">
                     This challenge expires in {challengeExpiresIn} minute
                     {challengeExpiresIn === 1 ? '' : 's'}.
                   </p>
@@ -325,11 +353,12 @@ const Login = () => {
                 <div className="sa-field">
                   <label htmlFor="sa-2fa-code">Authenticator code</label>
                   <div className="sa-input-wrap">
-                    <span className="sa-input-icon">
+                    <span className="sa-input-icon" aria-hidden="true">
                       <KeyRound size={16} />
                     </span>
                     <input
                       id="sa-2fa-code"
+                      className="sa-code-input"
                       type="text"
                       inputMode="numeric"
                       pattern="[0-9]*"
@@ -345,7 +374,7 @@ const Login = () => {
                 </div>
                 <button
                   type="submit"
-                  className="sa-btn sa-btn-primary sa-btn-block sa-btn-lg"
+                  className="sa-btn sa-btn-block sa-login-submit"
                   disabled={submitting || code.length < 6}
                 >
                   {submitting ? (
@@ -353,7 +382,7 @@ const Login = () => {
                   ) : (
                     <>
                       <span>Verify and continue</span>
-                      <ArrowRight size={16} />
+                      <ArrowRight size={16} className="sa-login-submit-arrow" />
                     </>
                   )}
                 </button>
@@ -371,13 +400,13 @@ const Login = () => {
             <div className="sa-login-footer">
               <div className="sa-login-security-badges">
                 <span title="TLS encrypted session">
-                  <ShieldCheck size={14} /> TLS
+                  <ShieldCheck size={13} /> TLS
                 </span>
                 <span title="Separate Super Admin identity">
-                  <KeyRound size={14} /> Isolated identity
+                  <KeyRound size={13} /> Isolated identity
                 </span>
                 <span title="Append-only audit trail">
-                  <CheckCircle2 size={14} /> Audited
+                  <CheckCircle2 size={13} /> Audited
                 </span>
               </div>
               <p>© 2026 WA!CRM Enterprise Platform · All Rights Reserved.</p>
@@ -387,7 +416,7 @@ const Login = () => {
               </small>
             </div>
           </div>
-        </div>
+        </main>
       </div>
 
       <Modal
@@ -409,12 +438,13 @@ const Login = () => {
               </div>
             ) : null}
             <div className="sa-field">
-              <label>Username or email</label>
+              <label htmlFor="sa-forgot-login">Username or email</label>
               <div className="sa-input-wrap">
-                <span className="sa-input-icon">
+                <span className="sa-input-icon" aria-hidden="true">
                   <Mail size={16} />
                 </span>
                 <input
+                  id="sa-forgot-login"
                   type="text"
                   required
                   value={forgotLogin}
