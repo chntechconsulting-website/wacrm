@@ -1,6 +1,7 @@
 from sqlalchemy import Column, Integer, String, Text, Date, DateTime, ForeignKey, Boolean, Float, Index, JSON
 from sqlalchemy.orm import relationship
 from datetime import datetime
+from typing import Optional
 from database import Base
 from models.tenant import TenantMixin
 
@@ -205,7 +206,18 @@ class AutoAssignConfig(TenantMixin, Base):
     waiting_time_minutes = Column(Integer, default=60, nullable=False)  # Configurable: 15, 30, 60, 120, etc.
     assignment_method = Column(String(50), default="LEAST_ASSIGNED", nullable=False)  # LEAST_ASSIGNED, ROUND_ROBIN, HIERARCHICAL
     eligible_roles = Column(String(100), default="SALES_EXECUTIVE,SALES_MANAGER", nullable=False)
+    # When set, every new WhatsApp / WhatsApp Ads lead is routed to this
+    # employee instead of the auto-assignment strategy above.
+    whatsapp_assignee_id = Column(Integer, ForeignKey("employees.id"), nullable=True)
     working_hours_enabled = Column(Boolean, default=False, nullable=False)
     working_hours_start = Column(String(10), default="09:00", nullable=False)
     working_hours_end = Column(String(10), default="18:00", nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    whatsapp_assignee = relationship(
+        "Employee", foreign_keys=[whatsapp_assignee_id]
+    )
+
+    @property
+    def whatsapp_assignee_name(self) -> Optional[str]:
+        return self.whatsapp_assignee.name if self.whatsapp_assignee else None

@@ -415,14 +415,7 @@ class WhatsAppAdLeadService:
 
         # Apply the existing assignment configuration to the new/unassigned
         # lead. No global scheduler run is triggered for a single enquiry.
-        assignee = assign_lead_immediately(
-            db,
-            lead,
-            notes=(
-                "Auto-assigned immediately on WhatsApp Ad enquiry using "
-                "the configured assignment strategy."
-            ),
-        )
+        assignee = assign_lead_immediately(db, lead)
 
         resolution_status = "PENDING" if source_id else "SKIPPED"
         attribution = WhatsAppAdAttribution(

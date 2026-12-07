@@ -511,6 +511,45 @@ class WhatsAppAdLeadTests(unittest.TestCase):
         finally:
             db.close()
 
+    def test_inbox_lead_prefers_dedicated_whatsapp_owner(self):
+        self.create_user_and_employee(
+            "SALES_EXECUTIVE", "exec.inbox.normal", "Inbox Executive"
+        )
+        _, owner_id = self.create_user_and_employee(
+            "SALES_MANAGER", "gowtham.inbox", "Gowtham"
+        )
+        db = self.Session()
+        try:
+            db.add(
+                AutoAssignConfig(
+                    id=1,
+                    enabled=True,
+                    waiting_time_minutes=60,
+                    assignment_method="LEAST_ASSIGNED",
+                    eligible_roles="SALES_EXECUTIVE,SALES_MANAGER",
+                    whatsapp_assignee_id=owner_id,
+                    working_hours_enabled=False,
+                    working_hours_start="09:00",
+                    working_hours_end="18:00",
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+
+        response = self.post_webhook(self.build_payload(include_referral=False))
+        self.assertEqual(response.status_code, 200)
+
+        db = self.Session()
+        try:
+            lead = db.query(Lead).one()
+            conversation = db.query(Conversation).one()
+            self.assertEqual(lead.source, "WHATSAPP")
+            self.assertEqual(lead.assigned_to, owner_id)
+            self.assertEqual(conversation.assigned_to, owner_id)
+        finally:
+            db.close()
+
     def test_existing_formatted_phone_lead_is_reused_for_inbox_conversation(self):
         db = self.Session()
         try:
@@ -763,6 +802,44 @@ class WhatsAppAdLeadTests(unittest.TestCase):
             self.assertTrue(
                 db.query(LeadAssignment).one().assignment_method == "AUTOMATIC"
             )
+        finally:
+            db.close()
+
+    def test_ctwa_lead_prefers_dedicated_whatsapp_owner(self):
+        # The dedicated owner must win over the normal least-assigned pick.
+        self.create_user_and_employee(
+            "SALES_EXECUTIVE", "exec.normal", "Normal Executive"
+        )
+        _, owner_id = self.create_user_and_employee(
+            "SALES_MANAGER", "gowtham.owner", "Gowtham"
+        )
+        db = self.Session()
+        try:
+            db.add(
+                AutoAssignConfig(
+                    id=1,
+                    enabled=True,
+                    waiting_time_minutes=60,
+                    assignment_method="LEAST_ASSIGNED",
+                    eligible_roles="SALES_EXECUTIVE,SALES_MANAGER",
+                    whatsapp_assignee_id=owner_id,
+                    working_hours_enabled=False,
+                    working_hours_start="09:00",
+                    working_hours_end="18:00",
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+
+        response = self.post_webhook(self.build_payload())
+        self.assertEqual(response.status_code, 200)
+
+        db = self.Session()
+        try:
+            lead = db.query(Lead).one()
+            self.assertEqual(lead.assigned_to, owner_id)
+            self.assertEqual(lead.status, "ASSIGNED")
         finally:
             db.close()
 

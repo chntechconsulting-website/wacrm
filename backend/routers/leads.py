@@ -4799,12 +4799,30 @@ def update_auto_assign_config(
     )
     cfg = get_or_create_auto_assign_config(db)
 
+    if config_in.whatsapp_assignee_id is not None:
+        whatsapp_owner = (
+            db.query(Employee)
+            .filter(Employee.id == config_in.whatsapp_assignee_id)
+            .first()
+        )
+        if whatsapp_owner is None:
+            raise HTTPException(
+                status_code=404,
+                detail="The selected WhatsApp lead owner does not exist.",
+            )
+        if whatsapp_owner.status != "ACTIVE":
+            raise HTTPException(
+                status_code=400,
+                detail="The selected WhatsApp lead owner must be an active employee.",
+            )
+
     cfg.enabled = config_in.enabled
     cfg.waiting_time_minutes = max(1, config_in.waiting_time_minutes)
     cfg.assignment_method = config_in.assignment_method
     cfg.eligible_roles = ",".join(
         normalize_eligible_roles(config_in.eligible_roles)
     )
+    cfg.whatsapp_assignee_id = config_in.whatsapp_assignee_id
     cfg.working_hours_enabled = config_in.working_hours_enabled
     cfg.working_hours_start = config_in.working_hours_start
     cfg.working_hours_end = config_in.working_hours_end
@@ -4819,7 +4837,12 @@ def update_auto_assign_config(
         action="UPDATE_AUTO_ASSIGN_CONFIG",
         entity_type="SYSTEM_SETTINGS",
         entity_id=cfg.id,
-        details=f"Admin {current_user.username} updated Auto Lead Assignment config: enabled={cfg.enabled}, waiting_time={cfg.waiting_time_minutes}m, method={cfg.assignment_method}."
+        details=(
+            f"Admin {current_user.username} updated Auto Lead Assignment config: "
+            f"enabled={cfg.enabled}, waiting_time={cfg.waiting_time_minutes}m, "
+            f"method={cfg.assignment_method}, "
+            f"whatsapp_assignee_id={cfg.whatsapp_assignee_id}."
+        )
     )
 
     return cfg

@@ -166,6 +166,31 @@ class WhatsAppService:
                 )
                 return None
 
+        # Route a new WhatsApp enquiry to the dedicated WhatsApp lead owner.
+        # This intentionally also covers an existing-but-unassigned lead that
+        # first reaches the CRM through the WhatsApp inbox. Already owned leads
+        # are never reassigned here.
+        from services.lead_assignment_service import assign_whatsapp_lead_owner
+
+        try:
+            with db.begin_nested():
+                assign_whatsapp_lead_owner(
+                    db,
+                    lead,
+                    notes=(
+                        "Assigned to the dedicated WhatsApp lead owner on "
+                        "inbound WhatsApp conversation."
+                    ),
+                )
+                db.flush()
+        except Exception as exc:
+            logger.error(
+                "Could not apply WhatsApp lead ownership to lead #%s: %s",
+                lead.id,
+                exc,
+                exc_info=True,
+            )
+
         conversation.lead_id = lead.id
         if not conversation.assigned_to and lead.assigned_to:
             conversation.assigned_to = lead.assigned_to

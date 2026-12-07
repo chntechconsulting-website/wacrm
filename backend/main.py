@@ -924,6 +924,25 @@ async def startup_db_client():
             except Exception as ex:
                 print(f"Lead assignments column sync check: {ex}")
 
+            # auto_assign_configs dedicated WhatsApp lead owner. create_all()
+            # does not add columns to an existing table, so older databases
+            # need this explicit, idempotent migration.
+            try:
+                result = conn.execute(text("SHOW COLUMNS FROM auto_assign_configs"))
+                aac_cols = [row[0] for row in result.fetchall()]
+                if "whatsapp_assignee_id" not in aac_cols:
+                    conn.execute(text(
+                        "ALTER TABLE auto_assign_configs "
+                        "ADD COLUMN whatsapp_assignee_id INT NULL"
+                    ))
+                    conn.commit()
+                    print(
+                        "Auto-added missing column 'whatsapp_assignee_id' "
+                        "to 'auto_assign_configs'."
+                    )
+            except Exception as ex:
+                print(f"Auto-assign config column sync check: {ex}")
+
             # excel_import_batches table schema sync for importer audit fields.
             # create_all() does not add columns to an existing table, so these
             # must be added explicitly for databases created before importer

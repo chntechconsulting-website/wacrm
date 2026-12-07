@@ -52,6 +52,7 @@ const SettingsPage = () => {
     waiting_time_minutes: 60,
     assignment_method: 'LEAST_ASSIGNED',
     eligible_roles: 'SALES_EXECUTIVE,SALES_MANAGER',
+    whatsapp_assignee_id: null,
     working_hours_enabled: false,
     working_hours_start: '09:00',
     working_hours_end: '18:00'
@@ -60,6 +61,7 @@ const SettingsPage = () => {
   const [savingAutoConfig, setSavingAutoConfig] = useState(false);
   const [autoConfigSuccess, setAutoConfigSuccess] = useState('');
   const [autoConfigError, setAutoConfigError] = useState('');
+  const [assignableEmployees, setAssignableEmployees] = useState([]);
 
   const [generalSettings, setGeneralSettings] = useState({
     companyName: 'WaCRM Solutions Ltd',
@@ -108,6 +110,15 @@ const SettingsPage = () => {
     }
   };
 
+  const fetchAssignableEmployees = async () => {
+    try {
+      const res = await API.get('/employees?status_filter=ACTIVE');
+      setAssignableEmployees(Array.isArray(res.data) ? res.data : []);
+    } catch (e) {
+      console.error('Failed to load employees for WhatsApp lead ownership:', e);
+    }
+  };
+
   const handleSaveAutoAssignConfig = async (e) => {
     e.preventDefault();
     if (currentUser?.role !== 'ADMIN') {
@@ -138,6 +149,7 @@ const SettingsPage = () => {
   useEffect(() => {
     fetchGeneralSettings();
     fetchAutoAssignConfig();
+    fetchAssignableEmployees();
   }, []);
 
   const handleSave = async (e) => {
@@ -643,7 +655,45 @@ const SettingsPage = () => {
                 </div>
               </div>
 
-              {/* 5. WORKING HOURS CONSTRAINT */}
+              {/* 5. DEDICATED WHATSAPP LEAD OWNER */}
+              <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
+                <label style={{ fontSize: '0.92rem', fontWeight: '700', color: '#0f172a', marginBottom: '4px', display: 'block' }}>
+                  WhatsApp Lead Owner (Dedicated)
+                </label>
+                <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '0 0 14px 0' }}>
+                  Route every new WhatsApp chat and WhatsApp Ads lead directly to one employee. This overrides the
+                  waiting time, strategy, and working-hours rules above for WhatsApp leads only.
+                </p>
+
+                <select
+                  disabled={currentUser?.role !== 'ADMIN'}
+                  value={autoAssignConfig.whatsapp_assignee_id ?? ''}
+                  onChange={(e) => setAutoAssignConfig({
+                    ...autoAssignConfig,
+                    whatsapp_assignee_id: e.target.value ? parseInt(e.target.value, 10) : null,
+                  })}
+                  style={{
+                    width: '100%',
+                    maxWidth: '440px',
+                    cursor: currentUser?.role === 'ADMIN' ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  <option value="">No dedicated owner — use the strategy above</option>
+                  {assignableEmployees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name} ({emp.role})
+                    </option>
+                  ))}
+                </select>
+
+                {autoAssignConfig.whatsapp_assignee_id && (
+                  <p style={{ fontSize: '0.78rem', color: '#15803d', margin: '10px 0 0 0', fontWeight: 600 }}>
+                    New WhatsApp leads will be assigned to this employee immediately, even when auto-assignment is disabled.
+                  </p>
+                )}
+              </div>
+
+              {/* 6. WORKING HOURS CONSTRAINT */}
               <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
                   <div>

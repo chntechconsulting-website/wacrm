@@ -29,6 +29,10 @@ logger = logging.getLogger("lead_assignment")
 # not the legacy EMPLOYEE/MANAGER labels used by the first Settings UI.
 DEFAULT_ELIGIBLE_ROLES = f"{ROLE_SALES_EXECUTIVE},{ROLE_SALES_MANAGER}"
 
+# Lead sources that belong to the WhatsApp channel. Ad enquiries are stored as
+# WHATSAPP_ADS; normal inbox conversations as WHATSAPP.
+WHATSAPP_LEAD_SOURCES = {"WHATSAPP", "WHATSAPP_ADS"}
+
 # Sales statuses that must never receive a new owner. Lead.status is free-form,
 # so historical spellings are listed for the SQL workload filter as well.
 TERMINAL_STATUSES = [
@@ -112,6 +116,54 @@ def get_or_create_auto_assign_config(db: Session) -> AutoAssignConfig:
         db.commit()
         db.refresh(cfg)
     return cfg
+
+
+def _get_auto_assign_config_without_commit(db: Session) -> AutoAssignConfig:
+    """Load (or stage) the tenant config without ending the caller's transaction."""
+    config = db.query(AutoAssignConfig).order_by(AutoAssignConfig.id.asc()).first()
+    if not config:
+        config = _new_auto_assign_config(db)
+        db.add(config)
+        db.flush()
+    return config
+
+
+def is_whatsapp_lead_source(source: Optional[str]) -> bool:
+    """Return True for normal WhatsApp chats and Click-to-WhatsApp ad leads."""
+    normalized = (source or "").strip().upper().replace(" ", "_")
+    return normalized in WHATSAPP_LEAD_SOURCES
+
+
+def get_whatsapp_lead_owner(
+    db: Session, config: AutoAssignConfig
+) -> Optional[Employee]:
+    """Return the configured dedicated WhatsApp lead owner when usable.
+
+    The owner is ignored when the employee is missing, inactive, or linked to a
+    disabled user. Callers then fall back to the normal assignment strategy.
+    """
+    assignee_id = getattr(config, "whatsapp_assignee_id", None)
+    if not assignee_id:
+        return None
+
+    employee = (
+        db.query(Employee)
+        .outerjoin(User, Employee.user_id == User.id)
+        .filter(
+            Employee.id == assignee_id,
+            Employee.status == "ACTIVE",
+            or_(Employee.user_id == None, User.is_active == True),
+        )
+        .first()
+    )
+    if employee is None:
+        logger.warning(
+            "Configured WhatsApp lead owner #%s is missing or inactive; "
+            "falling back to the normal assignment strategy.",
+            assignee_id,
+        )
+    return employee
+
 
 def get_eligible_employees(db: Session, config: AutoAssignConfig) -> List[Employee]:
     """
@@ -197,48 +249,18 @@ def is_within_working_hours(config: AutoAssignConfig) -> bool:
         logger.error(f"Error evaluating working hours: {e}")
         return True
 
-def assign_lead_immediately(
+def _apply_assignment(
     db: Session,
     lead: Lead,
-    notes: Optional[str] = None,
+    assignee: Employee,
+    notes: str,
+    activity_description: str,
     assigned_by: Optional[int] = None,
-) -> Optional[Employee]:
+) -> Employee:
+    """Persist an automatic assignment and its timeline entries.
+
+    The caller owns the transaction; this helper flushes but never commits.
     """
-    Assign one unassigned lead right away using the existing auto-assignment
-    configuration (enabled flag, working hours, eligible roles and method).
-
-    This exists so a real-time webhook (e.g. a Click-to-WhatsApp ad enquiry)
-    can be routed without running the global pending-lead scheduler, which
-    would touch every unassigned lead in the database.
-
-    The caller owns the transaction: this helper flushes but never commits.
-    Returns the selected employee, or None when assignment did not apply.
-    """
-    if lead is None or lead.assigned_to or lead.import_batch_id:
-        # Bulk Excel imports are owned by the importing employee. They are
-        # never eligible for automatic/round-robin assignment, even if a
-        # legacy or corrupted row is missing its owner.
-        return None
-
-    # Do not use get_or_create_auto_assign_config() here: it commits when the
-    # tenant config row is missing, which would break the caller's transaction.
-    config = db.query(AutoAssignConfig).order_by(AutoAssignConfig.id.asc()).first()
-    if not config:
-        config = _new_auto_assign_config(db)
-        db.add(config)
-        db.flush()
-
-    if not config.enabled or not is_within_working_hours(config):
-        return None
-
-    assignee = select_eligible_assignee(db, config)
-    if not assignee:
-        logger.warning(
-            "Could not immediately assign Lead #%s: no eligible employees.",
-            lead.id,
-        )
-        return None
-
     now = datetime.utcnow()
     lead.assigned_to = assignee.id
     lead.assigned_by = assigned_by
@@ -253,9 +275,7 @@ def assign_lead_immediately(
             assigned_by=assigned_by,
             assigned_at=now,
             assignment_method="AUTOMATIC",
-            notes=notes or (
-                f"Auto-assigned immediately using {config.assignment_method} strategy."
-            ),
+            notes=notes,
         )
     )
     db.add(
@@ -263,10 +283,7 @@ def assign_lead_immediately(
             lead_id=lead.id,
             performed_by=None,
             activity_type="AUTO_ASSIGNED",
-            description=(
-                f"System automatically assigned lead to {assignee.name} "
-                "on capture using the configured assignment strategy"
-            ),
+            description=activity_description,
             created_at=now,
         )
     )
@@ -279,6 +296,118 @@ def assign_lead_immediately(
         assignee.name,
     )
     return assignee
+
+
+def assign_whatsapp_lead_owner(
+    db: Session,
+    lead: Lead,
+    notes: Optional[str] = None,
+    assigned_by: Optional[int] = None,
+) -> Optional[Employee]:
+    """Assign a lead only when a dedicated WhatsApp lead owner is configured.
+
+    Used by the real-time WhatsApp inbox. Unlike ``assign_lead_immediately``,
+    this never falls back to the generic strategy, so existing inbox behaviour
+    is unchanged when no dedicated owner has been selected.
+    """
+    if lead is None or lead.assigned_to or lead.import_batch_id:
+        return None
+
+    config = _get_auto_assign_config_without_commit(db)
+    owner = get_whatsapp_lead_owner(db, config)
+    if owner is None:
+        return None
+
+    return _apply_assignment(
+        db,
+        lead,
+        owner,
+        notes=notes or (
+            "Assigned immediately to the dedicated WhatsApp lead owner."
+        ),
+        activity_description=(
+            f"System automatically assigned WhatsApp lead to {owner.name} "
+            "(dedicated WhatsApp lead owner)"
+        ),
+        assigned_by=assigned_by,
+    )
+
+
+def assign_lead_immediately(
+    db: Session,
+    lead: Lead,
+    notes: Optional[str] = None,
+    assigned_by: Optional[int] = None,
+) -> Optional[Employee]:
+    """
+    Assign one unassigned lead right away using the existing auto-assignment
+    configuration (enabled flag, working hours, eligible roles and method).
+
+    WhatsApp leads honour the dedicated WhatsApp lead owner first. That routing
+    is intentional and therefore not blocked by the generic enabled flag or
+    working-hours window. Everything else uses the normal strategy.
+
+    This exists so a real-time webhook (e.g. a Click-to-WhatsApp ad enquiry)
+    can be routed without running the global pending-lead scheduler, which
+    would touch every unassigned lead in the database.
+
+    The caller owns the transaction: this helper flushes but never commits.
+    Returns the selected employee, or None when assignment did not apply.
+    """
+    if lead is None or lead.assigned_to or lead.import_batch_id:
+        # Bulk Excel imports are owned by the importing employee. They are
+        # never eligible for automatic/round-robin assignment, even if a
+        # legacy or corrupted row is missing its owner.
+        return None
+
+    config = _get_auto_assign_config_without_commit(db)
+
+    whatsapp_owner = (
+        get_whatsapp_lead_owner(db, config)
+        if is_whatsapp_lead_source(lead.source)
+        else None
+    )
+
+    if whatsapp_owner:
+        return _apply_assignment(
+            db,
+            lead,
+            whatsapp_owner,
+            notes=notes or (
+                "Assigned immediately to the dedicated WhatsApp lead owner "
+                "on capture."
+            ),
+            activity_description=(
+                f"System automatically assigned WhatsApp lead to "
+                f"{whatsapp_owner.name} (dedicated WhatsApp lead owner)"
+            ),
+            assigned_by=assigned_by,
+        )
+
+    if not config.enabled or not is_within_working_hours(config):
+        return None
+
+    assignee = select_eligible_assignee(db, config)
+    if not assignee:
+        logger.warning(
+            "Could not immediately assign Lead #%s: no eligible employees.",
+            lead.id,
+        )
+        return None
+
+    return _apply_assignment(
+        db,
+        lead,
+        assignee,
+        notes=notes or (
+            f"Auto-assigned immediately using {config.assignment_method} strategy."
+        ),
+        activity_description=(
+            f"System automatically assigned lead to {assignee.name} "
+            "on capture using the configured assignment strategy"
+        ),
+        assigned_by=assigned_by,
+    )
 
 
 def auto_assign_pending_leads(db: Session, override_timeout_minutes: Optional[int] = None) -> int:
@@ -355,6 +484,10 @@ def _auto_assign_pending_leads_for_tenant(
 
     assigned_count = 0
     now = datetime.utcnow()
+    # Legacy WhatsApp leads may still be waiting in the unassigned queue. Route
+    # those to the dedicated owner as well, so the rule also covers leads that
+    # pre-date the setting or were inserted by another integration.
+    whatsapp_owner = get_whatsapp_lead_owner(db, config)
 
     for lead in unassigned_leads:
         # Atomic lock/re-check: ensure lead is still unassigned
@@ -367,7 +500,10 @@ def _auto_assign_pending_leads_for_tenant(
             logger.info(f"Lead #{lead.id} was assigned manually or concurrently. Skipping auto-assignment.")
             continue
 
-        assignee = select_eligible_assignee(db, config)
+        use_whatsapp_owner = bool(
+            whatsapp_owner and is_whatsapp_lead_source(target_lead.source)
+        )
+        assignee = whatsapp_owner if use_whatsapp_owner else select_eligible_assignee(db, config)
         if not assignee:
             logger.warning(f"Could not auto-assign Lead #{lead.id}: No eligible employees available.")
             continue
@@ -383,6 +519,18 @@ def _auto_assign_pending_leads_for_tenant(
         # Format waiting time label
         wait_label = f"{waiting_mins} mins" if waiting_mins < 60 else f"{waiting_mins // 60} hour(s)"
 
+        assignment_notes = (
+            "Auto-assigned to the dedicated WhatsApp lead owner."
+            if use_whatsapp_owner
+            else f"Auto-assigned after {wait_label} timeout using {config.assignment_method} strategy."
+        )
+        activity_description = (
+            f"System automatically assigned WhatsApp lead to {assignee.name} "
+            "(dedicated WhatsApp lead owner)"
+            if use_whatsapp_owner
+            else f"System automatically assigned lead to {assignee.name} after {wait_label} unassigned timeout"
+        )
+
         # Log Assignment Record with AUTOMATIC method
         assignment_history = LeadAssignment(
             lead_id=target_lead.id,
@@ -390,7 +538,7 @@ def _auto_assign_pending_leads_for_tenant(
             assigned_by=None,
             assigned_at=now,
             assignment_method="AUTOMATIC",
-            notes=f"Auto-assigned after {wait_label} timeout using {config.assignment_method} strategy."
+            notes=assignment_notes
         )
         db.add(assignment_history)
 
@@ -399,7 +547,7 @@ def _auto_assign_pending_leads_for_tenant(
             lead_id=target_lead.id,
             performed_by=None,
             activity_type="AUTO_ASSIGNED",
-            description=f"System automatically assigned lead to {assignee.name} after {wait_label} unassigned timeout",
+            description=activity_description,
             created_at=now
         )
         db.add(activity)
