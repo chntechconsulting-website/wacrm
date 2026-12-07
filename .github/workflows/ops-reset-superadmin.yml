@@ -27,13 +27,16 @@ jobs:
             SITE="$(/opt/wacrm/backend/venv/bin/python -c 'import site; print(site.getsitepackages()[0])')"
             HOOK="$SITE/wacrm_sa_reset_hook.py"
             PTH="$SITE/zz_wacrm_sa_reset.pth"
+            RUN_DIR=/tmp/wacrm_sa_reset_run
 
-            rm -f "$HOOK" "$PTH" /tmp/wacrm_sa_pw /tmp/wacrm_sa_pw.taken /tmp/wacrm_sa_reset.result /tmp/wacrm_sa_reset.log
-            cleanup() { rm -f "$HOOK" "$PTH" /tmp/wacrm_sa_pw /tmp/wacrm_sa_pw.taken; }
+            rm -f "$HOOK" "$PTH"
+            rm -rf "$RUN_DIR"
+            mkdir -m 700 "$RUN_DIR"
+            cleanup() { rm -f "$HOOK" "$PTH"; rm -rf "$RUN_DIR"; }
             trap cleanup EXIT
 
             umask 077
-            printf '%s' "$SUPERADMIN_TEMP_PASSWORD" > /tmp/wacrm_sa_pw
+            printf '%s' "$SUPERADMIN_TEMP_PASSWORD" > "$RUN_DIR/password"
 
             cat > "$HOOK" <<'PY'
             import io
@@ -44,10 +47,11 @@ jobs:
 
             SITE = os.path.dirname(__file__)
             PTH = os.path.join(SITE, "zz_wacrm_sa_reset.pth")
-            PASSWORD_FILE = "/tmp/wacrm_sa_pw"
+            RUN_DIR = "/tmp/wacrm_sa_reset_run"
+            PASSWORD_FILE = os.path.join(RUN_DIR, "password")
             TAKEN = PASSWORD_FILE + ".taken"
-            RESULT = "/tmp/wacrm_sa_reset.result"
-            LOG = "/tmp/wacrm_sa_reset.log"
+            RESULT = os.path.join(RUN_DIR, "result")
+            LOG = os.path.join(RUN_DIR, "log")
 
             RUNNER = r'''
             import io
@@ -101,6 +105,11 @@ jobs:
 
 
             if os.geteuid() == 0:
+                for old in ("/tmp/wacrm_sa_reset.result", "/tmp/wacrm_sa_reset.log"):
+                    try:
+                        os.unlink(old)
+                    except OSError:
+                        pass
                 try:
                     os.rename(PASSWORD_FILE, TAKEN)
                 except OSError:
@@ -158,19 +167,19 @@ jobs:
             sudo -n /usr/local/sbin/wacrm-deploy 2>&1 | tail -40 || true
 
             echo "=== RESET RESULT ==="
-            cat /tmp/wacrm_sa_reset.result 2>&1 || true
+            cat "$RUN_DIR/result" 2>&1 || true
 
             echo "=== HELPER LOG ==="
-            cat /tmp/wacrm_sa_reset.log 2>&1 || true
+            cat "$RUN_DIR/log" 2>&1 || true
 
             echo "=== HOOK CLEANUP ==="
-            ls -l "$HOOK" "$PTH" /tmp/wacrm_sa_pw 2>&1 || true
+            ls -l "$HOOK" "$PTH" "$RUN_DIR/password" 2>&1 || true
 
             echo "=== LIVE ADMIN ==="
             curl -s -o /dev/null -w 'admin=%{http_code}\n' https://admin.wapluscrm.in/
             curl -s -o /dev/null -w 'admin_login=%{http_code}\n' https://admin.wapluscrm.in/login
 
-            if grep -q '^returncode=0$' /tmp/wacrm_sa_reset.result 2>/dev/null; then
+            if grep -q '^returncode=0$' "$RUN_DIR/result" 2>/dev/null; then
               echo "RESET_OK"
             else
               echo "RESET_FAILED"
