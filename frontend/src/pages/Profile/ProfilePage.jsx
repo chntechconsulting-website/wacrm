@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import TwoFactorSettings from '../../components/TwoFactorSettings';
 import './ProfilePage.css';
 
 const EMPTY_FORM = {
@@ -987,7 +988,7 @@ const ProfilePage = () => {
             </span>
             <div className="profile-card-title">
               <h3>Account &amp; Security</h3>
-              <p>Sign-in identity and password management</p>
+              <p>Sign-in identity, password and two-factor authentication</p>
             </div>
           </header>
 
@@ -1129,6 +1130,8 @@ const ProfilePage = () => {
                 </form>
               </div>
             </div>
+
+            <TwoFactorSettings />
           </div>
         </section>
       </div>

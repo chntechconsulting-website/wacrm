@@ -394,6 +394,24 @@ a.cp-kpi:hover {
   border-color: #fecaca;
   background: #fff7f7;
   color: #b91c1c;
+  flex-wrap: wrap;
+}
+
+.cp-state-mascot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  margin: -8px 2px -8px -6px;
+}
+
+.cp-state-copy {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.cp-state-error .cp-btn {
+  margin-left: auto;
+  flex: 0 0 auto;
 }
 
 .cp-state-error strong { color: #991b1b; }

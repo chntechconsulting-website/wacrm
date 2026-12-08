@@ -89,6 +89,15 @@ body {
   backdrop-filter: blur(18px);
 }
 
+.sa-domain-guard-mascot {
+  display: block;
+  width: 210px;
+  max-width: 70%;
+  height: auto;
+  margin: 0 auto 4px;
+  filter: drop-shadow(0 16px 28px rgba(0, 0, 0, 0.45));
+}
+
 .sa-domain-guard-code {
   font-size: 64px;
   font-weight: 900;

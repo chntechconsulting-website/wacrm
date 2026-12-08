@@ -18,6 +18,7 @@ import './PingoMascot.css';
  * - 'inspect'      : Crouching low pointing down (lead details, record audit)
  * - 'point-side'   : Smooth side pointing gesture (lead assignments, recommendations)
  * - 'celebrate'    : Aerial flare spin celebration (quotation approved, PI issued)
+ * - 'error'        : Shocked in a hole holding an unplugged cable (404, errors, disconnections)
  */
 
 export const PINNGO_POSES = {
@@ -33,6 +34,7 @@ export const PINNGO_POSES = {
   inspect: '/mascot/pingo-inspect.png',
   'point-side': '/mascot/pingo-point-side.png',
   celebrate: '/mascot/pingo-celebrate.png',
+  error: '/mascot/pingo-error.png',
 };
 
 const PingoMascot = ({

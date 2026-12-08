@@ -33,6 +33,11 @@ if (!hostAllowed) {
   root.render(
     <div className="sa-domain-guard">
       <div className="sa-domain-guard-card">
+        <img
+          className="sa-domain-guard-mascot"
+          src="/mascot/pingo-error.png"
+          alt="Pingo holding an unplugged cable"
+        />
         <div className="sa-domain-guard-code">404</div>
         <h1>Page not found</h1>
         <p>

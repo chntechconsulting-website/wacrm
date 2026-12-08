@@ -34,8 +34,40 @@ class UserOut(BaseModel):
         from_attributes = True
 
 class TokenResponse(BaseModel):
-    access_token: str
+    access_token: Optional[str] = None
     token_type: str = "bearer"
-    user: UserOut
+    user: Optional[UserOut] = None
+    # Present when the password was correct but a TOTP code is still required.
+    two_factor_required: bool = False
+    challenge_token: Optional[str] = None
+
+
+class TwoFactorStatusResponse(BaseModel):
+    enabled: bool
+    confirmed_at: Optional[datetime] = None
+
+
+class TwoFactorSetupResponse(BaseModel):
+    secret: str
+    otpauth_uri: str
+
+
+class TwoFactorCodeRequest(BaseModel):
+    code: str
+
+
+class TwoFactorVerifyRequest(BaseModel):
+    challenge_token: str
+    code: str
+
+
+class TwoFactorDisableRequest(BaseModel):
+    password: str
+    code: str
+
+
+class TwoFactorEnableResponse(BaseModel):
+    recovery_codes: list[str]
+
 
 TokenResponse.model_rebuild()

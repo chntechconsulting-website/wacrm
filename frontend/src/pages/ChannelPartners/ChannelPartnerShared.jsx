@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, ChevronLeft, ChevronRight, Inbox, Loader2, RefreshCw, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Inbox, Loader2, RefreshCw, X } from 'lucide-react';
 import API from '../../services/api';
 import { formatDateDDMMYYYY, formatLocalDateTime } from '../../utils/dateUtils';
+import PingoMascot from '../../components/Common/PingoMascot';
 import './ChannelPartnersPage.css';
 
 export const formatDateTime = (value) => (value ? formatLocalDateTime(value) : '—');
@@ -178,9 +179,11 @@ export function LoadingState({ label = 'Loading channel partner data…' }) {
 export function ErrorState({ message, onRetry }) {
   return (
     <div className="cp-state cp-state-error">
-      <AlertCircle size={22} />
-      <div>
-        <strong>Something went wrong</strong>
+      <div className="cp-state-mascot">
+        <PingoMascot pose="error" height={74} withShadow={false} alt="Pingo could not load this data" />
+      </div>
+      <div className="cp-state-copy">
+        <strong>Oops! This data got unplugged</strong>
         <p>{message || 'The requested channel partner data could not be loaded.'}</p>
       </div>
       {onRetry ? (

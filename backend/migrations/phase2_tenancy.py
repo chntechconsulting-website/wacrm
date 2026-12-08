@@ -85,7 +85,16 @@ MIGRATION_KEY = "2026_phase2_tenancy_v1"
 TENANT_COLUMN = "tenant_id"
 TENANT_COLUMN_TYPE = "VARCHAR(64)"
 
-GLOBAL_TABLES = frozenset({"wahrms_bundles", "wacrm_schema_migrations"})
+GLOBAL_TABLES = frozenset(
+    {
+        "wahrms_bundles",
+        "wacrm_schema_migrations",
+        # Global CRM authentication state. These tables deliberately have no
+        # tenant_id: login throttling and per-user TOTP are keyed by user id.
+        "login_throttle",
+        "user_two_factor",
+    }
+)
 PLATFORM_TABLE_PREFIXES = ("platform_", "superadmin")
 
 # Explicit expected inventory. A new CRM table must be added here deliberately,

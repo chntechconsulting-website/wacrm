@@ -65,7 +65,11 @@ def get_user_from_token(
         # Defense in depth: platform Super Admin tokens are never accepted by
         # company CRM endpoints, even if both signing keys were misconfigured
         # to the same value.
-        if payload.get("token_type") in ("superadmin_access", "superadmin_2fa"):
+        if payload.get("token_type") in (
+            "superadmin_access",
+            "superadmin_2fa",
+            "crm_2fa",
+        ):
             raise credentials_exception
     except jwt.PyJWTError:
         raise credentials_exception

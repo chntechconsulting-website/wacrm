@@ -21,6 +21,7 @@ export const PINGO_POSES = {
   INSPECT: 'inspect',
   POINT_SIDE: 'point-side',
   CELEBRATE: 'celebrate',
+  ERROR: 'error',
 };
 
 // Anti-duplicate tracker
@@ -276,7 +277,7 @@ class PingoPopupService {
       pose = PINGO_POSES.CELEBRATE;
     } else if (type === 'error') {
       theme = 'default';
-      pose = PINGO_POSES.INSPECT;
+      pose = PINGO_POSES.ERROR;
     }
 
     this.trigger({

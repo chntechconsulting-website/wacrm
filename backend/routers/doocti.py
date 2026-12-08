@@ -11,10 +11,11 @@ from sqlalchemy.orm import Session
 from sqlalchemy import desc, asc, func, or_, and_, select
 
 from database import get_db
-from models import Lead, LeadActivity, Customer, Employee, CallLog, Followup
+from models import Lead, LeadActivity, Customer, Employee, CallLog, Followup, FollowupHistory
 from models.lead import LeadAssignment
 from models.user import User
 from models.integration import IntegrationConfig
+from schemas.followup import normalize_followup_type
 from services.auth import get_current_user, require_roles
 from services.tenant_context import ensure_tenant_scope
 from utils.timezone import get_ist_now, IST_TIMEZONE
@@ -2252,9 +2253,12 @@ def update_lead_from_doocti(
             f_date = payload.followup_date or (datetime.date.today() + datetime.timedelta(days=1))
             f_time = payload.followup_time or "10:00 AM"
             f_priority = (payload.followup_priority or "MEDIUM").upper()
-            f_type = payload.followup_type or "Call"
+            try:
+                f_type = normalize_followup_type(payload.followup_type or "Call")
+            except ValueError:
+                f_type = "CALL"
             raw_fu_notes = (payload.followup_notes or payload.call_notes or f"Follow-up scheduled after {call_dir.lower()} call with {lead.name}").strip()
-            full_fu_notes = f"[{f_type}] {raw_fu_notes}".strip()
+            full_fu_notes = f"[{f_type.title()}] {raw_fu_notes}".strip()
 
             lead.followup_date = f_date
             lead.followup_time = f_time
@@ -2303,26 +2307,63 @@ def update_lead_from_doocti(
             ).order_by(desc(Followup.id)).first()
 
             if existing_fu:
+                previous = {
+                    "followup_date": existing_fu.followup_date,
+                    "followup_time": existing_fu.followup_time,
+                    "priority": existing_fu.priority,
+                    "notes": existing_fu.notes,
+                    "status": existing_fu.status,
+                }
                 existing_fu.followup_date = f_date
                 existing_fu.followup_time = f_time
                 existing_fu.priority = f_priority
+                existing_fu.followup_type = f_type
                 existing_fu.notes = full_fu_notes
+                if call_log is not None and existing_fu.call_id is None:
+                    existing_fu.call_id = call_log.id
                 if target_fu_emp:
                     existing_fu.assigned_to = target_fu_emp
+                db.add(FollowupHistory(
+                    followup_id=existing_fu.id,
+                    action="RESCHEDULED",
+                    previous_date=previous["followup_date"],
+                    new_date=existing_fu.followup_date,
+                    previous_time=previous["followup_time"],
+                    new_time=existing_fu.followup_time,
+                    previous_status=previous["status"],
+                    new_status=existing_fu.status,
+                    previous_priority=previous["priority"],
+                    new_priority=existing_fu.priority,
+                    previous_notes=previous["notes"],
+                    new_notes=existing_fu.notes,
+                    changed_by=resolved_emp_id,
+                ))
                 scheduled_fu_id = existing_fu.id
             elif target_fu_emp:
                 new_fu = Followup(
                     lead_id=lead.id,
+                    call_id=call_log.id if call_log is not None else None,
                     assigned_to=target_fu_emp,
                     followup_date=f_date,
                     followup_time=f_time,
                     notes=full_fu_notes,
                     priority=f_priority,
+                    followup_type=f_type,
                     status="Pending",
                     created_by=resolved_emp_id or target_fu_emp
                 )
                 db.add(new_fu)
                 db.flush()
+                db.add(FollowupHistory(
+                    followup_id=new_fu.id,
+                    action="CREATED",
+                    new_date=new_fu.followup_date,
+                    new_time=new_fu.followup_time,
+                    new_status=new_fu.status,
+                    new_priority=new_fu.priority,
+                    new_notes=new_fu.notes,
+                    changed_by=resolved_emp_id,
+                ))
                 scheduled_fu_id = new_fu.id
 
         # 7. Log LeadActivity

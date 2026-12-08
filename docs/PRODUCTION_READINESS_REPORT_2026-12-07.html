@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WA!CRM — Production Readiness Report — 7 Dec 2026</title>
+<style>
+  :root{
+    --ink:#0f172a; --muted:#5b6472; --line:#e2e8f0; --bg:#f5f7fa;
+    --card:#ffffff; --navy:#0b1f3a; --navy2:#163a66;
+    --green:#0f7b4f; --green-bg:#e8f5ee;
+    --amber:#9a6700; --amber-bg:#fff5d6;
+    --red:#b42318; --red-bg:#fdecea;
+    --blue:#1d4ed8; --blue-bg:#eaf0ff;
+    --shadow:0 10px 30px rgba(15,23,42,.07);
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:"Segoe UI",system-ui,-apple-system,BlinkMacSystemFont,Roboto,Arial,sans-serif;
+    font-size:15px; line-height:1.6;
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:24px 22px 64px}
+  .hero{
+    background:linear-gradient(135deg,var(--navy) 0%,var(--navy2) 100%);
+    color:#fff;border-radius:18px;padding:38px 40px 34px;box-shadow:var(--shadow);
+  }
+  .eyebrow{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#a9c4e8;font-weight:700;margin-bottom:12px}
+  .hero h1{font-size:38px;line-height:1.1;margin:0 0 10px;letter-spacing:-.02em}
+  .hero .sub{font-size:16px;color:#d7e3f5;max-width:760px;margin:0}
+  .meta{display:flex;flex-wrap:wrap;gap:10px 26px;margin-top:22px;font-size:13px;color:#c7d7ee}
+  .meta b{color:#fff;font-weight:600}
+  .verdict-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:20px}
+  .v{
+    background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;
+    box-shadow:0 4px 14px rgba(15,23,42,.04);border-top:4px solid var(--muted);
+  }
+  .v .k{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:700}
+  .v .s{display:block;font-size:15px;font-weight:800;margin-top:4px}
+  .v.green{border-top-color:var(--green)} .v.green .s{color:var(--green)}
+  .v.amber{border-top-color:#d29b00} .v.amber .s{color:var(--amber)}
+  .v.red{border-top-color:var(--red)} .v.red .s{color:var(--red)}
+  .v.blue{border-top-color:var(--blue)} .v.blue .s{color:var(--blue)}
+  .v .d{display:block;font-size:12px;color:var(--muted);margin-top:4px;line-height:1.45}
+  h2{font-size:22px;letter-spacing:-.01em;margin:42px 0 6px;padding-top:6px}
+  h2 .n{color:#9aa6b6;font-weight:700;margin-right:8px}
+  h3{font-size:16px;margin:26px 0 8px}
+  p{margin:10px 0}
+  .lead{font-size:16px;color:#334155}
+  .muted{color:var(--muted)}
+  .small{font-size:12.5px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 24px;box-shadow:var(--shadow);margin-top:14px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  table{width:100%;border-collapse:collapse;margin-top:12px;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:13.5px}
+  th{background:#eef2f7;text-align:left;font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:#465266;padding:11px 13px;border-bottom:1px solid var(--line);vertical-align:top}
+  td{padding:11px 13px;border-bottom:1px solid #edf1f6;vertical-align:top}
+  tr:last-child td{border-bottom:none}
+  tbody tr:nth-child(even) td{background:#fbfcfe}
+  .tag{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+  .tag.g{background:var(--green-bg);color:var(--green)}
+  .tag.a{background:var(--amber-bg);color:var(--amber)}
+  .tag.r{background:var(--red-bg);color:var(--red)}
+  .tag.b{background:var(--blue-bg);color:var(--blue)}
+  .tag.n{background:#eef2f7;color:#475569}
+  ul{margin:8px 0 8px 20px;padding:0}
+  li{margin:5px 0}
+  .cols2{columns:2;column-gap:34px}
+  .cols2 li{break-inside:avoid}
+  .callout{border-left:4px solid var(--blue);background:var(--blue-bg);padding:14px 18px;border-radius:0 10px 10px 0;margin-top:16px;font-size:14px}
+  .callout.warn{border-left-color:#d29b00;background:var(--amber-bg)}
+  .callout.danger{border-left-color:var(--red);background:var(--red-bg)}
+  .callout b{display:block;margin-bottom:3px}
+  .check{list-style:none;margin-left:0}
+  .check li{padding-left:28px;position:relative;margin:9px 0}
+  .check li:before{content:"";position:absolute;left:0;top:3px;width:15px;height:15px;border:1.5px solid #94a3b8;border-radius:4px;background:#fff}
+  .footer{margin-top:44px;padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+  .toc{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:22px;font-size:13px}
+  .toc a{color:#cfe0f7;text-decoration:none;border-bottom:1px dotted #6f8fb8;padding-bottom:1px}
+  .toc a:hover{color:#fff}
+  .kpi{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px}
+  .kpi div{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .kpi .big{font-size:24px;font-weight:800;letter-spacing:-.02em;display:block;line-height:1.15}
+  .kpi .lab{font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:700}
+  .kpi .note{font-size:12px;color:var(--muted);display:block;margin-top:3px}
+  @media (max-width:820px){
+    .verdict-strip,.kpi{grid-template-columns:repeat(2,1fr)}
+    .grid2,.grid3{grid-template-columns:1fr}
+    .hero{padding:28px 24px}
+    .hero h1{font-size:30px}
+    .cols2{columns:1}
+  }
+  @media print{
+    body{background:#fff;font-size:11pt}
+    .wrap{max-width:none;padding:0}
+    .hero{border-radius:0;box-shadow:none}
+    .card,table,.v{box-shadow:none}
+    .verdict-strip{grid-template-columns:repeat(4,1fr)}
+    h2{page-break-after:avoid}
+    table,.card,.callout{page-break-inside:avoid}
+    .pagebreak{page-break-before:always}
+    a{color:inherit;text-decoration:none}
+    *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="eyebrow">WA!CRM · wapluscrm.in · Production readiness report · 7 December 2026</div>
+    <h1>Production Readiness Report</h1>
+    <p class="sub">Fresh verification of the live service, production bundle, source tree, build and full backend test suite — with a clear verdict on internal use, production hardening and selling the product.</p>
+    <div class="meta">
+      <span><b>Report date</b> 7 Dec 2026</span>
+      <span><b>Live site</b> https://wapluscrm.in</span>
+      <span><b>Code</b> main @ 2e0bd4d + local hardening (uncommitted)</span>
+      <span><b>Scope</b> Web CRM, API, deployment, operations</span>
+    </div>
+    <nav class="toc">
+      <a href="#verdict">Verdict</a>
+      <a href="#summary">Executive summary</a>
+      <a href="#evidence">Fresh evidence</a>
+      <a href="#audit">Audit delta</a>
+      <a href="#blockers">Blockers</a>
+      <a href="#sell">Sellability</a>
+      <a href="#plan">Plan</a>
+      <a href="#method">Method</a>
+    </nav>
+  </header>
+
+  <section id="verdict">
+    <div class="verdict-strip">
+      <div class="v green">
+        <span class="k">Internal company use</span>
+        <span class="s">Conditional Go</span>
+        <span class="d">Usable today; close the six P0 items before formal sign-off.</span>
+      </div>
+      <div class="v red">
+        <span class="k">Production hardening</span>
+        <span class="s">No-Go today</span>
+        <span class="d">Code fixes are ready; headers, deployment and a restore drill are still outstanding.</span>
+      </div>
+      <div class="v red">
+        <span class="k">Sell to another company</span>
+        <span class="s">No-Go</span>
+        <span class="d">Product, onboarding and commercial layers are incomplete.</span>
+      </div>
+      <div class="v red">
+        <span class="k">Multi-tenant SaaS</span>
+        <span class="s">No-Go</span>
+        <span class="d">Tenant code exists locally but is not applied to production.</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="summary">
+    <h2><span class="n">01</span>Executive summary</h2>
+    <div class="card">
+      <p class="lead"><b>WA!CRM is live and fit to keep running the business. It is not finished as a production-grade or sellable product.</b></p>
+      <p>The main site responds in about <b>0.13 seconds</b>, the production bundle contains the post-4 December lead fixes, the frontend builds cleanly, and the full backend suite passes <b>1,004 tests</b>. Core workflows — leads, follow-ups, customers, quotations, payments, finance, support, WhatsApp and IVR — are deployed and in use.</p>
+      <p>The remaining gaps are concentrated in security and operations rather than core CRM features. Static HTML and assets still ship without security headers; unknown URLs and missing assets return HTTP 200. The Super Admin console cannot load because <b>admin.wapluscrm.in</b> does not resolve. Multi-tenant code exists in the repository but has not been applied to the production database.</p>
+      <p><b>Code hardening completed after the live checks:</b> CRM login lockout, optional per-user TOTP 2FA with recovery codes and an admin reset path, an unauthenticated <code>/api/health</code> probe, optional Sentry wiring, removal of the fake Google SSO and placeholder support emails, a tested backup/restore runbook, and a clean npm audit are now in the working tree. These changes are <b>not deployed to production</b>, so the production verdicts below are unchanged until they are shipped.</p>
+      <div class="callout warn">
+        <b>Bottom line</b>
+        Keep using the CRM internally, but freeze new feature work for two sprints and close the P0 list before calling production “done”. Do not market it as a SaaS product yet.
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h3>Readiness scorecard</h3>
+    <table>
+      <thead><tr><th style="width:20%">Area</th><th style="width:14%">Status</th><th>What was observed</th></tr></thead>
+      <tbody>
+        <tr><td><b>Core CRM</b></td><td><span class="tag g">Green</span></td><td>Lead lifecycle, assignment, follow-ups, customers, quotations, payments, finance handoff, support, WhatsApp and IVR are live and covered by tests.</td></tr>
+        <tr><td><b>Release quality</b></td><td><span class="tag g">Green</span></td><td>Frontend build passes in 1.3 s (2,159 modules). All 1,004 backend tests pass in 303 s. A GitHub Actions deploy workflow exists; the local hardening changes are not yet committed or deployed.</td></tr>
+        <tr><td><b>Security</b></td><td><span class="tag a">Amber</span></td><td>API has full hardening headers; session is an httpOnly cookie; uploads are signed; webhook signatures are enforced. CRM 2FA, recovery codes and login lockout are now implemented and tested locally, but are not deployed. Static pages still have no headers.</td></tr>
+        <tr><td><b>Data integrity</b></td><td><span class="tag a">Amber</span></td><td>Major reconciliation fixes shipped. ERP sync failures, the historical invoice 0001 gap, legacy duplicate call rows and localhost recording links remain.</td></tr>
+        <tr><td><b>Operations</b></td><td><span class="tag r">Red</span></td><td>An unauthenticated health probe, optional Sentry wiring and a tested backup/restore script now exist in the repository, but none are deployed or scheduled. Production still has no monitoring/alerting, no restore-test record, and no versioned migration framework.</td></tr>
+        <tr><td><b>SaaS readiness</b></td><td><span class="tag r">Red</span></td><td>Tenant schema and application code are implemented locally but not applied to production. No self-signup, plan billing, onboarding or commercial layer.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="evidence">
+    <h2><span class="n">02</span>Fresh evidence — 7 December 2026</h2>
+    <p class="muted small">Everything below was checked directly today. Ageing audit findings were not accepted without re-verification. Production rows were captured before the local hardening in section 03; repository checks were repeated after those changes.</p>
+    <table>
+      <thead><tr><th style="width:26%">Check</th><th style="width:34%">Observed</th><th>Implication</th></tr></thead>
+      <tbody>
+        <tr><td>Main site</td><td><b>HTTP 200</b>, ~0.13 s, served by Caddy</td><td>Availability and latency are healthy.</td></tr>
+        <tr><td>HTTP → HTTPS</td><td><b>308</b> redirect to <code>https://wapluscrm.in/</code></td><td>Plain HTTP is redirected correctly.</td></tr>
+        <tr><td>Known SPA route</td><td><code>/dashboard</code> → <b>200</b></td><td>Client routing works.</td></tr>
+        <tr><td>Unknown route</td><td><code>/not-a-real-page-xyz</code> → <b>200 + index.html</b></td><td>Soft 404: bad URLs are reported as valid pages.</td></tr>
+        <tr><td>Missing static asset</td><td><code>/assets/missing-xyz.js</code> → <b>200 + index.html</b></td><td>Broken deploys can look healthy and caches can be poisoned.</td></tr>
+        <tr><td>API authentication</td><td><code>/api/auth/me</code> → <b>401</b> with HSTS, CSP, X-Frame-Options, nosniff, Referrer-Policy, COOP and Permissions-Policy</td><td>The API layer is properly hardened.</td></tr>
+        <tr><td>Frontend response headers</td><td>Only Caddy basics; <b>no HSTS, CSP, X-Frame-Options, nosniff or Referrer-Policy</b></td><td>The page users actually load is not protected. <b>P0</b></td></tr>
+        <tr><td>Super Admin DNS</td><td><code>admin.wapluscrm.in</code> → <b>NXDOMAIN</b></td><td>The platform console is not reachable in production.</td></tr>
+        <tr><td>Frontend build</td><td><b>Passes</b>: ~1.3 s after hardening. Warnings: 4.45 MB PDF chunk and legacy <code>__dirname</code>.</td><td>Release is buildable; bundle splitting is an optimisation, not a blocker.</td></tr>
+        <tr><td>Production bundle</td><td>Contains delete-request flow, keyboard shortcuts, follow-up enforcement and the <code>/finance</code> + <code>/business-development</code> routes</td><td>Post-audit fixes are genuinely deployed, not just committed.</td></tr>
+        <tr><td>Backend tests</td><td><b>1,004 tests — OK</b> in 303 s (<code>unittest</code>)</td><td>No regression failure in the current tree.</td></tr>
+        <tr><td>Production dependencies</td><td><b>0 advisories</b> after <code>npm audit fix</code>; previously 3 high (react-router, react-router-dom, follow-redirects).</td><td>Clean audit in the working tree; deploy the updated lockfile.</td></tr>
+        <tr><td>CRM two-factor auth</td><td>At capture: only Super Admin had TOTP. Per-user TOTP is now implemented and tested locally.</td><td>Deploy the new tables and endpoints; customer PII remains password-only in production. <b>P0</b></td></tr>
+        <tr><td>Login protection</td><td>At capture: Super Admin had lockout; CRM login had <b>no lockout or rate limit</b>. Lockout is now implemented locally.</td><td>Credential stuffing is still unthrottled in production. <b>P0</b></td></tr>
+        <tr><td>Monitoring</td><td>At capture: no Sentry/APM/OTel/uptime tooling; <code>/api/health</code> → <b>404</b>. Health endpoint and optional Sentry init now exist locally.</td><td>Set <code>SENTRY_DSN</code>, deploy and add uptime alerting. <b>P0</b></td></tr>
+        <tr><td>Schema management</td><td>No Alembic; <code>create_all</code> plus startup <code>ALTER TABLE</code> and one-off scripts</td><td>No clean versioned migration or rollback path.</td></tr>
+        <tr><td>Backups</td><td>At capture: ad-hoc dumps, no scheduled job or restore-test record. A tested <code>backup.py</code> and restore runbook now exist locally.</td><td>Schedule it, copy off-site and complete a real restore drill. <b>P0</b></td></tr>
+        <tr><td>Staging</td><td>No separate staging environment found</td><td>Changes are validated against production only.</td></tr>
+      </tbody>
+    </table>
+
+    <div class="grid3" style="margin-top:16px">
+      <div class="card" style="margin-top:0">
+        <div class="kpi"><div style="padding:0;border:0"><span class="big">0.13 s</span><span class="lab">Live response</span></div></div>
+        <p class="small muted" style="margin-bottom:0">Main site, from an external network.</p>
+      </div>
+      <div class="card" style="margin-top:0">
+        <div class="kpi"><div style="padding:0;border:0"><span class="big">1,004</span><span class="lab">Tests passing</span></div></div>
+        <p class="small muted" style="margin-bottom:0">Full backend suite, 303 seconds.</p>
+      </div>
+      <div class="card" style="margin-top:0">
+        <div class="kpi"><div style="padding:0;border:0"><span class="big">0</span><span class="lab">High npm advisories</span></div></div>
+        <p class="small muted" style="margin-bottom:0">Production dependencies after <code>npm audit fix</code>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="audit">
+    <h2><span class="n">03</span>Progress since the 4 December audit</h2>
+    <p>The audit is now materially stale. Of its 19 open or partial items, <b>11 are fully fixed</b>, <b>4 are partially fixed</b>, and <b>4 remain open in production</b>. One of those four — CRM two-factor authentication — is now code-complete locally. Two further items are deployment/configuration gaps rather than code.</p>
+
+    <div class="grid2">
+      <div class="card">
+        <h3 style="margin-top:0"><span class="tag g">Fixed</span> 11 items</h3>
+        <ul class="small">
+          <li>Localhost recording links hidden or rewritten</li>
+          <li>Payments ledger and revenue report merged</li>
+          <li>“Awaiting payment + Paid” normalised</li>
+          <li><code>/finance</code> and <code>/business-development</code> routes</li>
+          <li>Subscription auto-create and backfill</li>
+          <li>Per-row status dropdown removed</li>
+          <li>Real status badge in the lead list</li>
+          <li>Keyboard shortcuts added</li>
+          <li>Activity timestamps explicitly labelled UTC</li>
+          <li>Duplicate “Assigned Leads” menu removed</li>
+          <li>Lead drawer date labels corrected</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0"><span class="tag a">Partial</span> 4 items</h3>
+        <ul class="small">
+          <li><b>Duplicate calls</b> — new calls deduplicated; old duplicate rows remain.</li>
+          <li><b>Invoice numbering</b> — new invoices correct; historical 0001 gap remains.</li>
+          <li><b>Phone display</b> — UI unified on <code>+91</code>; stored values still mixed.</li>
+          <li><b>Delete flow</b> — request flow added; Admin can still permanently delete.</li>
+        </ul>
+        <h3><span class="tag r">Open</span> 4 items</h3>
+        <ul class="small">
+          <li>CRM two-factor authentication <span class="tag b">code complete</span></li>
+          <li>ERP sync failures (8 documents at audit time)</li>
+          <li>Live 404 behaviour for unknown URLs and assets</li>
+          <li>Notification usage and team adoption</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="callout">
+      <b>Deployment gaps, not code gaps</b>
+      The web page security headers and the <code>admin.wapluscrm.in</code> console both require live DNS/Caddy/env changes. The header and real-404 configuration is written in <code>docs/CADDY_SECURITY_HEADERS.md</code>, and a draft site block for the admin console is in <code>caddy/admin_vhost.caddy</code>; neither has been applied to the live Caddyfile.
+    </div>
+
+    <h3>Code hardening implemented on 7 December — not yet deployed</h3>
+    <p class="small muted">These changes are in the working tree only. Production behaviour is unchanged until the backend, lockfile and frontend bundle are deployed and the new tables are created on first startup.</p>
+    <table>
+      <thead><tr><th style="width:18%">Area</th><th style="width:42%">What changed</th><th style="width:24%">Verification</th><th>Production status</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><b>Login lockout</b></td>
+          <td>Per-account (5) and per-IP (20) failure counters, 15-minute automatic lock, <code>Retry-After</code>, counter reset on success. Applied to both <code>/auth/login</code> and the OAuth2 form endpoint.</td>
+          <td>New isolated test: five wrong passwords lock the account even when the sixth password is correct.</td>
+          <td><span class="tag r">Not deployed</span></td>
+        </tr>
+        <tr>
+          <td><b>Per-user 2FA</b></td>
+          <td>Optional TOTP enrollment with encrypted secrets, QR setup in My Profile, 10 one-time recovery codes, a short-lived challenge token between password and code, disable requiring password + code, and an Admin <code>reset-2fa</code> recovery endpoint.</td>
+          <td>New tests cover enable → challenge login → TOTP verify → recovery-code consumption → disable. Secrets never stored in plaintext.</td>
+          <td><span class="tag r">Not deployed</span></td>
+        </tr>
+        <tr>
+          <td><b>Login surface cleanup</b></td>
+          <td>Removed the fake “Continue with Google” SSO button/modal and the <code>admin@wacrm.local</code> / <code>support@wacrm.local</code> placeholders. The second-factor step uses a real 6-digit/recovery-code form.</td>
+          <td>Frontend production build and login flow review.</td>
+          <td><span class="tag r">Not deployed</span></td>
+        </tr>
+        <tr>
+          <td><b>Health probe</b></td>
+          <td>Unauthenticated <code>/api/health</code> and <code>/health</code> returning service, database and UTC time; HTTP 503 when the database check fails.</td>
+          <td>Local API returned <b>200</b> with <code>database: ok</code>.</td>
+          <td><span class="tag r">Not deployed</span></td>
+        </tr>
+        <tr>
+          <td><b>Error monitoring</b></td>
+          <td>Optional Sentry initialization when <code>SENTRY_DSN</code> is set; <code>sentry-sdk</code> added to requirements; no hard dependency when unset.</td>
+          <td>Import/build check; DSN documented in <code>.env.example</code>.</td>
+          <td><span class="tag r">DSN not configured</span></td>
+        </tr>
+        <tr>
+          <td><b>Backup &amp; restore</b></td>
+          <td><code>backend/scripts/backup.py</code> performs a consistent MySQL dump, archives uploads, applies retention and refuses unsafe output paths. <code>docs/BACKUP_RESTORE_RUNBOOK.md</code> documents scheduling, off-site copy, restore and a quarterly drill.</td>
+          <td>Local run produced a valid gzip dump with <b>94 tables</b> (including users/leads) and a readable uploads archive.</td>
+          <td><span class="tag r">Not scheduled</span></td>
+        </tr>
+        <tr>
+          <td><b>Dependency audit</b></td>
+          <td><code>npm audit fix</code> updated react-router, react-router-dom, follow-redirects, source-map-js and vite within semver; production build repeated.</td>
+          <td><b>0 advisories</b>; production build passes in ~1.3 s.</td>
+          <td><span class="tag r">Not deployed</span></td>
+        </tr>
+        <tr>
+          <td><b>Schema safety</b></td>
+          <td>New <code>user_two_factor</code> and <code>login_throttle</code> tables are additive and created by the existing <code>Base.metadata.create_all</code> startup path — no <code>ALTER TABLE users</code> on production. Both are registered as global tables in the Phase 2 tenancy plan so they are not treated as schema drift.</td>
+          <td>Models registered; isolated in-memory schema created in tests; Phase 2 tenancy tests pass with the new tables present.</td>
+          <td><span class="tag r">Created on deploy</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="blockers">
+    <h2><span class="n">04</span>Blockers before formal internal sign-off</h2>
+
+    <h3>P0 — close before calling production “done”</h3>
+    <table>
+      <thead><tr><th style="width:4%">#</th><th style="width:20%">Blocker</th><th style="width:24%">Risk</th><th style="width:28%">Required action</th><th>Exit test</th><th style="width:12%">Status</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>1</td>
+          <td><b>No security headers on HTML/assets</b></td>
+          <td>No HSTS on first load; framing, sniffing and injection controls absent on the surface users open.</td>
+          <td>Apply the Caddy header block from <code>docs/CADDY_SECURITY_HEADERS.md</code>; reload with owner approval.</td>
+          <td><code>curl -I</code> on <code>/</code> shows HSTS, CSP, X-Frame-Options DENY, nosniff and Referrer-Policy.</td>
+          <td><span class="tag r">Server-only</span></td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td><b>No CRM 2FA or login throttling</b></td>
+          <td>Password-only access to customer PII; shared logins magnify the exposure.</td>
+          <td><b>Code complete:</b> per-user TOTP, recovery codes and lockout are implemented and tested. Deploy, then require 2FA for Admin and Manager accounts.</td>
+          <td>Admin login requires a valid code; five failures lock the account for a defined period.</td>
+          <td><span class="tag b">Deploy pending</span></td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td><b>No error monitoring or health probe</b></td>
+          <td>Failures are found by users; there is no alert when the API or a worker stops.</td>
+          <td><b>Code complete:</b> unauthenticated <code>/api/health</code> and optional Sentry init exist. Set <code>SENTRY_DSN</code>, deploy, add uptime checks and alert routing.</td>
+          <td>A deliberately failed request alerts the owner within five minutes; health endpoint returns DB and dependency status.</td>
+          <td><span class="tag b">Deploy pending</span></td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td><b>Unproven backups</b></td>
+          <td>Ad-hoc dumps exist, but nobody has proven a restore; data loss could be permanent.</td>
+          <td><b>Script and runbook ready:</b> schedule nightly database + uploads backup, copy off-site, restore into a scratch database.</td>
+          <td>Restore completes with matching row counts and a documented sign-off.</td>
+          <td><span class="tag b">Schedule pending</span></td>
+        </tr>
+        <tr>
+          <td>5</td>
+          <td><b>Data and accounting cleanup</b></td>
+          <td>ERP failures, invoice gap and legacy duplicates undermine trust in reports.</td>
+          <td>Resolve the failed ERP documents, agree the invoice 0001 position with accounts, clean old duplicate calls and localhost links.</td>
+          <td>Zero “ERP Sync Failed” documents; invoice series decision recorded; no <code>127.0.0.1</code> recording URLs remain.</td>
+          <td><span class="tag r">Open</span></td>
+        </tr>
+        <tr>
+          <td>6</td>
+          <td><b>Super Admin console not reachable</b></td>
+          <td>Platform administration cannot be performed in production.</td>
+          <td>A draft site block is in <code>caddy/admin_vhost.caddy</code>. Add the DNS record, review and apply the Caddy config, set the CORS entry and deploy <code>dist</code>, or formally defer the console. Update the runbook for Caddy.</td>
+          <td><code>https://admin.wapluscrm.in</code> loads with valid TLS and a Super Admin can sign in with 2FA.</td>
+          <td><span class="tag r">Server-only</span></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>P1 — next 30 days</h3>
+    <div class="card">
+      <ul class="cols2">
+        <li>Deploy the hardened backend, frontend bundle and updated lockfile; confirm the new tables are created on startup.</li>
+        <li>Return real 404s for unknown routes and missing assets.</li>
+        <li>Reconcile Admin Panel, Dashboard and Reports counts.</li>
+        <li>Finish stored phone normalisation, not just display.</li>
+        <li>Remove shared logins; replace placeholder settings and phone numbers.</li>
+        <li>Review lead concentration and follow-up discipline with the team.</li>
+        <li>Introduce Alembic (or equivalent) versioned migrations.</li>
+        <li>Stand up a staging environment and deploy there first.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="sell">
+    <h2><span class="n">05</span>What still blocks selling it</h2>
+    <div class="grid3">
+      <div class="card" style="margin-top:0">
+        <h3 style="margin-top:0">Product</h3>
+        <ul class="small">
+          <li>Email and calendar sync</li>
+          <li>Automation / workflow builder</li>
+          <li>Custom fields</li>
+          <li>Kanban and calendar views</li>
+          <li>Lead scoring</li>
+          <li>Self-signup and onboarding</li>
+          <li>General outbound API/webhooks</li>
+        </ul>
+      </div>
+      <div class="card" style="margin-top:0">
+        <h3 style="margin-top:0">Platform</h3>
+        <ul class="small">
+          <li>Apply the tenant schema to production</li>
+          <li>Isolation and IDOR test matrix</li>
+          <li>Plan billing and entitlement enforcement in production</li>
+          <li>Per-tenant uploads and quotas</li>
+          <li>Usage metering and invoicing</li>
+        </ul>
+      </div>
+      <div class="card" style="margin-top:0">
+        <h3 style="margin-top:0">Commercial</h3>
+        <ul class="small">
+          <li>Published documentation and onboarding</li>
+          <li>Support model and SLA</li>
+          <li>DPDP/GDPR terms and data-processing agreement</li>
+          <li>Disaster-recovery plan and RTO/RPO</li>
+          <li>Published mobile app (Flutter app exists internally)</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout danger">
+      <b>SaaS blocker</b>
+      The tenant code is implemented, but production has not been migrated. Phase 2 requires a verified backup, a successful restore test, a maintenance window and explicit owner approval. Selling multi-tenant access before that would risk cross-tenant exposure.
+    </div>
+  </section>
+
+  <section id="plan">
+    <h2><span class="n">06</span>Recommended path</h2>
+    <table>
+      <thead><tr><th style="width:16%">Phase</th><th style="width:16%">Timing</th><th>Scope</th><th style="width:26%">Exit criteria</th></tr></thead>
+      <tbody>
+        <tr><td><b>1 · Harden</b></td><td>Weeks 1–2</td><td>P0 items 1–4: headers, 2FA/lockout, monitoring/health, backup restore.</td><td>All four exit tests pass; no open critical finding.</td></tr>
+        <tr><td><b>2 · Clean up</b></td><td>Weeks 3–4</td><td>P0 items 5–6 plus P1: data repair, admin console, dependencies, migrations, staging.</td><td>Data reconciled; admin console live or formally deferred; dependency audit clean.</td></tr>
+        <tr><td><b>3 · Productise</b></td><td>Weeks 5–10</td><td>Single-tenant sellable release: onboarding, docs, support, DR, missing feature set.</td><td>First external pilot customer signed off.</td></tr>
+        <tr><td><b>4 · SaaS</b></td><td>Months 3–6</td><td>Tenant migration, billing, self-signup, isolation testing, commercial terms.</td><td>Multi-tenant pilot with verified isolation and restore drill.</td></tr>
+      </tbody>
+    </table>
+    <p class="small muted">Timings are indicative and assume one focused engineering stream alongside normal support work.</p>
+
+    <h3>Sign-off checklist</h3>
+    <div class="card">
+      <ul class="check">
+        <li>Hardening changes committed, deployed and verified on the live domain</li>
+        <li>HSTS, CSP, X-Frame-Options, nosniff and Referrer-Policy present on <code>/</code> and assets</li>
+        <li>Unknown URLs and missing assets return a real 404</li>
+        <li>Admin and Manager accounts require TOTP; login lockout verified</li>
+        <li>Error monitoring raises a test alert; <code>/api/health</code> is monitored</li>
+        <li>Backup restored into a scratch database with matching counts</li>
+        <li>ERP sync failures resolved; invoice 0001 decision recorded; legacy links cleaned</li>
+        <li><code>admin.wapluscrm.in</code> live with valid TLS, or deferral signed off</li>
+        <li>Production dependency audit clean and full test suite green</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="method">
+    <h2><span class="n">07</span>Method and limits</h2>
+    <div class="card">
+      <p><b>Verified directly:</b> live HTTP status, latency, redirects, response headers, DNS, production JavaScript bundle contents, frontend production build, full backend test suite, dependency audit, authentication configuration, monitoring presence, migration approach, and a real run of the new backup script against the local database and uploads tree.</p>
+      <p><b>Not re-verified live:</b> the eight ERP-sync-failed documents, notification usage and team adoption metrics require an authenticated production walkthrough; they are carried forward from the 4 December audit as open items. No production login was used for this report.</p>
+      <p><b>Not recomputed:</b> the audit’s percentage scores. The findings have changed enough since 4 December that a new percentage would imply false precision; the qualitative verdict and pass/fail checks above are more useful.</p>
+      <p><b>Changes made:</b> code hardening was implemented locally — login lockout, optional TOTP 2FA with recovery codes and an admin reset, <code>/api/health</code>, optional Sentry wiring, removal of the fake Google SSO and placeholder emails, a backup/restore script with runbook, and npm audit fixes. Nothing was committed or deployed; no server config or DNS was changed; the uncommitted Pingo/mascot work was left untouched.</p>
+    </div>
+  </section>
+
+  <div class="footer">
+    <p><b>WA!CRM Production Readiness Report</b> · Prepared 7 December 2026 · Based on live production checks, repository inspection, a production build and the full backend test suite.</p>
+    <p>Supporting configuration: <code>docs/CADDY_SECURITY_HEADERS.md</code> · <code>caddy/admin_vhost.caddy</code> · <code>docs/AUTH_HARDENING_DEPLOYMENT.md</code> · <code>docs/BACKUP_RESTORE_RUNBOOK.md</code> · <code>docs/SUPERADMIN_DEPLOYMENT.md</code> · <code>docs/SAAS_MIGRATION_PLAN.md</code> · <code>docs/PHASE2_TENANCY_RUNBOOK.md</code></p>
+  </div>
+
+</div>
+</body>
+</html>

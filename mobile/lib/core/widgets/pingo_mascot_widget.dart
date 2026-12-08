@@ -13,6 +13,7 @@ class PingoPoses {
   static const String inspect = 'inspect';
   static const String pointSide = 'point-side';
   static const String celebrate = 'celebrate';
+  static const String error = 'error';
 
   // Semantic 3D character pose aliases
   static const String standingWelcome = 'standing_welcome';
@@ -62,6 +63,10 @@ class PingoPoses {
       case 'walk':
       case 'standing_welcome':
         return 'assets/mascot/pingo-walk.png';
+      case 'error':
+      case 'oops':
+      case 'disconnected':
+        return 'assets/mascot/pingo-error.png';
       case 'salute':
       case 'salute_service':
       default:

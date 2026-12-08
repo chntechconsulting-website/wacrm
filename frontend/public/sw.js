@@ -13,7 +13,8 @@ const PRECACHE_IMAGE_URLS = [
   '/mascot/pingo-celebrate.png',
   '/mascot/pingo-point-right.png',
   '/mascot/pingo-run.png',
-  '/mascot/pingo-walk.png'
+  '/mascot/pingo-walk.png',
+  '/mascot/pingo-error.png'
 ];
 
 // Install: Precache primary UI branding and mascot images

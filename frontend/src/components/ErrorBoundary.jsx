@@ -1,5 +1,6 @@
 import React from 'react';
-import { AlertCircle, RefreshCw, Home } from 'lucide-react';
+import { RefreshCw, Home } from 'lucide-react';
+import PingoMascot from './Common/PingoMascot';
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -36,20 +37,20 @@ class ErrorBoundary extends React.Component {
             boxShadow: '0 10px 25px rgba(0,0,0,0.05)'
           }}>
             <div style={{
-              width: '48px',
-              height: '48px',
-              backgroundColor: '#fee2e2',
-              color: '#dc2626',
-              borderRadius: '50%',
               display: 'flex',
-              alignItems: 'center',
               justifyContent: 'center',
-              margin: '0 auto 16px auto'
+              marginBottom: '8px'
             }}>
-              <AlertCircle size={26} />
+              <PingoMascot
+                pose="error"
+                height={150}
+                withShadow={false}
+                badge="ERROR"
+                alt="Pingo could not load this section"
+              />
             </div>
             <h3 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#1e293b', marginBottom: '8px' }}>
-              Something went wrong
+              Oops! This section got unplugged
             </h3>
             <p style={{ color: '#64748b', fontSize: '0.88rem', marginBottom: '20px', lineHeight: 1.5 }}>
               An error occurred while loading this section: <br />

@@ -17,6 +17,7 @@ from schemas.user import (
     ReassignReportsRequest
 )
 from services.auth import get_current_user, require_roles, require_admin, hash_password
+from services.user_security import reset_two_factor
 from services.audit import log_audit
 from services.tenant_entitlements import assert_user_quota
 from services.hierarchy_service import (
@@ -553,6 +554,41 @@ def reset_password(
     )
 
     return build_user_detail(user, db)
+
+
+@router.post("/{user_id}/reset-2fa")
+def reset_user_two_factor(
+    user_id: int,
+    req: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """Admin recovery path when a user loses their authenticator and codes."""
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    assert_can_manage_bd_user(user, current_user, db)
+    removed = reset_two_factor(db, user.id)
+
+    log_audit(
+        db=db,
+        user_id=current_user.id,
+        username=current_user.username,
+        action="TWO_FACTOR_RESET",
+        entity_type="USER",
+        entity_id=user.id,
+        details=(
+            f"Admin {current_user.username} reset two-factor authentication "
+            f"for user #{user.id} ({user.username})."
+        ),
+        ip_address=req.client.host if req.client else None,
+    )
+    return {
+        "message": "Two-factor authentication reset." if removed else "Two-factor authentication was not configured.",
+        "was_enabled": removed,
+    }
+
 
 @router.get("/audit-logs", response_model=List[AuditLogOut])
 def get_audit_logs(

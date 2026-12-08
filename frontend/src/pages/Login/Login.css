@@ -590,6 +590,70 @@
   color: #fca5a5;
 }
 
+/* Two-factor second step */
+.wa-2fa-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+
+.wa-2fa-notice svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: #1d4ed8;
+}
+
+.wa-2fa-notice strong {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 800;
+  margin-bottom: 2px;
+}
+
+.wa-2fa-notice span {
+  display: block;
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
+.dark-theme .wa-2fa-notice {
+  background: rgba(30, 64, 175, 0.22);
+  border-color: rgba(96, 165, 250, 0.38);
+  color: #bfdbfe;
+}
+
+.wa-otp-input {
+  letter-spacing: 0.28em;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  font-size: 1.05rem;
+}
+
+.wa-back-link {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  border: none;
+  background: none;
+  color: #64748b;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px;
+}
+
+.wa-back-link:hover {
+  color: #1d4ed8;
+  text-decoration: underline;
+}
+
 /* ==============================================================================
    FORM CONTROLS WITH AMPLE ICON CLEARANCE
    ============================================================================== */

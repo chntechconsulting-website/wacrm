@@ -70,10 +70,32 @@ export const AuthProvider = ({ children }) => {
     // The backend sets an HttpOnly session cookie in this response. The web
     // app never receives or stores the raw JWT in JavaScript.
     const res = await API.post('/auth/login', { username, password });
-    const { user: userData } = res.data;
 
+    if (res.data?.two_factor_required) {
+      return {
+        twoFactorRequired: true,
+        challengeToken: res.data.challenge_token,
+      };
+    }
+
+    const { user: userData } = res.data;
     localStorage.setItem('crm_user', JSON.stringify(userData));
 
+    setUser(userData);
+    setAuthError(null);
+    return { twoFactorRequired: false, user: userData };
+  };
+
+  const verifyTwoFactor = async (challengeToken, code) => {
+    const res = await API.post('/auth/2fa/verify', {
+      challenge_token: challengeToken,
+      code,
+    });
+    const userData = res.data?.user;
+    if (!userData) {
+      throw new Error('The server did not return a user session.');
+    }
+    localStorage.setItem('crm_user', JSON.stringify(userData));
     setUser(userData);
     setAuthError(null);
     return userData;
@@ -114,6 +136,7 @@ export const AuthProvider = ({ children }) => {
         retryAuth: verifyToken,
         refreshUser,
         login,
+        verifyTwoFactor,
         logout,
         bdAccess,
         bdSpecialAdmin,

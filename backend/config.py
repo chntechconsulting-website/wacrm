@@ -12,6 +12,24 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "10080"))
 
     # ------------------------------------------------------------------
+    # Company CRM login hardening and optional per-user 2FA
+    # ------------------------------------------------------------------
+    LOGIN_MAX_FAILED_ATTEMPTS: int = int(
+        os.getenv("LOGIN_MAX_FAILED_ATTEMPTS", "5")
+    )
+    LOGIN_IP_MAX_FAILED_ATTEMPTS: int = int(
+        os.getenv("LOGIN_IP_MAX_FAILED_ATTEMPTS", "20")
+    )
+    LOGIN_LOCKOUT_MINUTES: int = int(os.getenv("LOGIN_LOCKOUT_MINUTES", "15"))
+    USER_2FA_CHALLENGE_EXPIRE_MINUTES: int = int(
+        os.getenv("USER_2FA_CHALLENGE_EXPIRE_MINUTES", "5")
+    )
+    USER_2FA_ISSUER: str = os.getenv("USER_2FA_ISSUER", "WA!CRM")
+
+    # Optional error monitoring. Leave empty to disable.
+    SENTRY_DSN: str = os.getenv("SENTRY_DSN", "")
+
+    # ------------------------------------------------------------------
     # SaaS platform / Super Admin portal
     # ------------------------------------------------------------------
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
