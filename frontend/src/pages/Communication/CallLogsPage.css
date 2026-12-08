@@ -999,7 +999,8 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
 .btn-table-action {
@@ -1035,6 +1036,28 @@
 .btn-table-call:hover {
   background: #dbeafe;
   color: #1e40af;
+}
+
+.btn-table-notes {
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+
+.btn-table-notes:hover {
+  background: #d1fae5;
+  color: #065f46;
+}
+
+.btn-table-followup {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
+
+.btn-table-followup:hover {
+  background: #fef3c7;
+  color: #92400e;
 }
 
 /* Loading & Empty States */

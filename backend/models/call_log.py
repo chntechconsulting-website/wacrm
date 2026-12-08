@@ -83,3 +83,14 @@ class CallLog(TenantMixin, Base):
     lead = relationship("Lead", backref="call_logs")
     employee = relationship("Employee", backref="call_logs")
     customer_poc = relationship("CustomerPOC", foreign_keys=[customer_poc_id])
+    call_notes = relationship(
+        "CallNote",
+        back_populates="call",
+        cascade="all, delete-orphan",
+        order_by="CallNote.created_at",
+    )
+    followups = relationship(
+        "Followup",
+        back_populates="call_log",
+        foreign_keys="Followup.call_id",
+    )

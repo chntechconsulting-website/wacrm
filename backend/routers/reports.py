@@ -87,6 +87,79 @@ router = APIRouter(prefix="/reports", tags=["Reports"])
 ADMIN_ROLE_NAMES = {"ADMIN", "SUPERADMIN"}
 
 
+def serialize_dashboard_followup(followup: Followup) -> Dict[str, Any]:
+    """Stable dashboard projection shared by Sales and Support panels."""
+    return {
+        "id": followup.id,
+        "lead_id": followup.lead_id,
+        "call_id": getattr(followup, "call_id", None),
+        "lead_name": followup.lead.name if followup.lead else "-",
+        "lead_phone": followup.lead.phone if followup.lead else "-",
+        "followup_date": str(followup.followup_date),
+        "followup_time": followup.followup_time or "10:00 AM",
+        "priority": followup.priority or "MEDIUM",
+        "followup_type": getattr(followup, "followup_type", None) or "CALL",
+        "status": followup.status,
+        "notes": followup.notes,
+        "assigned_to": followup.assigned_to,
+        "assigned_employee_name": (
+            followup.assigned_employee.name
+            if followup.assigned_employee
+            else "-"
+        ),
+    }
+
+
+def build_dashboard_followup_sections(
+    pending_query,
+    today: Optional[date] = None,
+    upcoming_limit: int = 5,
+    overdue_limit: int = 10,
+    today_limit: int = 20,
+) -> Dict[str, Any]:
+    """Split pending follow-ups into overdue / today / upcoming buckets.
+
+    ``upcoming_followups`` intentionally keeps today's rows (the existing
+    dashboard contract and reminder tests expect today/future entries), but
+    overdue rows are excluded and surfaced separately so they are never
+    mistaken for upcoming work.
+    """
+    today = today or get_ist_now().date()
+    order_by = (Followup.followup_date.asc(), Followup.id.asc())
+
+    overdue_q = pending_query.filter(Followup.followup_date < today)
+    today_q = pending_query.filter(Followup.followup_date == today)
+    upcoming_q = pending_query.filter(Followup.followup_date >= today)
+
+    overdue_count = overdue_q.count()
+    today_count = today_q.count()
+    upcoming_count = upcoming_q.count()
+
+    overdue_rows = overdue_q.order_by(*order_by).limit(overdue_limit).all()
+    today_rows = today_q.order_by(*order_by).limit(today_limit).all()
+    upcoming_rows = upcoming_q.order_by(*order_by).limit(upcoming_limit).all()
+
+    return {
+        "overdue_count": overdue_count,
+        "today_count": today_count,
+        "upcoming_count": upcoming_count,
+        "overdue_followups": [
+            serialize_dashboard_followup(row) for row in overdue_rows
+        ],
+        "today_followup_items": [
+            serialize_dashboard_followup(row) for row in today_rows
+        ],
+        "upcoming_followups": [
+            serialize_dashboard_followup(row) for row in upcoming_rows
+        ],
+        "followup_summary": {
+            "today": today_count,
+            "overdue": overdue_count,
+            "upcoming": upcoming_count,
+        },
+    }
+
+
 def _deal_group_index(deal_groups):
     """Map document ids and lead ids to their deal group."""
     by_doc_id = {}
@@ -700,21 +773,9 @@ def build_support_dashboard_payload(
     )
 
     customer_followups = followup_query.count()
-    overdue_follow_ups = followup_query.filter(
-        Followup.followup_date < get_ist_now().date()
-    ).count()
-    upcoming_followups = []
-    for followup in followup_query.order_by(Followup.followup_date.asc()).limit(5).all():
-        upcoming_followups.append({
-            "id": followup.id,
-            "lead_id": followup.lead_id,
-            "lead_name": followup.lead.name if followup.lead else "-",
-            "lead_phone": followup.lead.phone if followup.lead else "-",
-            "followup_date": str(followup.followup_date),
-            "followup_time": followup.followup_time or "10:00 AM",
-            "priority": followup.priority,
-            "notes": followup.notes,
-        })
+    followup_sections = build_dashboard_followup_sections(followup_query)
+    overdue_follow_ups = followup_sections["overdue_count"]
+    upcoming_followups = followup_sections["upcoming_followups"]
 
     # Support-scoped call activity for today. Call logs are linked to the
     # customer lead, so the same authorized lead scope used for tickets and
@@ -757,6 +818,10 @@ def build_support_dashboard_payload(
         "assigned_customers": total_tickets,
         "active_customers": max(total_tickets - resolved_tickets, 0),
         "overdue_follow_ups": overdue_follow_ups,
+        "today_followups": followup_sections["today_count"],
+        "followup_summary": followup_sections["followup_summary"],
+        "overdue_followups": followup_sections["overdue_followups"],
+        "today_followup_items": followup_sections["today_followup_items"],
         "completed_support_activities": resolved_tickets,
         "today_support_calls": int(today_support_calls),
         "average_resolution_hours": average_resolution_hours,
@@ -1136,25 +1201,17 @@ def dashboard_stats(
         ).count()
     )
 
-    # Upcoming Follow-ups (top 5) strictly scoped by department and team
+    # Upcoming Follow-ups (top 5) strictly scoped by department and team.
+    # Overdue rows are separated so an old follow-up is never presented as
+    # upcoming work; today's rows remain in the upcoming list.
     f_query = db.query(Followup).join(Lead, Followup.lead_id == Lead.id).filter(Followup.status == "Pending")
     f_query = apply_followup_visibility_filter(f_query, current_user, db)
     # Sales dashboard must not borrow Support follow-ups when an Admin or a
     # company-scope permission would otherwise expose every department.
     f_query = apply_admin_followup_department_filter(f_query, db, DEPT_SALES)
 
-    upcoming_f = f_query.order_by(Followup.followup_date.asc()).limit(5).all()
-    upcoming_followups = []
-    for f in upcoming_f:
-        upcoming_followups.append({
-            "id": f.id,
-            "lead_name": f.lead.name if f.lead else "-",
-            "lead_phone": f.lead.phone if f.lead else "-",
-            "followup_date": str(f.followup_date),
-            "followup_time": f.followup_time or "10:00 AM",
-            "priority": f.priority,
-            "notes": f.notes
-        })
+    followup_sections = build_dashboard_followup_sections(f_query)
+    upcoming_followups = followup_sections["upcoming_followups"]
 
     response = {
         "dashboard_type": dashboard_context["dashboard_type"],
@@ -1177,6 +1234,11 @@ def dashboard_stats(
         "meta_status_lead_counts": meta_status_lead_counts,
         "meta_contacted_leads": meta_contacted_leads,
         "upcoming_followups": upcoming_followups,
+        "today_followups": followup_sections["today_count"],
+        "overdue_follow_ups": followup_sections["overdue_count"],
+        "followup_summary": followup_sections["followup_summary"],
+        "overdue_followups": followup_sections["overdue_followups"],
+        "today_followup_items": followup_sections["today_followup_items"],
         "team_performance": team_performance,
         "recent_meta_leads": recent_meta_leads,
         "today_activities": today_activities
@@ -1804,8 +1866,11 @@ def sales_overview_report(
     )
     recent_deals = [row for _, row in recent_deal_candidates[:5]]
 
-    # 9. Real Upcoming Follow-ups (strictly scoped)
-    real_f_query = db.query(Followup).join(Lead, Followup.lead_id == Lead.id, isouter=True).filter(Followup.status == "Pending")
+    # 9. Real Upcoming Follow-ups (strictly scoped, excluding overdue)
+    real_f_query = db.query(Followup).join(Lead, Followup.lead_id == Lead.id, isouter=True).filter(
+        Followup.status == "Pending",
+        Followup.followup_date >= get_ist_now().date(),
+    )
     real_f_query = apply_followup_visibility_filter(real_f_query, current_user, db)
     real_f_query = apply_admin_followup_department_filter(
         real_f_query, db, DEPT_SALES
@@ -1815,7 +1880,11 @@ def sales_overview_report(
     for f in real_f:
         c_name = f.lead.name if f.lead else "Customer"
         emp_name = f.assigned_employee.name if f.assigned_employee else "Sales Rep"
-        f_type = "Meeting" if "meet" in (f.notes or "").lower() else ("WhatsApp" if "wa" in (f.notes or "").lower() or "whatsapp" in (f.notes or "").lower() else "Call")
+        structured_type = (getattr(f, "followup_type", None) or "").strip().title()
+        if structured_type in ("Call", "Whatsapp", "Email", "Meeting"):
+            f_type = "WhatsApp" if structured_type == "Whatsapp" else structured_type
+        else:
+            f_type = "Meeting" if "meet" in (f.notes or "").lower() else ("WhatsApp" if "wa" in (f.notes or "").lower() or "whatsapp" in (f.notes or "").lower() else "Call")
         upcoming_followups.append({
             "time": f.followup_time or "10:00 AM",
             "customer": c_name,

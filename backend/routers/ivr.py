@@ -54,6 +54,10 @@ from services.business_development_service import (
     is_bd_special_admin,
     user_is_bd,
 )
+from services.call_interaction_service import (
+    indicator_for,
+    load_call_interaction_indicators,
+)
 from utils.timezone import get_ist_now
 from config import settings
 
@@ -490,7 +494,11 @@ def resolve_recording_url(raw_url: Optional[str], db: Session) -> Optional[str]:
         return None
     return url_str
 
-def build_call_log_response(call: CallLog, db: Session) -> CallLogResponse:
+def build_call_log_response(
+    call: CallLog,
+    db: Session,
+    interaction_indicators: Optional[dict] = None,
+) -> CallLogResponse:
     lead_name = call.lead.name if call.lead else None
     employee_name = call.employee.name if call.employee else None
     poc = getattr(call, "customer_poc", None)
@@ -626,6 +634,12 @@ def build_call_log_response(call: CallLog, db: Session) -> CallLogResponse:
         elif is_to_ext:
             resolved_ext = raw_to
 
+    # Notes/follow-ups are optional additive tables. A failure to aggregate
+    # them must never break call-log listing (defaults are returned instead).
+    if interaction_indicators is None:
+        interaction_indicators = load_call_interaction_indicators(db, [call.id])
+    indicators = indicator_for(interaction_indicators, call.id)
+
     return CallLogResponse(
         id=call.id,
         lead_id=call.lead_id,
@@ -681,6 +695,17 @@ def build_call_log_response(call: CallLog, db: Session) -> CallLogResponse:
         poc_phone=poc.mobile if poc else None,
         poc_designation=poc.designation if poc else None,
         poc_is_primary=bool(poc.is_primary) if poc else False,
+        notes_count=indicators["notes_count"],
+        latest_note=indicators["latest_note"],
+        latest_note_at=indicators["latest_note_at"],
+        latest_note_by=indicators["latest_note_by"],
+        followup_count=indicators["followup_count"],
+        pending_followup_count=indicators["pending_followup_count"],
+        next_followup_id=indicators["next_followup_id"],
+        next_followup_date=indicators["next_followup_date"],
+        next_followup_time=indicators["next_followup_time"],
+        next_followup_type=indicators["next_followup_type"],
+        next_followup_priority=indicators["next_followup_priority"],
     )
 
 @router.get("/config-status", response_model=IVRConfigStatusResponse)
@@ -2005,8 +2030,11 @@ def list_call_logs(
     offset = (page_num - 1) * limit_num
     calls = query.order_by(desc(CallLog.id)).offset(offset).limit(limit_num).all()
 
-    items = [build_call_log_response(c, db) for c in calls]
-
+    interaction_indicators = load_call_interaction_indicators(db, [c.id for c in calls])
+    items = [
+        build_call_log_response(c, db, interaction_indicators=interaction_indicators)
+        for c in calls
+    ]
     # Calculate authoritative metrics across the filtered query (all matching records, not just current page)
     if total > 0:
         agg = query.with_entities(

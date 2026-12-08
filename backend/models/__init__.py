@@ -1,11 +1,13 @@
 from database import Base
 from models.user import User
+from models.user_security import LoginThrottle, UserTwoFactor
 from models.employee import Employee
 from models.lead import Lead, LeadAssignment, LeadStatusHistory, LeadEnquiry
 from models.excel_import import ExcelImportBatch
 from models.activity import LeadActivity
 from models.customer import Customer
-from models.followup import Followup
+from models.followup import Followup, FollowupHistory
+from models.call_note import CallNote, CallNoteHistory
 from models.notification import Notification
 from models.trial_reminder import TrialReminderDelivery
 from models.call_log import CallLog
@@ -85,6 +87,8 @@ from models.platform import (
 __all__ = [
     "Base",
     "User",
+    "UserTwoFactor",
+    "LoginThrottle",
     "Employee",
     "Role",
     "RolePermission",
@@ -99,6 +103,9 @@ __all__ = [
     "LeadActivity",
     "Customer",
     "Followup",
+    "FollowupHistory",
+    "CallNote",
+    "CallNoteHistory",
     "Notification",
     "TrialReminderDelivery",
     "CallLog",

@@ -4,6 +4,9 @@ import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import IVRCallModal from '../../components/IVR/IVRCallModal';
 import CallAISummaryModal from '../../components/IVR/CallAISummaryModal';
+import CallNotesModal from '../../components/Followups/CallNotesModal';
+import CallFollowupModal from '../../components/Followups/CallFollowupModal';
+import CallFollowupsModal from '../../components/Followups/CallFollowupsModal';
 import { 
   PhoneCall, 
   PhoneIncoming, 
@@ -12,6 +15,8 @@ import {
   Clock, 
   CheckCircle2, 
   AlertCircle,
+  CalendarClock,
+  MessageSquare,
   X,
   RefreshCw,
   Sparkles,
@@ -28,7 +33,7 @@ import {
   Smartphone,
   Cloud
 } from 'lucide-react';
-import { formatLocalDateTime } from '../../utils/dateUtils';
+import { formatLocalDateTime, formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { formatPhoneDisplay } from '../../utils/phoneDisplay.js';
 import { isUsableDuration, probeAudioDuration, rewindAfterProbe } from '../../utils/audioUtils';
 import PingoEmptyState from '../../components/Common/PingoEmptyState';
@@ -442,6 +447,11 @@ const CallLogsPage = () => {
   // AI Call Summary Modal
   const [selectedCallLog, setSelectedCallLog] = useState(null);
   const [showAIModal, setShowAIModal] = useState(false);
+
+  // Call Notes & Follow-up Modals
+  const [notesCallLog, setNotesCallLog] = useState(null);
+  const [followupCallLog, setFollowupCallLog] = useState(null);
+  const [followupsCallLog, setFollowupsCallLog] = useState(null);
 
   const callScope = user?.permissions?.calls?.view_scope || (user?.role === 'ADMIN' ? 'company' : (['MANAGER', 'SUPPORT_MANAGER'].includes(user?.role) ? 'team' : 'own'));
   const canFilterEmployees = user?.role === 'ADMIN' || callScope === 'company' || callScope === 'team' || ['MANAGER', 'SUPPORT_MANAGER'].includes(user?.role);
@@ -1178,14 +1188,15 @@ const CallLogsPage = () => {
                 <th style={{ width: '90px' }}>Duration</th>
                 <th style={{ width: '130px' }}>Call Status</th>
                 <th style={{ width: '130px' }}>Product Category</th>
+                <th style={{ width: '150px' }}>Notes & Follow-ups</th>
                 <th style={{ minWidth: '220px' }}>Recording</th>
-                <th style={{ width: '170px', textAlign: 'right' }}>Actions</th>
+                <th style={{ width: '230px', textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {loading && callLogs.length === 0 ? (
                 <tr>
-                  <td colSpan={10}>
+                  <td colSpan={11}>
                     <div className="table-empty-state">
                       <RefreshCw size={28} className="spin" style={{ margin: '0 auto', color: '#2563eb' }} />
                       <div className="table-empty-title">Loading IVR telephony logs...</div>
@@ -1195,7 +1206,7 @@ const CallLogsPage = () => {
                 </tr>
               ) : callLogs.length === 0 ? (
                 <tr>
-                  <td colSpan={10} style={{ padding: '36px 16px', background: '#f8fafc' }}>
+                  <td colSpan={11} style={{ padding: '36px 16px', background: '#f8fafc' }}>
                     <PingoEmptyState
                       pose="inspect"
                       height={120}
@@ -1237,6 +1248,27 @@ const CallLogsPage = () => {
                         : 'DOOCTI')
                   ).toUpperCase();
                   const isMobileSource = callSource === 'MOBILE';
+                  const notesCount = Number(log.notes_count) || 0;
+                  const pendingFollowups = Number(log.pending_followup_count) || 0;
+                  const totalFollowups = Number(log.followup_count) || 0;
+                  const nextFollowupDate = log.next_followup_date
+                    ? String(log.next_followup_date).slice(0, 10)
+                    : null;
+                  const todayIso = new Date(
+                    new Date().getTime() - new Date().getTimezoneOffset() * 60000
+                  )
+                    .toISOString()
+                    .slice(0, 10);
+                  const nextFollowupOverdue = Boolean(
+                    nextFollowupDate && nextFollowupDate < todayIso
+                  );
+                  const followupTooltip = pendingFollowups > 0
+                    ? `Next ${log.next_followup_type || 'call'} follow-up: ${formatDateDDMMYYYY(nextFollowupDate)} ${
+                        log.next_followup_time || ''
+                      }`.trim()
+                    : totalFollowups > 0
+                      ? `${totalFollowups} follow-up${totalFollowups === 1 ? '' : 's'} recorded`
+                      : 'Schedule a follow-up for this call';
 
                   return (
                     <tr key={log.id}>
@@ -1391,6 +1423,58 @@ const CallLogsPage = () => {
                         })()}
                       </td>
 
+                      {/* Notes & Follow-up indicators */}
+                      <td>
+                        <div className="call-ix-cell">
+                          <div className="call-ix-row">
+                            <button
+                              type="button"
+                              className={`call-ix-chip ${notesCount > 0 ? 'has-notes' : 'is-empty'}`}
+                              onClick={() => setNotesCallLog(log)}
+                              title={
+                                log.latest_note
+                                  ? `Latest note: ${log.latest_note}`
+                                  : 'Add a note to this call'
+                              }
+                            >
+                              <MessageSquare size={12} />
+                              {notesCount > 0 ? notesCount : 'Add'}
+                            </button>
+                            <button
+                              type="button"
+                              className={`call-ix-chip ${
+                                pendingFollowups > 0
+                                  ? nextFollowupOverdue
+                                    ? 'overdue'
+                                    : 'has-followup'
+                                  : totalFollowups > 0
+                                    ? 'has-followup'
+                                    : 'is-empty'
+                              }`}
+                              onClick={() => setFollowupsCallLog(log)}
+                              title={followupTooltip}
+                            >
+                              <CalendarClock size={12} />
+                              {pendingFollowups > 0
+                                ? pendingFollowups
+                                : totalFollowups > 0
+                                  ? totalFollowups
+                                  : 'Add'}
+                            </button>
+                          </div>
+                          {nextFollowupDate && (
+                            <span
+                              className={`call-ix-next ${nextFollowupOverdue ? 'overdue' : ''}`}
+                              title={followupTooltip}
+                            >
+                              <CalendarClock size={10} />
+                              {nextFollowupOverdue ? 'Overdue · ' : ''}
+                              {formatDateDDMMYYYY(nextFollowupDate)}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
                       {/* Audio Recording */}
                       <td>
                         {(() => {
@@ -1463,6 +1547,26 @@ const CallLogsPage = () => {
                       {/* Actions */}
                       <td style={{ textAlign: 'right' }}>
                         <div className="action-buttons-group">
+                          <button
+                            type="button"
+                            onClick={() => setNotesCallLog(log)}
+                            className="btn-table-action btn-table-notes"
+                            title="Add or view notes for this call"
+                          >
+                            <MessageSquare size={12} />
+                            <span>Notes</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setFollowupCallLog(log)}
+                            className="btn-table-action btn-table-followup"
+                            title="Schedule a follow-up from this call"
+                          >
+                            <CalendarClock size={12} />
+                            <span>Follow-up</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => {
@@ -1569,6 +1673,32 @@ const CallLogsPage = () => {
           setSelectedCallLog(updatedLog);
           setCallLogs(prev => prev.map(c => c.id === updatedLog.id ? updatedLog : c));
         }}
+      />
+
+      <CallNotesModal
+        open={Boolean(notesCallLog)}
+        call={notesCallLog}
+        onClose={() => setNotesCallLog(null)}
+        onSaved={() => fetchCallLogs(true)}
+      />
+
+      <CallFollowupModal
+        open={Boolean(followupCallLog)}
+        call={followupCallLog}
+        lead={
+          followupCallLog?.lead_id
+            ? { id: followupCallLog.lead_id, name: followupCallLog.lead_name }
+            : null
+        }
+        onClose={() => setFollowupCallLog(null)}
+        onSaved={() => fetchCallLogs(true)}
+      />
+
+      <CallFollowupsModal
+        open={Boolean(followupsCallLog)}
+        call={followupsCallLog}
+        onClose={() => setFollowupsCallLog(null)}
+        onChanged={() => fetchCallLogs(true)}
       />
     </div>
   );

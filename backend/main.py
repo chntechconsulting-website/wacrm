@@ -8,6 +8,7 @@ from typing import Optional, Dict, Any
 from fastapi import FastAPI, APIRouter, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy import text
 
 # Setup logging
 logging.basicConfig(
@@ -48,6 +49,7 @@ from routers import (
     customers,
     brochure_enquiries,
     followups,
+    call_notes,
     reports,
     crm_settings,
     integrations,
@@ -84,6 +86,50 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc"
 )
+
+# Optional error monitoring. Enabled only when SENTRY_DSN is configured.
+if settings.SENTRY_DSN:
+    try:
+        import sentry_sdk
+
+        sentry_sdk.init(
+            dsn=settings.SENTRY_DSN,
+            environment=settings.ENVIRONMENT,
+            traces_sample_rate=0.1,
+        )
+        logger.info("Sentry error monitoring enabled")
+    except ImportError:
+        logger.warning(
+            "SENTRY_DSN is set but sentry-sdk is not installed; monitoring disabled"
+        )
+    except Exception:
+        logger.exception("Sentry initialization failed; monitoring disabled")
+
+
+@app.get("/health", include_in_schema=False)
+@app.get(f"{settings.API_V1_STR}/health", tags=["Health"])
+def health_check():
+    """Unauthenticated liveness/readiness probe for uptime monitoring."""
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return {
+            "status": "ok",
+            "service": "wacrm-api",
+            "database": "ok",
+            "time": datetime.datetime.utcnow().isoformat() + "Z",
+        }
+    except Exception:
+        logger.exception("Health check failed")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "error",
+                "service": "wacrm-api",
+                "database": "unavailable",
+            },
+        )
+
 
 @app.exception_handler(TenantIsolationError)
 async def tenant_isolation_exception_handler(request: Request, exc: TenantIsolationError):
@@ -289,6 +335,7 @@ app.include_router(bd_document_sign.router, prefix=settings.API_V1_STR)
 app.include_router(customers.router, prefix=settings.API_V1_STR)
 app.include_router(brochure_enquiries.router, prefix=settings.API_V1_STR)
 app.include_router(followups.router, prefix=settings.API_V1_STR)
+app.include_router(call_notes.router, prefix=settings.API_V1_STR)
 app.include_router(reports.router, prefix=settings.API_V1_STR)
 app.include_router(crm_settings.router, prefix=settings.API_V1_STR)
 app.include_router(export.router, prefix=settings.API_V1_STR)
@@ -1110,6 +1157,14 @@ async def startup_db_client():
                     "creator_department": "VARCHAR(30) NULL",
                     "assigned_department": "VARCHAR(30) NULL",
                     "owner_department": "VARCHAR(30) NULL",
+                    # Call-linked follow-ups and completion/cancellation audit.
+                    "call_id": "INT NULL",
+                    "followup_type": "VARCHAR(20) NOT NULL DEFAULT 'CALL'",
+                    "completed_at": "DATETIME NULL",
+                    "completed_by": "INT NULL",
+                    "cancelled_at": "DATETIME NULL",
+                    "cancelled_by": "INT NULL",
+                    "cancel_reason": "TEXT NULL",
                 }
                 for col_name, col_type in missing_fu_cols.items():
                     if col_name not in fu_cols:
@@ -1131,6 +1186,14 @@ async def startup_db_client():
                         "ix_followups_owner_department",
                         "ALTER TABLE followups ADD INDEX ix_followups_owner_department (owner_department)",
                     ),
+                    (
+                        "ix_followups_call_id",
+                        "ALTER TABLE followups ADD INDEX ix_followups_call_id (call_id)",
+                    ),
+                    (
+                        "ix_followups_call_status_date",
+                        "ALTER TABLE followups ADD INDEX ix_followups_call_status_date (call_id, status, followup_date)",
+                    ),
                 ]:
                     if index_name not in fu_indexes:
                         conn.execute(text(index_sql))
@@ -1138,6 +1201,40 @@ async def startup_db_client():
                         print(f"Auto-added missing index '{index_name}' to 'followups' table.")
             except Exception as ex:
                 print(f"Followups column sync check: {ex}")
+
+            # History tables must cascade at the database level as well as via
+            # the ORM. Existing installations may have been created before the
+            # ON DELETE CASCADE rule was added, and bulk deletes bypass ORM
+            # cascades.
+            try:
+                for history_table, parent_table in (
+                    ("followup_history", "followups"),
+                    ("call_note_history", "call_notes"),
+                ):
+                    fk_row = conn.execute(text(
+                        "SELECT CONSTRAINT_NAME, DELETE_RULE "
+                        "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                        "WHERE CONSTRAINT_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = :history_table "
+                        "AND REFERENCED_TABLE_NAME = :parent_table"
+                    ), {"history_table": history_table, "parent_table": parent_table}).fetchone()
+                    if fk_row and str(fk_row[1]).upper() != "CASCADE":
+                        fk_name = fk_row[0]
+                        column_name = "followup_id" if history_table == "followup_history" else "note_id"
+                        conn.execute(text(
+                            f"ALTER TABLE {history_table} DROP FOREIGN KEY {fk_name}"
+                        ))
+                        conn.execute(text(
+                            f"ALTER TABLE {history_table} ADD CONSTRAINT {fk_name} "
+                            f"FOREIGN KEY ({column_name}) REFERENCES {parent_table}(id) "
+                            "ON DELETE CASCADE"
+                        ))
+                        conn.commit()
+                        print(
+                            f"Updated {history_table} history FK to ON DELETE CASCADE."
+                        )
+            except Exception as ex:
+                print(f"History cascade schema check: {ex}")
 
             # field_visits table schema sync
             try:

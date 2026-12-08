@@ -9,17 +9,23 @@ from database import get_db
 from models.user import User
 from models.employee import Employee
 from models.lead import Lead
-from models.followup import Followup
+from models.call_log import CallLog
+from models.followup import Followup, FollowupHistory
 from models.activity import LeadActivity
 
 from schemas.followup import (
     FollowupCreate, 
     FollowupUpdate, 
     FollowupOut, 
+    FollowupHistoryOut,
     FollowupSnoozeRequest, 
-    FollowupReminderOut
+    FollowupReminderOut,
+    FollowupCancelRequest,
+    FollowupCompleteRequest,
+    normalize_followup_type,
 )
 from services.auth import get_current_user
+from services.call_interaction_service import get_authorized_call
 from services.notification_service import create_notification
 from services.permission_service import (
     get_authorized_followup_employee_ids,
@@ -79,6 +85,7 @@ def build_followup_out(f: Followup) -> FollowupOut:
     return FollowupOut(
         id=f.id,
         lead_id=f.lead_id,
+        call_id=getattr(f, "call_id", None),
         lead_name=f.lead.name if f.lead else f"Lead #{f.lead_id}",
         lead_phone=f.lead.phone if f.lead else "-",
         assigned_to=f.assigned_to,
@@ -87,11 +94,27 @@ def build_followup_out(f: Followup) -> FollowupOut:
         followup_time=f.followup_time,
         notes=f.notes,
         priority=f.priority,
+        followup_type=getattr(f, "followup_type", None) or "CALL",
         status=f.status,
         created_by=f.created_by,
         creator_department=f.creator_department,
         assigned_department=f.assigned_department,
         owner_department=f.owner_department,
+        completed_at=getattr(f, "completed_at", None),
+        completed_by=getattr(f, "completed_by", None),
+        completed_by_name=(
+            f.completed_by_employee.name
+            if getattr(f, "completed_by_employee", None)
+            else None
+        ),
+        cancelled_at=getattr(f, "cancelled_at", None),
+        cancelled_by=getattr(f, "cancelled_by", None),
+        cancelled_by_name=(
+            f.cancelled_by_employee.name
+            if getattr(f, "cancelled_by_employee", None)
+            else None
+        ),
+        cancel_reason=getattr(f, "cancel_reason", None),
         created_at=f.created_at,
         reminder_sent=getattr(f, 'reminder_sent', False),
         reminder_dismissed=getattr(f, 'reminder_dismissed', False)
@@ -100,6 +123,34 @@ def build_followup_out(f: Followup) -> FollowupOut:
 def get_team_employee_ids(manager_emp_id: int, db: Session) -> List[int]:
     team = db.query(Employee).filter(Employee.manager_id == manager_emp_id).all()
     return [e.id for e in team] + [manager_emp_id]
+
+
+def record_followup_history(
+    db: Session,
+    followup: Followup,
+    action: str,
+    changed_by: Optional[int],
+    previous: Optional[dict] = None,
+) -> FollowupHistory:
+    """Append an audit row for every scheduling/status mutation."""
+    previous = previous or {}
+    history = FollowupHistory(
+        followup_id=followup.id,
+        action=action,
+        previous_date=previous.get("followup_date"),
+        new_date=followup.followup_date,
+        previous_time=previous.get("followup_time"),
+        new_time=followup.followup_time,
+        previous_status=previous.get("status"),
+        new_status=followup.status,
+        previous_priority=previous.get("priority"),
+        new_priority=followup.priority,
+        previous_notes=previous.get("notes"),
+        new_notes=followup.notes,
+        changed_by=changed_by,
+    )
+    db.add(history)
+    return history
 
 def parse_followup_datetime(f_date, f_time_str) -> Optional[datetime]:
     if not f_date:
@@ -210,7 +261,9 @@ def get_active_reminders(
                     display_time=format_display_time(f.followup_date, f.followup_time),
                     notes=f.notes,
                     priority=f.priority,
+                    followup_type=getattr(f, "followup_type", None) or "CALL",
                     status=f.status,
+                    call_id=getattr(f, "call_id", None),
                     assigned_to=f.assigned_to,
                     assigned_employee_name=f.assigned_employee.name if f.assigned_employee else "-",
                     reminder_sent=f.reminder_sent,
@@ -279,6 +332,10 @@ def list_followups(
     priority: Optional[str] = None,
     date_filter: Optional[str] = None,
     search: Optional[str] = None,
+    lead_id: Optional[int] = None,
+    call_id: Optional[int] = None,
+    followup_type: Optional[str] = None,
+    type_filter: Optional[str] = None,
     assigned_to_filter: Optional[int] = None,
     assigned_to: Optional[int] = None,
     department: Optional[str] = None,
@@ -309,6 +366,22 @@ def list_followups(
     eff_assigned_to = assigned_to_filter if assigned_to_filter is not None else assigned_to
     if eff_assigned_to:
         query = query.filter(Followup.assigned_to == eff_assigned_to)
+
+    if lead_id:
+        query = query.filter(Followup.lead_id == lead_id)
+    if call_id:
+        query = query.filter(Followup.call_id == call_id)
+
+    eff_type = type_filter or followup_type
+    if eff_type and str(eff_type).strip().upper() != "ALL":
+        try:
+            query = query.filter(
+                Followup.followup_type == normalize_followup_type(eff_type)
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)
+            ) from exc
 
     eff_status = status_filter or status
     if eff_status and eff_status.upper() != "ALL":
@@ -371,6 +444,167 @@ def get_followup(
     return build_followup_out(f)
 
 
+@router.get("/{followup_id}/history", response_model=List[FollowupHistoryOut])
+def get_followup_history(
+    followup_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    f = get_visible_followup(followup_id, db, current_user)
+    rows = (
+        db.query(FollowupHistory)
+        .filter(FollowupHistory.followup_id == f.id)
+        .order_by(FollowupHistory.changed_at.asc(), FollowupHistory.id.asc())
+        .all()
+    )
+    employee_ids = {row.changed_by for row in rows if row.changed_by}
+    names = {}
+    if employee_ids:
+        names = {
+            emp_id: name
+            for emp_id, name in db.query(Employee.id, Employee.name)
+            .filter(Employee.id.in_(employee_ids))
+            .all()
+        }
+    return [
+        FollowupHistoryOut(
+            id=row.id,
+            followup_id=row.followup_id,
+            action=row.action,
+            previous_date=row.previous_date,
+            new_date=row.new_date,
+            previous_time=row.previous_time,
+            new_time=row.new_time,
+            previous_status=row.previous_status,
+            new_status=row.new_status,
+            previous_priority=row.previous_priority,
+            new_priority=row.new_priority,
+            previous_notes=row.previous_notes,
+            new_notes=row.new_notes,
+            changed_by=row.changed_by,
+            changed_by_name=names.get(row.changed_by) or "System",
+            changed_at=row.changed_at,
+        )
+        for row in rows
+    ]
+
+
+def _followup_snapshot(f: Followup) -> dict:
+    return {
+        "followup_date": f.followup_date,
+        "followup_time": f.followup_time,
+        "status": f.status,
+        "priority": f.priority,
+        "notes": f.notes,
+    }
+
+
+@router.post("/{followup_id}/complete", response_model=FollowupOut)
+def complete_followup(
+    followup_id: int,
+    payload: Optional[FollowupCompleteRequest] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    f = get_visible_followup(followup_id, db, current_user)
+    if f.status == "Completed":
+        return build_followup_out(f)
+    if f.status == "Cancelled":
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="A cancelled follow-up cannot be completed. Reschedule it first.",
+        )
+
+    current_emp = get_employee_for_user(current_user, db)
+    emp_id = current_emp.id if current_emp else None
+    previous = _followup_snapshot(f)
+
+    f.status = "Completed"
+    f.completed_at = datetime.utcnow()
+    f.completed_by = emp_id
+    f.cancelled_at = None
+    f.cancelled_by = None
+    f.cancel_reason = None
+    f.reminder_dismissed = True
+    if payload and payload.notes:
+        f.notes = payload.notes
+
+    record_followup_history(db, f, "COMPLETED", emp_id, previous=previous)
+    db.add(LeadActivity(
+        lead_id=f.lead_id,
+        performed_by=emp_id,
+        activity_type="FOLLOW_UP_COMPLETED",
+        description=f"Follow-up completed by {current_emp.name if current_emp else current_user.username}.",
+        created_at=datetime.utcnow(),
+    ))
+    db.commit()
+    db.refresh(f)
+    return build_followup_out(f)
+
+
+@router.post("/{followup_id}/cancel", response_model=FollowupOut)
+def cancel_followup(
+    followup_id: int,
+    payload: Optional[FollowupCancelRequest] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    f = get_visible_followup(followup_id, db, current_user)
+    if f.status == "Cancelled":
+        return build_followup_out(f)
+    if f.status == "Completed":
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="A completed follow-up cannot be cancelled.",
+        )
+
+    current_emp = get_employee_for_user(current_user, db)
+    emp_id = current_emp.id if current_emp else None
+    previous = _followup_snapshot(f)
+    reason = (payload.reason if payload and payload.reason else "").strip() or None
+
+    f.status = "Cancelled"
+    f.cancelled_at = datetime.utcnow()
+    f.cancelled_by = emp_id
+    f.cancel_reason = reason
+    f.completed_at = None
+    f.completed_by = None
+    f.reminder_dismissed = True
+
+    record_followup_history(db, f, "CANCELLED", emp_id, previous=previous)
+    db.add(LeadActivity(
+        lead_id=f.lead_id,
+        performed_by=emp_id,
+        activity_type="FOLLOW_UP_CANCELLED",
+        description=(
+            f"Follow-up cancelled by {current_emp.name if current_emp else current_user.username}"
+            + (f". Reason: {reason}" if reason else ".")
+        ),
+        created_at=datetime.utcnow(),
+    ))
+    db.commit()
+    db.refresh(f)
+    return build_followup_out(f)
+
+
+@router.post("/{followup_id}/reschedule", response_model=FollowupOut)
+def reschedule_followup(
+    followup_id: int,
+    f_in: FollowupUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    if f_in.followup_date is None:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="A new follow-up date is required to reschedule.",
+        )
+    # The standard update path already enforces visibility/assignment rules and
+    # records RESCHEDULED history when the date/time changes.
+    f_in.status = "Pending"
+    return update_followup(followup_id, f_in, db, current_user)
+
+
 @router.post("", response_model=FollowupOut, status_code=status.HTTP_201_CREATED)
 @router.post("/", response_model=FollowupOut, status_code=status.HTTP_201_CREATED)
 def create_followup(
@@ -382,6 +616,19 @@ def create_followup(
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
     ensure_lead_department_access(lead, current_user, db)
+
+    linked_call = None
+    if f_in.call_id is not None:
+        linked_call = get_authorized_call(f_in.call_id, db, current_user)
+        if linked_call.lead_id is not None and linked_call.lead_id != lead.id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The selected call belongs to a different lead.",
+            )
+        if linked_call.lead_id is None:
+            # Persist the explicit link so lead notes/follow-ups remain
+            # discoverable from the call history after this request.
+            linked_call.lead_id = lead.id
 
     current_emp = get_employee_for_user(current_user, db)
     creator_id = current_emp.id if current_emp else None
@@ -487,11 +734,13 @@ def create_followup(
     # handover) and would delete existing customer follow-ups.
     followup_record = Followup(
         lead_id=f_in.lead_id,
+        call_id=f_in.call_id,
         assigned_to=target_assigned_to,
         followup_date=f_in.followup_date,
         followup_time=f_in.followup_time or "10:00 AM",
         notes=f_in.notes,
         priority=f_in.priority or "MEDIUM",
+        followup_type=f_in.followup_type or "CALL",
         status=f_in.status or "Pending",
         created_by=creator_id,
         creator_department=ownership["creator_department"],
@@ -501,6 +750,20 @@ def create_followup(
         reminder_dismissed=False
     )
     db.add(followup_record)
+    db.flush()
+    record_followup_history(
+        db,
+        followup_record,
+        "CREATED",
+        creator_id,
+        previous={
+            "followup_date": None,
+            "followup_time": None,
+            "status": None,
+            "priority": None,
+            "notes": None,
+        },
+    )
 
     # Support follow-ups must never rewrite the Sales-owned lead status,
     # follow-up date or time. A converted/WON deal's Sales record stays intact
@@ -599,6 +862,13 @@ def update_followup(
                 f.owner_department = target_department
 
     old_status = f.status
+    previous_snapshot = {
+        "followup_date": f.followup_date,
+        "followup_time": f.followup_time,
+        "status": f.status,
+        "priority": f.priority,
+        "notes": f.notes,
+    }
     date_changed = (f_in.followup_date is not None and f_in.followup_date != f.followup_date) or \
                    (f_in.followup_time is not None and f_in.followup_time != f.followup_time)
 
@@ -606,6 +876,7 @@ def update_followup(
     if f_in.followup_time is not None: f.followup_time = f_in.followup_time
     if f_in.notes is not None: f.notes = f_in.notes
     if f_in.priority is not None: f.priority = f_in.priority
+    if f_in.followup_type is not None: f.followup_type = f_in.followup_type
     if f_in.status is not None: f.status = f_in.status
     if target_assigned_to is not None:
         f.assigned_to = target_assigned_to
@@ -620,9 +891,44 @@ def update_followup(
         f.snoozed_until = None
         f.reminder_dismissed = False
 
+    # Completion / cancellation audit columns follow the status transition.
+    if f.status == "Completed" and old_status != "Completed":
+        f.completed_at = datetime.utcnow()
+        f.completed_by = emp_id
+        f.cancelled_at = None
+        f.cancelled_by = None
+        f.cancel_reason = None
+    elif f.status == "Cancelled" and old_status != "Cancelled":
+        f.cancelled_at = datetime.utcnow()
+        f.cancelled_by = emp_id
+        f.cancel_reason = f_in.cancel_reason or f.cancel_reason
+        f.completed_at = None
+        f.completed_by = None
+    elif f.status == "Pending" and old_status in ("Completed", "Cancelled"):
+        f.completed_at = None
+        f.completed_by = None
+        f.cancelled_at = None
+        f.cancelled_by = None
+        f.cancel_reason = None
+
     # If completed or cancelled, dismiss reminder
     if f.status in ["Completed", "Cancelled"]:
         f.reminder_dismissed = True
+
+    history_action = "UPDATED"
+    if f.status != old_status:
+        if f.status == "Completed":
+            history_action = "COMPLETED"
+        elif f.status == "Cancelled":
+            history_action = "CANCELLED"
+        else:
+            history_action = "REOPENED"
+    elif date_changed:
+        history_action = "RESCHEDULED"
+
+    record_followup_history(
+        db, f, history_action, emp_id, previous=previous_snapshot
+    )
 
     if f_in.status and f_in.status != old_status:
         activity = LeadActivity(

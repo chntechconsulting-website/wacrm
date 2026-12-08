@@ -56,6 +56,21 @@ class CallLogResponse(BaseModel):
     sim_slot: Optional[int] = None
     created_at: datetime
 
+    # Additive call-notes / follow-up indicators. These are aggregated in a
+    # constant number of queries for the call-log list, so the UI can show
+    # counts without loading every note/follow-up row.
+    notes_count: int = 0
+    latest_note: Optional[str] = None
+    latest_note_at: Optional[datetime] = None
+    latest_note_by: Optional[str] = None
+    followup_count: int = 0
+    pending_followup_count: int = 0
+    next_followup_id: Optional[int] = None
+    next_followup_date: Optional[str] = None
+    next_followup_time: Optional[str] = None
+    next_followup_type: Optional[str] = None
+    next_followup_priority: Optional[str] = None
+
     # Additional expanded fields for UI
     # Canonical recording lifecycle shared by mobile and web:
     # AVAILABLE | PENDING_SYNC | RECORDING_UNAVAILABLE |

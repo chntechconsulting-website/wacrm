@@ -25,6 +25,7 @@ import {
   PhoneCall,
   MapPin,
   Calendar,
+  CalendarClock,
   MessageSquare,
   MessageCircle,
   Upload,
@@ -51,6 +52,7 @@ import {
 } from 'lucide-react';
 import WhatsAppChatPanel from '../../components/WhatsApp/WhatsAppChatPanel';
 import IVRCallModal from '../../components/IVR/IVRCallModal';
+import LeadInteractionsPanel, { LeadLatestNotesCard } from '../../components/Followups/LeadInteractionsPanel';
 const QuotationModal = React.lazy(() => import('../../components/Billing/QuotationModal'));
 import DealWonModal from './DealWonModal';import PingoEmptyState from '../../components/Common/PingoEmptyState';
 import ConvertToSupportDialog from '../../components/Sales/ConvertToSupportDialog';
@@ -516,6 +518,9 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   const [selectedLead, setSelectedLead] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const searchInputRef = useRef(null);
+  // Tracks the lead opened from ?openLeadId so selectedLead updates do not
+  // re-trigger the drawer effect (which would reload the lead in a loop).
+  const autoOpenedLeadIdRef = useRef(null);
 
   // IVR Click-to-Call State
   const [showCallModal, setShowCallModal] = useState(false);
@@ -1288,7 +1293,13 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     const searchParams = new URLSearchParams(location.search);
     const targetLeadId = searchParams.get('openLeadId');
     if (targetLeadId) {
-      handleOpenDetailDrawer({ id: parseInt(targetLeadId, 10) });
+      const numericLeadId = parseInt(targetLeadId, 10);
+      if (autoOpenedLeadIdRef.current !== numericLeadId) {
+        autoOpenedLeadIdRef.current = numericLeadId;
+        handleOpenDetailDrawer({ id: numericLeadId });
+      }
+    } else {
+      autoOpenedLeadIdRef.current = null;
     }
 
     const handleCustomOpenDrawer = (e) => {
@@ -4728,6 +4739,14 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                     </button>
                     <button
                       type="button"
+                      onClick={() => setDrawerTab('interactions')}
+                      className={`btn ${drawerTab === 'interactions' ? 'btn-primary' : 'btn-outline'}`}
+                      style={{ fontSize: '0.82rem', padding: '7px 14px', flex: 1 }}
+                    >
+                      <CalendarClock size={14} /> Notes & Follow-ups
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setDrawerTab('whatsapp')}
                       className={`btn ${drawerTab === 'whatsapp' ? 'btn-primary' : 'btn-outline'}`}
                       style={{ 
@@ -4808,6 +4827,11 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                           </div>
                         ))
                       )}
+                    </div>
+                  ) : drawerTab === 'interactions' ? (
+                    /* TAB CONTENT: CALL NOTES & FOLLOW-UPS */
+                    <div>
+                      <LeadInteractionsPanel leadId={selectedLead.id} />
                     </div>
                   ) : (
                     /* TAB CONTENT: OVERVIEW */
@@ -5248,6 +5272,12 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                           </div>
                         </div>
                       )}
+
+                      {/* Latest Call Notes */}
+                      <LeadLatestNotesCard
+                        leadId={selectedLead.id}
+                        onViewAll={() => setDrawerTab('interactions')}
+                      />
 
                       {/* Activity History Timeline */}
                       <div style={{ marginBottom: '24px' }}>

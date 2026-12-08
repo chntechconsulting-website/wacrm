@@ -10,6 +10,7 @@ import {
   ArrowUpRight,
   Layers,
   Calendar,
+  CalendarClock,
   MessageCircle,
   Award,
   Eye,
@@ -18,17 +19,114 @@ import {
   Building2,
   Phone,
   Mail,
-  UserCheck
+  UserCheck,
+  Check,
+  RotateCcw,
+  XCircle
 } from 'lucide-react';
+import API from '../../services/api';
 import { formatDateDDMMYYYY, formatTime12Hour } from '../../utils/dateUtils';
 import PingoEmptyState from '../../components/Common/PingoEmptyState';
 import CustomerPurchaseDetails from '../../components/Support/CustomerPurchaseDetails';
 import BackupCustomersPanel from '../../components/Support/BackupCustomersPanel';
+import CallFollowupModal from '../../components/Followups/CallFollowupModal';
 
-const SupportDashboard = ({ data }) => {
+const localToday = () => {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 10);
+};
+
+const SupportFollowupItem = ({
+  item,
+  overdue = false,
+  busy = false,
+  onOpen,
+  onComplete,
+  onCancel,
+  onReschedule,
+}) => {
+  const type = String(item.followup_type || item.type || 'CALL').toUpperCase();
+  const isWhatsApp = type === 'WHATSAPP';
+  return (
+    <div className={`dashboard-followup-item ${overdue ? 'overdue' : ''}`}>
+      <div
+        className="dashboard-followup-item-main"
+        onClick={onOpen}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onOpen?.();
+          }
+        }}
+        title={item.lead_name ? `View ${item.lead_name}` : 'View follow-up'}
+        style={{ cursor: onOpen ? 'pointer' : 'default', flex: 1 }}
+      >
+        <div className="dashboard-followup-item-icon">
+          {isWhatsApp ? <MessageCircle size={16} /> : <PhoneCall size={16} />}
+        </div>
+        <div style={{ minWidth: 0 }}>
+          <div className="dashboard-followup-item-title">{item.lead_name || 'Customer'}</div>
+          <div className="dashboard-followup-item-notes">
+            {item.notes || `${type.charAt(0)}${type.slice(1).toLowerCase()} follow-up`}
+          </div>
+        </div>
+      </div>
+      <div className="dashboard-followup-item-side">
+        <span className="dashboard-followup-item-when">
+          {item.followup_date
+            ? `${formatDateDDMMYYYY(item.followup_date)} ${formatTime12Hour(item.followup_time)}`
+            : '-'}
+        </span>
+        <span className={`ci-pill priority-${String(item.priority || 'MEDIUM').toLowerCase()}`}>
+          {item.priority || 'Medium'}
+        </span>
+        <div className="dashboard-followup-actions" onClick={(event) => event.stopPropagation()}>
+          <button
+            type="button"
+            className="ci-mini-btn success"
+            disabled={busy}
+            onClick={() => onComplete(item)}
+            title="Mark completed"
+            aria-label="Mark follow-up completed"
+          >
+            <Check size={12} /> <span>Done</span>
+          </button>
+          <button
+            type="button"
+            className="ci-mini-btn"
+            disabled={busy}
+            onClick={() => onReschedule(item)}
+            title="Reschedule"
+            aria-label="Reschedule follow-up"
+          >
+            <RotateCcw size={12} /> <span>Reschedule</span>
+          </button>
+          <button
+            type="button"
+            className="ci-mini-btn danger"
+            disabled={busy}
+            onClick={() => onCancel(item)}
+            title="Cancel follow-up"
+            aria-label="Cancel follow-up"
+          >
+            <XCircle size={12} /> <span>Cancel</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const SupportDashboard = ({ data, onFollowupChanged }) => {
   const navigate = useNavigate();
   const support = data || {};
   const [selectedCustomerTicket, setSelectedCustomerTicket] = useState(null);
+  const [followupBusyId, setFollowupBusyId] = useState(null);
+  const [rescheduleFollowup, setRescheduleFollowup] = useState(null);
 
   const totalTickets = support.total_tickets ?? 0;
   const openTickets = support.open_tickets ?? 0;
@@ -39,7 +137,67 @@ const SupportDashboard = ({ data }) => {
   const statusBreakdown = support.status_breakdown || [];
   const agentWorkload = support.agent_workload || [];
   const recentTickets = support.recent_tickets || [];
-  const upcomingFollowups = support.upcoming_followups || [];
+  const upcomingFollowups = Array.isArray(support.upcoming_followups) ? support.upcoming_followups : [];
+  const overdueFollowups = Array.isArray(support.overdue_followups) ? support.overdue_followups : [];
+  const followupSummary = support.followup_summary || {};
+  const todayIso = localToday();
+  const todayFollowupItems =
+    Array.isArray(support.today_followup_items) && support.today_followup_items.length > 0
+      ? support.today_followup_items
+      : upcomingFollowups.filter(
+          (item) => String(item.followup_date || '').slice(0, 10) === todayIso
+        );
+  const todayFollowupCount =
+    Number(followupSummary.today ?? support.today_followups ?? todayFollowupItems.length) || 0;
+  const overdueFollowupCount =
+    Number(followupSummary.overdue ?? support.overdue_follow_ups ?? overdueFollowups.length) || 0;
+  const upcomingFollowupCount =
+    Number(followupSummary.upcoming ?? upcomingFollowups.length) || 0;
+  const laterFollowupCount = Math.max(upcomingFollowupCount - todayFollowupCount, 0);
+  const laterFollowups = upcomingFollowups.filter(
+    (item) => String(item.followup_date || '').slice(0, 10) > todayIso
+  );
+  const hasFollowupWork =
+    overdueFollowups.length > 0 || todayFollowupItems.length > 0 || laterFollowups.length > 0;
+
+  const notifyFollowupChanged = () => {
+    if (onFollowupChanged) {
+      onFollowupChanged();
+    } else {
+      window.dispatchEvent(new Event('followupReminderRefresh'));
+    }
+  };
+
+  const handleCompleteFollowup = async (item) => {
+    if (!window.confirm(`Mark this ${item.followup_type || 'call'} follow-up as completed?`)) return;
+    setFollowupBusyId(item.id);
+    try {
+      await API.post(`/followups/${item.id}/complete`);
+      notifyFollowupChanged();
+    } catch (err) {
+      window.alert(err.response?.data?.detail || 'Could not complete the follow-up.');
+    } finally {
+      setFollowupBusyId(null);
+    }
+  };
+
+  const handleCancelFollowup = async (item) => {
+    const reason = window.prompt('Why is this follow-up being cancelled? (optional)');
+    if (reason === null) return;
+    setFollowupBusyId(item.id);
+    try {
+      await API.post(`/followups/${item.id}/cancel`, { reason });
+      notifyFollowupChanged();
+    } catch (err) {
+      window.alert(err.response?.data?.detail || 'Could not cancel the follow-up.');
+    } finally {
+      setFollowupBusyId(null);
+    }
+  };
+
+  const openFollowupLead = (item) => {
+    navigate(item.lead_id ? `/leads?openLeadId=${item.lead_id}` : '/communication/followups');
+  };
 
   const completionRate = totalTickets > 0
     ? Math.round((resolvedTickets / totalTickets) * 100)
@@ -90,7 +248,9 @@ const SupportDashboard = ({ data }) => {
       key: 'followups',
       label: 'Customer Follow-ups',
       value: customerFollowups,
-      subtext: 'Pending customer follow-ups',
+      subtext: customerFollowups > 0
+        ? `${overdueFollowupCount} overdue · ${todayFollowupCount} due today`
+        : 'Pending customer follow-ups',
       icon: PhoneCall,
       color: '#0ea5e9',
       bg: 'rgba(14, 165, 233, 0.12)',
@@ -506,8 +666,32 @@ const SupportDashboard = ({ data }) => {
             </button>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', flex: 1 }}>
-            {upcomingFollowups.length === 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', flex: 1, minHeight: 0 }}>
+            <div className="dashboard-followup-summary">
+              <div className="dashboard-followup-stat overdue">
+                <CalendarClock size={15} />
+                <div>
+                  <div className="stat-value">{overdueFollowupCount.toLocaleString()}</div>
+                  <div className="stat-label">Overdue</div>
+                </div>
+              </div>
+              <div className="dashboard-followup-stat today">
+                <Clock size={15} />
+                <div>
+                  <div className="stat-value">{todayFollowupCount.toLocaleString()}</div>
+                  <div className="stat-label">Due Today</div>
+                </div>
+              </div>
+              <div className="dashboard-followup-stat upcoming">
+                <Calendar size={15} />
+                <div>
+                  <div className="stat-value">{laterFollowupCount.toLocaleString()}</div>
+                  <div className="stat-label">Upcoming</div>
+                </div>
+              </div>
+            </div>
+
+            {!hasFollowupWork ? (
               <PingoEmptyState
                 pose="playful"
                 height={85}
@@ -516,72 +700,81 @@ const SupportDashboard = ({ data }) => {
                 description="Your support follow-up queue is clear right now."
               />
             ) : (
-              upcomingFollowups.map((item) => (
-                <div
-                  key={item.id}
-                  onClick={() => navigate('/communication/followups')}
-                  style={{
-                    background: '#f8fafc',
-                    padding: '12px 16px',
-                    borderRadius: '12px',
-                    border: '1px solid #e2e8f0',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '10px',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease',
-                  }}
-                  onMouseEnter={(event) => {
-                    event.currentTarget.style.backgroundColor = '#f1f5f9';
-                    event.currentTarget.style.borderColor = '#cbd5e1';
-                  }}
-                  onMouseLeave={(event) => {
-                    event.currentTarget.style.backgroundColor = '#f8fafc';
-                    event.currentTarget.style.borderColor = '#e2e8f0';
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
-                    <div style={{
-                      width: '36px',
-                      height: '36px',
-                      borderRadius: '10px',
-                      backgroundColor: 'rgba(37, 99, 235, 0.12)',
-                      color: '#2563eb',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}>
-                      {item.lead_phone ? <PhoneCall size={18} /> : <MessageCircle size={18} />}
+              <>
+                {overdueFollowups.length > 0 && (
+                  <>
+                    <div className="dashboard-followup-group-title overdue">
+                      <span>Overdue</span>
+                      <span>{overdueFollowupCount}</span>
                     </div>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: '0.88rem', fontWeight: '700', color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {item.lead_name || 'Customer'}
-                      </div>
-                      <div style={{ fontSize: '0.78rem', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {item.notes || 'Customer follow-up call'}
-                      </div>
-                    </div>
-                  </div>
+                    {overdueFollowups.slice(0, 4).map((item) => (
+                      <SupportFollowupItem
+                        key={item.id}
+                        item={item}
+                        overdue
+                        busy={followupBusyId === item.id}
+                        onOpen={() => openFollowupLead(item)}
+                        onComplete={handleCompleteFollowup}
+                        onCancel={handleCancelFollowup}
+                        onReschedule={setRescheduleFollowup}
+                      />
+                    ))}
+                  </>
+                )}
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
-                    <span style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: '500' }}>
-                      {item.followup_date ? `${formatDateDDMMYYYY(item.followup_date)} ${formatTime12Hour(item.followup_time)}` : '-'}
-                    </span>
-                    <span style={{
-                      padding: '3px 10px',
-                      borderRadius: '10px',
-                      fontSize: '0.72rem',
-                      fontWeight: '700',
-                      backgroundColor: (item.priority || '').toUpperCase() === 'HIGH' ? '#ffe4e6' : (item.priority || '').toUpperCase() === 'MEDIUM' ? '#fef3c7' : '#e0f2fe',
-                      color: (item.priority || '').toUpperCase() === 'HIGH' ? '#e11d48' : (item.priority || '').toUpperCase() === 'MEDIUM' ? '#d97706' : '#0284c7',
-                    }}>
-                      {item.priority || 'Medium'}
-                    </span>
-                  </div>
-                </div>
-              ))
+                {todayFollowupItems.length > 0 && (
+                  <>
+                    <div className="dashboard-followup-group-title">
+                      <span>Due Today</span>
+                      <span>{todayFollowupCount}</span>
+                    </div>
+                    {todayFollowupItems.slice(0, 4).map((item) => (
+                      <SupportFollowupItem
+                        key={item.id}
+                        item={item}
+                        busy={followupBusyId === item.id}
+                        onOpen={() => openFollowupLead(item)}
+                        onComplete={handleCompleteFollowup}
+                        onCancel={handleCancelFollowup}
+                        onReschedule={setRescheduleFollowup}
+                      />
+                    ))}
+                  </>
+                )}
+
+                {laterFollowups.length > 0 && (
+                  <>
+                    <div className="dashboard-followup-group-title">
+                      <span>Upcoming</span>
+                      <span>{laterFollowupCount}</span>
+                    </div>
+                    {laterFollowups.slice(0, 5).map((item) => (
+                      <SupportFollowupItem
+                        key={item.id}
+                        item={item}
+                        busy={followupBusyId === item.id}
+                        onOpen={() => openFollowupLead(item)}
+                        onComplete={handleCompleteFollowup}
+                        onCancel={handleCancelFollowup}
+                        onReschedule={setRescheduleFollowup}
+                      />
+                    ))}
+                  </>
+                )}
+
+                {(overdueFollowupCount > overdueFollowups.slice(0, 4).length ||
+                  todayFollowupCount > todayFollowupItems.slice(0, 4).length ||
+                  laterFollowupCount > laterFollowups.slice(0, 5).length) && (
+                  <button
+                    type="button"
+                    className="ci-link-btn"
+                    onClick={() => navigate('/communication/followups')}
+                    style={{ alignSelf: 'flex-start', marginTop: '2px' }}
+                  >
+                    View all follow-ups
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -731,6 +924,25 @@ const SupportDashboard = ({ data }) => {
           </div>
         </div>
       )}
+
+      <CallFollowupModal
+        open={Boolean(rescheduleFollowup)}
+        initialFollowup={rescheduleFollowup}
+        lead={
+          rescheduleFollowup
+            ? {
+                id: rescheduleFollowup.lead_id,
+                name: rescheduleFollowup.lead_name,
+                phone: rescheduleFollowup.lead_phone,
+              }
+            : null
+        }
+        onClose={() => setRescheduleFollowup(null)}
+        onSaved={() => {
+          setRescheduleFollowup(null);
+          notifyFollowupChanged();
+        }}
+      />
     </div>
   );
 };
