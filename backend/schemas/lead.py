@@ -211,6 +211,10 @@ class LeadEnquiryOut(BaseModel):
 
 class LeadOut(LeadBase):
     id: int
+    # Presentation-only sequence number for the current lead list. It is
+    # computed from the row position (never stored) and must not be used as
+    # the record identifier. The database primary key remains `id`.
+    display_number: Optional[int] = None
     assigned_to: Optional[int] = None
     assigned_employee_name: Optional[str] = None
     assigned_by: Optional[int] = None

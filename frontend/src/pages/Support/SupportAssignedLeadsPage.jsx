@@ -760,7 +760,7 @@ export default function SupportAssignedLeadsPage() {
             <table className="support-leads-table">
               <thead>
                 <tr>
-                  <th>Lead ID</th>
+                  <th>Lead No.</th>
                   <th>Customer / Company</th>
                   <th>Contact Info</th>
                   <th>Location</th>
@@ -775,7 +775,7 @@ export default function SupportAssignedLeadsPage() {
                 </tr>
               </thead>
               <tbody>
-                {leads.map((lead) => {
+                {leads.map((lead, index) => {
                   const supportStatus = normalizeSupportStatus(
                     lead.support_status || lead.onboarding_status
                   );
@@ -783,18 +783,22 @@ export default function SupportAssignedLeadsPage() {
                   const salesStatus = lead.sales_status || lead.status || 'NEW LEAD';
                   const salesStatusClean = salesStatus.toLowerCase().replace(/[\s-]/g, '_');
                   const priorityClean = (lead.priority || 'medium').toLowerCase();
+                  // Presentation-only sequence for the Support queue. The real
+                  // lead id is kept on `lead.id` for every API action.
+                  const displayNumber = lead.display_number
+                    ?? ((page - 1) * limit + index + 1);
 
                   return (
                     <tr key={lead.id}>
-                      {/* 1. Lead ID */}
+                      {/* 1. Lead No. */}
                       <td>
                         <button
                           type="button"
                           className="lead-id-pill"
                           onClick={() => handleOpenLeadDrawer(lead)}
-                          title="View Lead Details"
+                          title={`View Lead Details | Record ID #${lead.id} (unchanged)`}
                         >
-                          #{lead.id}
+                          #{displayNumber}
                         </button>
                       </td>
 

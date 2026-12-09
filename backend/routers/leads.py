@@ -584,7 +584,8 @@ def build_lead_out(
     db: Optional[Session] = None,
     support_handoff=None,
     sales_manager=None,
-    include_timeline: bool = True
+    include_timeline: bool = True,
+    display_number: Optional[int] = None
 ) -> LeadOut:
     """Serialize a lead.
 
@@ -800,6 +801,7 @@ def build_lead_out(
 
     return LeadOut(
         id=lead.id,
+        display_number=display_number,
         first_name=lead.first_name,
         last_name=lead.last_name,
         name=full_name or "Unnamed Lead",
@@ -1212,8 +1214,11 @@ def list_leads(
             support_handoff=support_handoffs.get(lead.id),
             sales_manager=sales_managers.get(lead.id),
             include_timeline=False,
+            # Presentation-only, continuous numbering for the active list.
+            # The persisted lead id is returned unchanged alongside it.
+            display_number=offset + row_index + 1,
         )
-        for lead in leads
+        for row_index, lead in enumerate(leads)
     ]
     return leads_page_response(total, items, eff_page, eff_page_size)
 
@@ -1479,7 +1484,9 @@ def list_my_leads(
             selectinload(Lead.assigned_employee),
             selectinload(Lead.assigned_by_employee),
         )
-        .order_by(desc(Lead.created_at))
+        # Stable tie-breaker so the display sequence cannot reorder between
+        # pages when two leads share the same created_at timestamp.
+        .order_by(desc(Lead.created_at), desc(Lead.id))
         .offset(offset)
         .limit(eff_page_size)
         .all()
@@ -1496,8 +1503,11 @@ def list_my_leads(
             support_handoff=support_handoffs.get(lead.id),
             sales_manager=sales_managers.get(lead.id),
             include_timeline=False,
+            # Presentation-only, continuous numbering for the active list.
+            # The persisted lead id is returned unchanged alongside it.
+            display_number=offset + row_index + 1,
         )
-        for lead in leads
+        for row_index, lead in enumerate(leads)
     ]
     return leads_page_response(total, items, eff_page, eff_page_size)
 
@@ -2697,7 +2707,9 @@ def get_support_assigned_leads(
     leads = (
         query
         .options(selectinload(Lead.assigned_employee))
-        .order_by(desc(Lead.updated_at))
+        # Stable tie-breaker so the display sequence cannot reorder between
+        # pages when two support records share the same updated_at timestamp.
+        .order_by(desc(Lead.updated_at), desc(Lead.id))
         .offset(skip)
         .limit(limit)
         .all()
@@ -2759,7 +2771,7 @@ def get_support_assigned_leads(
         }
 
     items = []
-    for l in leads:
+    for row_index, l in enumerate(leads):
         h = handoffs_map.get(l.id)
         
         assigned_exec_id = None
@@ -2835,6 +2847,9 @@ def get_support_assigned_leads(
         items.append({
             "id": l.id,
             "lead_id": l.id,
+            # Presentation-only, continuous numbering for the Support queue.
+            # `id`/`lead_id` remain the unchanged database identifiers.
+            "display_number": skip + row_index + 1,
             "support_handoff_id": h.id if h else None,
             "customer_id": h.customer_id if h else None,
             "sales_employee_name": h.sales_employee_name if h else None,
