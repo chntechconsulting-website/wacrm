@@ -13,6 +13,7 @@ from models.followup import Followup
 from models.deletion_request import DeletionRequest
 from models.audit_log import AuditLog
 from services.auth import get_current_user, require_roles
+from services.lead_number_service import detach_lead_numbers
 from services.business_development_service import (
     entity_belongs_to_bd,
     is_bd_special_admin,
@@ -141,6 +142,9 @@ def approve_delete_request(
     if e_type == "LEAD":
         target = db.query(Lead).filter(Lead.id == e_id).first()
         if target:
+            # Keep the permanent serial row (lead_id becomes NULL) so this
+            # number is never assigned to another lead.
+            detach_lead_numbers(db, [target.id])
             db.delete(target)
             record_deleted = True
     elif e_type == "CUSTOMER":

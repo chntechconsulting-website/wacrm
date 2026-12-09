@@ -883,16 +883,10 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   };
 
   const removeLeadRow = (leadId) => {
-    // Renumber the remaining rows immediately so deleting a lead never leaves
-    // a visible gap in the display sequence until the next server refresh.
-    setLeads(prev => (
-      prev
-        .filter(lead => lead.id !== leadId)
-        .map((lead, index) => ({
-          ...lead,
-          display_number: (page - 1) * LEADS_PAGE_SIZE + index + 1,
-        }))
-    ));
+    // The permanent lead number belongs to the lead, not to its row position.
+    // Remove the row only; other leads keep their numbers and a later refresh
+    // shows the same values.
+    setLeads(prev => prev.filter(lead => lead.id !== leadId));
     const nextTotal = Math.max(0, total - 1);
     setTotal(nextTotal);
     setTotalPages(Math.max(1, Math.ceil(nextTotal / LEADS_PAGE_SIZE)));
@@ -3511,14 +3505,14 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                   </td>
                 </tr>
               ) : (
-                leads.map((lead, index) => {
+                leads.map((lead) => {
                   const badgeStyle = getStatusBadgeStyle(lead.status);
                   const srcBadgeStyle = getSourceBadgeStyle(lead.source);
                   const isSelected = showDetailDrawer && selectedLead?.id === lead.id;
-                  // Presentation-only sequence. The actual database id stays in
-                  // `lead.id` and is still used for every API action.
-                  const displayNumber = lead.display_number
-                    ?? ((page - 1) * LEADS_PAGE_SIZE + index + 1);
+                  // Permanent server-assigned serial. It does not depend on the
+                  // page, filter or sort order. `lead.id` remains the database
+                  // identifier used for every API action.
+                  const displayNumber = lead.lead_number ?? lead.display_number;
                   return (
                     <tr 
                       key={lead.id}
@@ -3535,17 +3529,17 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                             type="checkbox"
                             checked={selectedLeadIdSet.has(lead.id)}
                             onChange={() => toggleLeadSelection(lead.id)}
-                            aria-label={`Select lead no. ${displayNumber}`}
-                            title={`Select lead no. ${displayNumber} for bulk assignment`}
+                            aria-label={`Select lead no. ${displayNumber ?? 'unassigned'}`}
+                            title={`Select lead no. ${displayNumber ?? 'unassigned'} for bulk assignment`}
                             style={{ width: '16px', height: '16px', cursor: 'pointer' }}
                           />
                         </td>
                       )}
                       <td>
                         <strong
-                          title={`Display number ${displayNumber} | Record ID #${lead.id} (unchanged)`}
+                          title={`Lead No. ${displayNumber ?? 'unassigned'} | Record ID #${lead.id} (unchanged)`}
                         >
-                          #{displayNumber}
+                          {displayNumber != null ? `#${displayNumber}` : '—'}
                         </strong>
                       </td>
                       <td>

@@ -775,7 +775,7 @@ export default function SupportAssignedLeadsPage() {
                 </tr>
               </thead>
               <tbody>
-                {leads.map((lead, index) => {
+                {leads.map((lead) => {
                   const supportStatus = normalizeSupportStatus(
                     lead.support_status || lead.onboarding_status
                   );
@@ -783,10 +783,10 @@ export default function SupportAssignedLeadsPage() {
                   const salesStatus = lead.sales_status || lead.status || 'NEW LEAD';
                   const salesStatusClean = salesStatus.toLowerCase().replace(/[\s-]/g, '_');
                   const priorityClean = (lead.priority || 'medium').toLowerCase();
-                  // Presentation-only sequence for the Support queue. The real
-                  // lead id is kept on `lead.id` for every API action.
-                  const displayNumber = lead.display_number
-                    ?? ((page - 1) * limit + index + 1);
+                  // Permanent server-assigned serial, independent of the
+                  // Support queue's page/filter/sort order. The real lead id is
+                  // kept on `lead.id` for every API action.
+                  const displayNumber = lead.lead_number ?? lead.display_number;
 
                   return (
                     <tr key={lead.id}>
@@ -796,9 +796,9 @@ export default function SupportAssignedLeadsPage() {
                           type="button"
                           className="lead-id-pill"
                           onClick={() => handleOpenLeadDrawer(lead)}
-                          title={`View Lead Details | Record ID #${lead.id} (unchanged)`}
+                          title={`View Lead Details | Lead No. ${displayNumber ?? 'unassigned'} | Record ID #${lead.id} (unchanged)`}
                         >
-                          #{displayNumber}
+                          {displayNumber != null ? `#${displayNumber}` : '—'}
                         </button>
                       </td>
 

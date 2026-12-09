@@ -211,9 +211,13 @@ class LeadEnquiryOut(BaseModel):
 
 class LeadOut(LeadBase):
     id: int
-    # Presentation-only sequence number for the current lead list. It is
-    # computed from the row position (never stored) and must not be used as
-    # the record identifier. The database primary key remains `id`.
+    # Permanent, globally unique serial number from the lead_numbers sequence.
+    # It is independent of list filters, pagination and sort order, and it is
+    # never reused after a lead is deleted. The database primary key remains
+    # `id`; this value is only the human-facing Lead No.
+    lead_number: Optional[int] = None
+    # Deprecated compatibility alias for one release. Both fields carry the
+    # same permanent serial so cached frontends keep showing the right value.
     display_number: Optional[int] = None
     assigned_to: Optional[int] = None
     assigned_employee_name: Optional[str] = None

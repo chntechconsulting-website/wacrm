@@ -1,3 +1,9 @@
+from test_isolation import install_test_isolation, verify_not_live_during_tests
+
+# Must run before Settings reads DATABASE_URL. This protects unittest discover
+# runs that never import backend/tests/__init__.py.
+install_test_isolation()
+
 import os
 from pydantic_settings import BaseSettings
 from dotenv import load_dotenv
@@ -198,3 +204,7 @@ class Settings(BaseSettings):
         case_sensitive = True
 
 settings = Settings()
+
+# Defense in depth: even if some import ordered settings before isolation was
+# installed, a test process must never receive a live database engine.
+verify_not_live_during_tests(settings.DATABASE_URL)

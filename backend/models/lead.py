@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, Date, DateTime, ForeignKey, Boolean, Float, Index, JSON
+from sqlalchemy import Column, Integer, String, Text, Date, DateTime, ForeignKey, Boolean, Float, Index, JSON, event
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from typing import Optional
@@ -153,6 +153,52 @@ class Lead(TenantMixin, Base):
     followups = relationship("Followup", back_populates="lead", cascade="all, delete-orphan")
     customer = relationship("Customer", back_populates="lead", uselist=False)
     enquiries = relationship("LeadEnquiry", back_populates="lead", cascade="all, delete-orphan", order_by="LeadEnquiry.created_at.desc()")
+
+
+class LeadNumber(Base):
+    """Permanent, never-reused serial number for a lead.
+
+    ``lead_number`` is the sequence value. It is independent of ``leads.id``
+    and of the order in which a list is displayed. The mapping row is kept
+    when its lead is deleted (``lead_id`` becomes NULL) so the sequence never
+    goes backwards and a deleted lead's number is never handed out again.
+    """
+
+    __tablename__ = "lead_numbers"
+    # Keep the high-water mark even if every mapping row is ever removed in a
+    # test database. MySQL/InnoDB persists AUTO_INCREMENT across restarts.
+    __table_args__ = {"sqlite_autoincrement": True}
+
+    lead_number = Column(Integer, primary_key=True, autoincrement=True)
+    lead_id = Column(
+        Integer,
+        ForeignKey("leads.id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+        index=True,
+    )
+
+
+# Every current lead-creation path (Manual, Website, Meta, Excel import,
+# Channel Partner, DooCTI, IVR, WhatsApp and field visits) inserts a Lead
+# through the ORM, so this single hook covers all of them. The database
+# allocates ``lead_number`` atomically, which makes concurrent inserts safe.
+@event.listens_for(Lead, "after_insert")
+def _assign_lead_serial(mapper, connection, target):
+    table = LeadNumber.__table__
+    # A deleted lead's mapping is normally detached by the application or by
+    # the FK's ON DELETE SET NULL. SQLite test runs without foreign-key
+    # enforcement can reuse a deleted id, so detach any stale mapping first.
+    # MySQL never reuses ids and the extra UPDATE takes gap locks that can
+    # deadlock concurrent lead inserts, so skip it there.
+    if connection.dialect.name == "sqlite":
+        connection.execute(
+            table.update()
+            .where(table.c.lead_id == target.id)
+            .values(lead_id=None)
+        )
+    connection.execute(table.insert().values(lead_id=target.id))
+
 
 class LeadEnquiry(TenantMixin, Base):
     __tablename__ = "lead_enquiries"

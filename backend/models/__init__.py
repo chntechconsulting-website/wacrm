@@ -2,7 +2,7 @@ from database import Base
 from models.user import User
 from models.user_security import LoginThrottle, UserTwoFactor
 from models.employee import Employee
-from models.lead import Lead, LeadAssignment, LeadStatusHistory, LeadEnquiry
+from models.lead import Lead, LeadNumber, LeadAssignment, LeadStatusHistory, LeadEnquiry
 from models.excel_import import ExcelImportBatch
 from models.activity import LeadActivity
 from models.customer import Customer
@@ -96,6 +96,7 @@ __all__ = [
     "BdDocumentSign",
     "BdDocumentSignEvent",
     "Lead",
+    "LeadNumber",
     "LeadEnquiry",
     "LeadAssignment",
     "LeadStatusHistory",

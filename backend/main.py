@@ -1446,6 +1446,23 @@ async def startup_db_client():
     except Exception as e:
         print(f"Error creating/synchronizing database tables: {e}")
 
+    # Seed the permanent lead serial sequence exactly once for the leads that
+    # already exist. This is additive: lead rows, ids and all other fields are
+    # left untouched. The oldest lead receives 1 and the next new lead receives
+    # N + 1. Re-running it only fills genuinely missing mappings.
+    try:
+        from services.lead_number_service import ensure_lead_numbers
+
+        db_serials = SessionLocal()
+        try:
+            assigned = ensure_lead_numbers(db_serials)
+            if assigned:
+                print(f"Assigned permanent serial numbers to {assigned} lead(s).")
+        finally:
+            db_serials.close()
+    except Exception as ex:
+        print(f"Lead serial number backfill check: {ex}")
+
     # Backfill immutable follow-up department ownership for existing records.
     # Additive only: no follow-up is deleted, reassigned or transferred.
     try:

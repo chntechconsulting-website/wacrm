@@ -59,6 +59,11 @@ from services.permission_service import (
 from services.delete_request_service import handle_entity_deletion
 from services.audit import log_audit
 from services.reinquiry_service import ReInquiryService, ReInquiryLookupCache
+from services.lead_number_service import (
+    detach_lead_numbers,
+    get_lead_number,
+    get_lead_numbers,
+)
 from services.followup_visibility_service import (
     apply_followup_visibility_filter,
     build_followup_ownership,
@@ -585,7 +590,7 @@ def build_lead_out(
     support_handoff=None,
     sales_manager=None,
     include_timeline: bool = True,
-    display_number: Optional[int] = None
+    lead_number: Optional[int] = None
 ) -> LeadOut:
     """Serialize a lead.
 
@@ -593,7 +598,14 @@ def build_lead_out(
     the lead row fields, so loading every activity, assignment and enquiry for
     each row is pure overhead (and the largest source of N+1 queries on the
     Leads screen). Detail endpoints keep the full timeline.
+
+    ``lead_number`` is the permanent serial from ``lead_numbers``. List
+    endpoints pass a pre-fetched map; detail endpoints let this function load
+    the single value so every response exposes the same number.
     """
+    if lead_number is None and db is not None and lead.id is not None:
+        lead_number = get_lead_number(db, lead.id)
+
     activities_out = []
     for act in (lead.activities if include_timeline else []):
         # Department isolation is enforced on every embedded activity list, not
@@ -801,7 +813,10 @@ def build_lead_out(
 
     return LeadOut(
         id=lead.id,
-        display_number=display_number,
+        lead_number=lead_number,
+        # Compatibility alias for cached frontend bundles. Both fields expose
+        # the same permanent serial; neither is a list position any more.
+        display_number=lead_number,
         first_name=lead.first_name,
         last_name=lead.last_name,
         name=full_name or "Unnamed Lead",
@@ -1204,6 +1219,7 @@ def list_leads(
     # List rows do not need embedded timelines. Batch the two projections that
     # would otherwise issue per-lead queries, and return a compact payload.
     lead_ids = [lead.id for lead in leads]
+    lead_numbers = get_lead_numbers(db, lead_ids)
     support_handoffs = build_support_handoff_map(db, lead_ids)
     sales_managers = build_sales_manager_map(db, leads)
     items = [
@@ -1214,11 +1230,12 @@ def list_leads(
             support_handoff=support_handoffs.get(lead.id),
             sales_manager=sales_managers.get(lead.id),
             include_timeline=False,
-            # Presentation-only, continuous numbering for the active list.
-            # The persisted lead id is returned unchanged alongside it.
-            display_number=offset + row_index + 1,
+            # Permanent global serial. It is independent of page, filter and
+            # sort order, so it never restarts at 1 on page 1 or after a
+            # deletion.
+            lead_number=lead_numbers.get(lead.id),
         )
-        for row_index, lead in enumerate(leads)
+        for lead in leads
     ]
     return leads_page_response(total, items, eff_page, eff_page_size)
 
@@ -1493,6 +1510,7 @@ def list_my_leads(
     )
 
     lead_ids = [lead.id for lead in leads]
+    lead_numbers = get_lead_numbers(db, lead_ids)
     support_handoffs = build_support_handoff_map(db, lead_ids)
     sales_managers = build_sales_manager_map(db, leads)
     items = [
@@ -1503,11 +1521,12 @@ def list_my_leads(
             support_handoff=support_handoffs.get(lead.id),
             sales_manager=sales_managers.get(lead.id),
             include_timeline=False,
-            # Presentation-only, continuous numbering for the active list.
-            # The persisted lead id is returned unchanged alongside it.
-            display_number=offset + row_index + 1,
+            # Permanent global serial. It is independent of page, filter and
+            # sort order, so it never restarts at 1 on page 1 or after a
+            # deletion.
+            lead_number=lead_numbers.get(lead.id),
         )
-        for row_index, lead in enumerate(leads)
+        for lead in leads
     ]
     return leads_page_response(total, items, eff_page, eff_page_size)
 
@@ -1528,6 +1547,9 @@ IMPORT_REVOKE_ALLOWED_CHILD_TABLES = {
     "lead_activities",
     "lead_enquiries",
     "lead_assignments",
+    # Serial rows are not deleted by a revoke: only their lead_id is cleared
+    # so the numbers stay reserved. They must not block the revoke.
+    "lead_numbers",
 }
 
 
@@ -2318,6 +2340,10 @@ def revoke_excel_import_batch(
     batch_uploaded_by = batch.uploaded_by_username
 
     try:
+        # Keep every assigned serial in the sequence even though the lead rows
+        # are removed. The rows become unassigned and are never reused.
+        detach_lead_numbers(db, lead_ids)
+
         deleted_activities = (
             db.query(LeadActivity)
             .filter(LeadActivity.lead_id.in_(lead_ids))
@@ -2717,6 +2743,9 @@ def get_support_assigned_leads(
 
     lead_ids_list = [l.id for l in leads]
 
+    # Permanent serial for every visible row, in one query.
+    lead_numbers = get_lead_numbers(db, lead_ids_list)
+
     # Latest handoff per lead in one query (a lead can have re-inquiry handovers).
     handoffs_map = build_support_handoff_map(db, lead_ids_list)
 
@@ -2771,7 +2800,7 @@ def get_support_assigned_leads(
         }
 
     items = []
-    for row_index, l in enumerate(leads):
+    for l in leads:
         h = handoffs_map.get(l.id)
         
         assigned_exec_id = None
@@ -2847,9 +2876,11 @@ def get_support_assigned_leads(
         items.append({
             "id": l.id,
             "lead_id": l.id,
-            # Presentation-only, continuous numbering for the Support queue.
-            # `id`/`lead_id` remain the unchanged database identifiers.
-            "display_number": skip + row_index + 1,
+            # Permanent global serial. `id`/`lead_id` remain the unchanged
+            # database identifiers. The compatibility alias mirrors the same
+            # value for cached frontend bundles.
+            "lead_number": lead_numbers.get(l.id),
+            "display_number": lead_numbers.get(l.id),
             "support_handoff_id": h.id if h else None,
             "customer_id": h.customer_id if h else None,
             "sales_employee_name": h.sales_employee_name if h else None,
@@ -4735,6 +4766,9 @@ def delete_lead(
         )
 
     def do_delete():
+        # Preserve the permanent serial row (lead_id becomes NULL) instead of
+        # deleting it, so a later lead can never receive this number again.
+        detach_lead_numbers(db, [lead.id])
         db.delete(lead)
         db.commit()
 

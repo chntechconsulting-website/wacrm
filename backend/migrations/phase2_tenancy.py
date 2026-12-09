@@ -93,6 +93,9 @@ GLOBAL_TABLES = frozenset(
         # tenant_id: login throttling and per-user TOTP are keyed by user id.
         "login_throttle",
         "user_two_factor",
+        # Permanent lead serial sequence. Numbers are CRM-wide and must never
+        # be reissued, so this mapping is intentionally not tenant-scoped.
+        "lead_numbers",
     }
 )
 PLATFORM_TABLE_PREFIXES = ("platform_", "superadmin")
@@ -107,6 +110,8 @@ TENANT_OWNED_TABLES: Tuple[str, ...] = (
     "bd_document_signs",
     "brochure_enquiries",
     "call_logs",
+    "call_note_history",
+    "call_notes",
     "channel_partner_applications",
     "channel_partner_client_attributions",
     "channel_partner_commissions",
@@ -134,6 +139,7 @@ TENANT_OWNED_TABLES: Tuple[str, ...] = (
     "excel_import_batches",
     "field_visits",
     "finance_handoffs",
+    "followup_history",
     "followups",
     "integration_configs",
     "integration_logs",
