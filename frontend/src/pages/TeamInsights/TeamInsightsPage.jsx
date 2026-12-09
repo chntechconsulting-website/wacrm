@@ -711,7 +711,7 @@ const TeamInsightsPage = () => {
             <div 
               className="ti-kpi-card" 
               onClick={() => openDrilldown('converted_leads', overview.converted_leads)}
-              title="Click to view converted leads"
+              title="Click to view leads converted in the selected period"
             >
               <div className="ti-kpi-card-header">
                 <span className="ti-kpi-label">Converted Leads</span>
@@ -724,7 +724,7 @@ const TeamInsightsPage = () => {
                 {renderComparisonBadge(overview.comparison?.converted_leads)}
               </div>
               <div className="ti-kpi-subtext">
-                <span>Closed won & onboarded</span>
+                <span>Converted in selected period</span>
                 <span className="ti-clickable-hint">View leads →</span>
               </div>
             </div>

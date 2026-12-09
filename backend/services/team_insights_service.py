@@ -36,6 +36,7 @@ from models.employee import Employee
 from models.followup import Followup
 from models.lead import Lead, LeadAssignment, LeadStatusHistory
 from models.user import User
+from models.workflow import FinanceHandoff, SupportHandoff
 from services.business_development_service import (
     get_bd_employee_ids,
     get_bd_scope_employee_ids,
@@ -148,7 +149,7 @@ METRIC_DEFINITIONS: Dict[str, str] = {
     "new_leads": "Unique leads with created_at inside the selected period (IST).",
     "total_calls": "Unique call_logs rows whose effective call time (started_at, else created_at) is inside the period.",
     "connected_calls": "Calls with a connected status (ANSWERED/COMPLETED/CONNECTED) and duration_seconds > 0.",
-    "converted_leads": "Unique leads in the period cohort with a converted CRM status: WON, CONVERTED, CLOSED WON, PENDING_ONBOARDING, ONBOARDING_IN_PROGRESS, COMPLETED_ONBOARDING.",
+    "converted_leads": "Unique leads whose first conversion event falls inside the selected period, dated by lead_status_history.changed_at, then the won/onboarding handoff timestamp, then the lead's last update. Converted statuses: WON, CONVERTED, CLOSED WON, PENDING_ONBOARDING, ONBOARDING_IN_PROGRESS, COMPLETED_ONBOARDING. Leads created before the period are included when they converted inside it.",
     "pending_followups": "Follow-ups currently Pending whose scheduled followup_date falls inside the selected period.",
     "assigned_leads": "Unique leads created in the period with assigned_to set to an employee in scope.",
     "unassigned_leads": "Unique leads created in the period with assigned_to NULL (company-wide scope).",
@@ -166,7 +167,7 @@ METRIC_DEFINITIONS: Dict[str, str] = {
     "doocti_calls": "Calls whose provider is DOOCTI.",
     "completed_followups": "Follow-ups currently Completed whose updated_at (converted from UTC to IST) falls inside the period. The schema has no dedicated completed_at column.",
     "overdue_followups": "Pending follow-ups whose scheduled date/time is before now (IST) and whose scheduled date falls inside the period.",
-    "conversion_percentage": "converted_leads / assigned_leads × 100 for the same period cohort; zero when no assigned leads.",
+    "conversion_percentage": "converted_leads / assigned_leads × 100. Converted leads are dated by their conversion event, while assigned leads are the lead-creation cohort; zero when no assigned leads.",
 }
 
 
@@ -177,6 +178,25 @@ METRIC_DEFINITIONS: Dict[str, str] = {
 def _norm(value: Any) -> str:
     """Normalise a status/provider token for comparison only."""
     return re.sub(r"[^A-Z0-9]+", "_", str(value or "").strip().upper()).strip("_")
+
+
+CONVERTED_LEAD_STATUS_TOKENS = frozenset(
+    _norm(value) for value in CONVERTED_LEAD_STATUSES
+)
+
+
+def _normalized_status_sql(column):
+    """SQL equivalent of ``_norm`` for free-form status columns.
+
+    The CRM stores statuses as free-form strings. Folding spaces, dashes,
+    slashes and dots to underscores lets SQL match legacy spellings such as
+    ``CONVERTED TO SUPPORT`` or ``CLOSED-WON`` exactly like the Python
+    classifier does.
+    """
+    expression = func.upper(func.trim(column))
+    for separator in (" ", "-", "/", ".", ","):
+        expression = func.replace(expression, separator, "_")
+    return expression
 
 
 def _lower(value: Optional[str]) -> str:
@@ -637,6 +657,143 @@ def _lead_conditions(db: Session, scope: Scope, period: Period) -> List[Any]:
     return conditions
 
 
+def _conversion_scope_conditions(db: Session, scope: Scope) -> List[Any]:
+    """Scope filters for the current converted-lead population.
+
+    Converted leads are not restricted by ``Lead.created_at``: a lead created
+    before the selected period can still be won/onboarded inside it. The
+    conversion timestamp is evaluated separately in ``_converted_lead_events``.
+    """
+    conditions: List[Any] = [~Lead.id.in_(_test_lead_subquery(db))]
+    _apply_lead_department_condition(conditions, scope)
+    if scope.restrict_to_employees:
+        conditions.append(Lead.assigned_to.in_(scope.employee_ids or [-1]))
+    if scope.filters.lead_source:
+        conditions.append(func.lower(Lead.source) == _lower(scope.filters.lead_source))
+    if scope.filters.call_source:
+        all_time = Period("ALL_TIME", "All Time", None, None, None, None, True)
+        conditions.append(Lead.id.in_(_call_source_lead_subquery(db, scope, all_time)))
+    return conditions
+
+
+def _converted_lead_events(
+    db: Session, scope: Scope, period: Period
+) -> List[Dict[str, Any]]:
+    """Return the leads that converted inside ``period``.
+
+    A lead is included when its **current** status is converted and its first
+    conversion event falls inside the period. Conversion time is taken from the
+    first converted ``lead_status_history`` row, then the won/onboarding
+    handoff, then the lead's last update. This keeps older leads that were won
+    in the selected period visible instead of restricting the KPI to leads that
+    were also *created* in the period.
+    """
+    conditions = _conversion_scope_conditions(db, scope)
+    conditions.append(
+        _normalized_status_sql(Lead.status).in_(sorted(CONVERTED_LEAD_STATUS_TOKENS))
+    )
+
+    rows = (
+        db.query(
+            Lead.id,
+            Lead.assigned_to,
+            Lead.source,
+            Lead.created_at,
+            Lead.updated_at,
+        )
+        .filter(*conditions)
+        .all()
+    )
+    if not rows:
+        return []
+
+    # Join each evidence table to the scoped converted leads instead of
+    # passing a potentially huge IN (...lead ids...) list to the database.
+    history_rows = (
+        db.query(LeadStatusHistory.lead_id, func.min(LeadStatusHistory.changed_at))
+        .join(Lead, Lead.id == LeadStatusHistory.lead_id)
+        .filter(
+            *conditions,
+            _normalized_status_sql(LeadStatusHistory.new_status).in_(
+                sorted(CONVERTED_LEAD_STATUS_TOKENS)
+            ),
+        )
+        .group_by(LeadStatusHistory.lead_id)
+        .all()
+    )
+    history_by_lead = {
+        lead_id: changed_at for lead_id, changed_at in history_rows if changed_at
+    }
+
+    support_rows = (
+        db.query(
+            SupportHandoff.lead_id,
+            func.min(SupportHandoff.won_at),
+            func.min(SupportHandoff.created_at),
+        )
+        .join(Lead, Lead.id == SupportHandoff.lead_id)
+        .filter(*conditions)
+        .group_by(SupportHandoff.lead_id)
+        .all()
+    )
+    support_by_lead = {
+        lead_id: (won_at, created_at)
+        for lead_id, won_at, created_at in support_rows
+        if won_at or created_at
+    }
+
+    finance_rows = (
+        db.query(FinanceHandoff.lead_id, func.min(FinanceHandoff.confirmed_at))
+        .join(Lead, Lead.id == FinanceHandoff.lead_id)
+        .filter(
+            *conditions,
+            FinanceHandoff.confirmed_at.isnot(None),
+        )
+        .group_by(FinanceHandoff.lead_id)
+        .all()
+    )
+    finance_by_lead = {
+        lead_id: confirmed_at for lead_id, confirmed_at in finance_rows if confirmed_at
+    }
+
+    events: List[Dict[str, Any]] = []
+    for row in rows:
+        candidates = []
+        if history_by_lead.get(row.id):
+            # lead_status_history.changed_at is UTC.
+            candidates.append(history_by_lead[row.id] + IST_OFFSET)
+        if support_by_lead.get(row.id):
+            # support_handoffs.created_at is UTC. won_at is usually UTC too,
+            # but some legacy writers copied Lead.updated_at (IST) into it, so
+            # keep both candidates and let the earliest converted time win.
+            won_at, created_at = support_by_lead[row.id]
+            if won_at:
+                candidates.append(won_at + IST_OFFSET)
+            if created_at:
+                candidates.append(created_at + IST_OFFSET)
+        if finance_by_lead.get(row.id):
+            # finance_handoffs.confirmed_at is UTC.
+            candidates.append(finance_by_lead[row.id] + IST_OFFSET)
+
+        # Lead.updated_at/created_at are stored in IST. They are only a
+        # fallback for legacy rows that have no status history or handoff.
+        converted_at = min(candidates) if candidates else (row.updated_at or row.created_at)
+        if period.start and period.end:
+            if not (period.start <= converted_at <= period.end):
+                continue
+
+        events.append(
+            {
+                "lead_id": row.id,
+                "assigned_to": _employee_id(row.assigned_to),
+                "source": (row.source or "Unknown").strip() or "Unknown",
+                "converted_at": converted_at,
+            }
+        )
+
+    return events
+
+
 def _call_conditions(db: Session, scope: Scope, period: Period) -> List[Any]:
     conditions: List[Any] = [
         or_(
@@ -754,6 +911,7 @@ class Snapshot:
     followup_overdue: int = 0
     followup_by_employee: Dict[int, Dict[str, int]] = field(default_factory=dict)
     pending_rows: List[Any] = field(default_factory=list)
+    converted_events: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _employee_id(value: Any) -> Optional[int]:
@@ -787,10 +945,10 @@ def _compute_snapshot(db: Session, scope: Scope, period: Period) -> Snapshot:
             emp = snapshot.lead_by_employee.setdefault(emp_id, _empty_lead_stats())
             emp["new"] += count
             emp["assigned"] += count
-            for key in ("contacted", "interested", "converted", "lost"):
+            for key in ("contacted", "interested", "lost"):
                 if flags[key]:
                     emp[key] += count
-        for key in ("contacted", "interested", "converted", "lost"):
+        for key in ("contacted", "interested", "lost"):
             if flags[key]:
                 snapshot.leads[key] += count
 
@@ -800,7 +958,7 @@ def _compute_snapshot(db: Session, scope: Scope, period: Period) -> Snapshot:
             src_stats["unassigned"] += count
         else:
             src_stats["assigned"] += count
-        for key in ("contacted", "interested", "converted", "lost"):
+        for key in ("contacted", "interested", "lost"):
             if flags[key]:
                 src_stats[key] += count
 
@@ -833,6 +991,22 @@ def _compute_snapshot(db: Session, scope: Scope, period: Period) -> Snapshot:
             emp["contacted"] += count
         src_stats = snapshot.lead_by_source.setdefault(src, _empty_lead_stats())
         src_stats["contacted"] += count
+
+    # ---- converted leads ----------------------------------------------
+    # Conversions are measured by when the deal was won/onboarded, not by
+    # when the lead was created. A lead created before the selected period can
+    # still convert inside it and must appear in this KPI.
+    snapshot.converted_events = _converted_lead_events(db, scope, period)
+    for event in snapshot.converted_events:
+        snapshot.leads["converted"] += 1
+        emp_id = event["assigned_to"]
+        if emp_id is not None:
+            emp = snapshot.lead_by_employee.setdefault(emp_id, _empty_lead_stats())
+            emp["converted"] += 1
+        src_stats = snapshot.lead_by_source.setdefault(
+            event["source"], _empty_lead_stats()
+        )
+        src_stats["converted"] += 1
 
     # ---- calls ---------------------------------------------------------
     positive_duration = case((CallLog.duration_seconds > 0, 1), else_=0)
@@ -1023,7 +1197,7 @@ def _build_employee_rows(scope: Scope, snapshot: Snapshot) -> List[Dict[str, Any
 
     for index, row in enumerate(rows, start=1):
         row["rank"] = index
-        if row["assigned_leads"] == 0:
+        if row["assigned_leads"] == 0 and row["converted_leads"] == 0:
             row["performance_band"] = "No leads"
         elif average_rate <= 0 and row["converted_leads"] == 0:
             row["performance_band"] = "Building pipeline"
@@ -1073,11 +1247,29 @@ def _bucket_spec(period: Period, min_date: Optional[date], max_date: Optional[da
     return "month", months
 
 
-def _build_conversion_trend(db: Session, scope: Scope, period: Period) -> List[Dict[str, Any]]:
+def _build_conversion_trend(
+    db: Session,
+    scope: Scope,
+    period: Period,
+    converted_events: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
     conditions = _lead_conditions(db, scope, period)
     min_date, max_date = db.query(func.min(Lead.created_at), func.max(Lead.created_at)).filter(*conditions).one()
     min_date = min_date.date() if isinstance(min_date, datetime) else min_date
     max_date = max_date.date() if isinstance(max_date, datetime) else max_date
+
+    # Conversions are bucketed by when they happened, which can fall outside
+    # the creation-date range of the lead cohort (e.g. an all-time view whose
+    # oldest converted lead was created before the oldest new lead).
+    converted_dates = [
+        event["converted_at"].date()
+        for event in (converted_events or [])
+        if isinstance(event.get("converted_at"), datetime)
+    ]
+    if converted_dates:
+        min_date = min(filter(None, [min_date, *converted_dates]))
+        max_date = max(filter(None, [max_date, *converted_dates]))
+
     granularity, buckets = _bucket_spec(period, min_date, max_date)
     if not buckets:
         return []
@@ -1101,8 +1293,18 @@ def _build_conversion_trend(db: Session, scope: Scope, period: Period) -> List[D
         if key not in data:
             continue
         data[key]["new_leads"] += int(count or 0)
-        if _norm(status) in CONVERTED_LEAD_STATUSES:
-            data[key]["converted_leads"] += int(count or 0)
+
+    # Count conversions by conversion date, not by lead creation date.
+    if converted_events is None:
+        converted_events = _converted_lead_events(db, scope, period)
+    bucket_format = "%Y-%m-%d" if granularity == "day" else "%Y-%m"
+    for event in converted_events:
+        converted_at = event.get("converted_at")
+        if not isinstance(converted_at, datetime):
+            continue
+        key = converted_at.strftime(bucket_format)
+        if key in data:
+            data[key]["converted_leads"] += 1
 
     trend = []
     for bucket in buckets:
@@ -1510,7 +1712,7 @@ def build_dashboard(db: Session, user: User, filters: InsightsFilters) -> Dict[s
     conversion_analytics = {
         "employees": conversion_employees,
         "sources": conversion_sources,
-        "trend": _build_conversion_trend(db, scope, period),
+        "trend": _build_conversion_trend(db, scope, period, snapshot.converted_events),
         "overall_conversion_percentage": _pct(snapshot.leads["converted"], snapshot.leads["assigned"]),
     }
 
@@ -1561,7 +1763,8 @@ def build_dashboard(db: Session, user: User, filters: InsightsFilters) -> Dict[s
         "timeline": _build_timeline(db, scope, period),
         "definitions": METRIC_DEFINITIONS,
         "notes": [
-            "Lead metrics are a period cohort: leads are counted when created within the selected range and classified by their current CRM status.",
+            "New, assigned, contacted, interested and lost lead metrics are a period cohort: leads are counted when created within the selected range and classified by their current CRM status.",
+            "Converted leads are counted by conversion date, not creation date: a lead created before the selected range still counts when it was won or onboarded inside it.",
             "Contacted and interested counts are cumulative funnel stages and include converted leads.",
             "Connected calls require a connected status and duration_seconds > 0; zero-duration connected calls count as answered but not connected.",
             "Pending follow-ups are current Pending records scheduled inside the selected range. Overdue is evaluated against now in Asia/Kolkata.",
@@ -1723,50 +1926,86 @@ def get_metric_records(
 
     elif metric in LEAD_METRICS:
         label, category = LEAD_METRICS[metric]
-        rows = (
-            db.query(Lead)
-            .filter(*_lead_conditions(db, scope, period))
-            .order_by(Lead.created_at.desc())
-            .all()
-        )
-        called_lead_ids = set()
-        if category == "contacted" and rows:
-            called_lead_ids = {
-                lead_id
-                for (lead_id,) in _contact_evidence_lead_subquery(db, scope)
-                .filter(CallLog.lead_id.in_([row.id for row in rows]))
+        if category == "converted":
+            # Converted leads are dated by their conversion event, so older
+            # leads won inside the period must appear here too. This also keeps
+            # the drill-down total equal to the converted KPI.
+            events = _converted_lead_events(db, scope, period)
+            events.sort(key=lambda e: e["converted_at"], reverse=True)
+            total = len(events)
+            page_events = events[offset : offset + limit]
+            page_ids = [e["lead_id"] for e in page_events]
+            page_leads = {
+                row.id: row
+                for row in db.query(Lead).filter(Lead.id.in_(page_ids)).all()
+            } if page_ids else {}
+            lead_emp_ids = {row.assigned_to for row in page_leads.values() if row.assigned_to}
+            employees = {
+                e.id: e
+                for e in db.query(Employee).filter(Employee.id.in_(lead_emp_ids)).all()
+            } if lead_emp_ids else {}
+            items = []
+            for event in page_events:
+                row = page_leads.get(event["lead_id"])
+                if not row:
+                    continue
+                record = _lead_record(row, employees)
+                record["converted_at"] = _iso_ist(event["converted_at"])
+                items.append(record)
+            columns = [
+                {"key": "name", "label": "Lead"},
+                {"key": "phone", "label": "Phone"},
+                {"key": "status", "label": "Status"},
+                {"key": "source", "label": "Source"},
+                {"key": "assigned_employee", "label": "Assigned to"},
+                {"key": "converted_at", "label": "Converted (IST)"},
+                {"key": "created_at", "label": "Created (IST)"},
+            ]
+        else:
+            rows = (
+                db.query(Lead)
+                .filter(*_lead_conditions(db, scope, period))
+                .order_by(Lead.created_at.desc())
                 .all()
-            }
-        filtered = []
-        for row in rows:
-            flags = _classify_lead(row.status)
-            if category == "new":
-                filtered.append(row)
-            elif category == "assigned" and row.assigned_to:
-                filtered.append(row)
-            elif category == "unassigned" and not row.assigned_to:
-                filtered.append(row)
-            elif category == "contacted":
-                if flags["contacted"] or row.id in called_lead_ids:
+            )
+            called_lead_ids = set()
+            if category == "contacted" and rows:
+                called_lead_ids = {
+                    lead_id
+                    for (lead_id,) in _contact_evidence_lead_subquery(db, scope)
+                    .filter(CallLog.lead_id.in_([row.id for row in rows]))
+                    .all()
+                }
+            filtered = []
+            for row in rows:
+                flags = _classify_lead(row.status)
+                if category == "new":
                     filtered.append(row)
-            elif category in flags and flags[category]:
-                filtered.append(row)
-        total = len(filtered)
-        page = filtered[offset : offset + limit]
-        lead_emp_ids = {r.assigned_to for r in page if r.assigned_to}
-        employees = {
-            e.id: e
-            for e in db.query(Employee).filter(Employee.id.in_(lead_emp_ids)).all()
-        } if lead_emp_ids else {}
-        items = [_lead_record(r, employees) for r in page]
-        columns = [
-            {"key": "name", "label": "Lead"},
-            {"key": "phone", "label": "Phone"},
-            {"key": "status", "label": "Status"},
-            {"key": "source", "label": "Source"},
-            {"key": "assigned_employee", "label": "Assigned to"},
-            {"key": "created_at", "label": "Created (IST)"},
-        ]
+                elif category == "assigned" and row.assigned_to:
+                    filtered.append(row)
+                elif category == "unassigned" and not row.assigned_to:
+                    filtered.append(row)
+                elif category == "contacted":
+                    if flags["contacted"] or row.id in called_lead_ids:
+                        filtered.append(row)
+                elif category in flags and flags[category]:
+                    filtered.append(row)
+            total = len(filtered)
+            page = filtered[offset : offset + limit]
+            lead_emp_ids = {r.assigned_to for r in page if r.assigned_to}
+            employees = {
+                e.id: e
+                for e in db.query(Employee).filter(Employee.id.in_(lead_emp_ids)).all()
+            } if lead_emp_ids else {}
+            items = [_lead_record(r, employees) for r in page]
+            columns = [
+                {"key": "name", "label": "Lead"},
+                {"key": "phone", "label": "Phone"},
+                {"key": "status", "label": "Status"},
+                {"key": "source", "label": "Source"},
+                {"key": "assigned_employee", "label": "Assigned to"},
+                {"key": "created_at", "label": "Created (IST)"},
+            ]
 
     elif metric in CALL_METRICS:
         label, category = CALL_METRICS[metric]

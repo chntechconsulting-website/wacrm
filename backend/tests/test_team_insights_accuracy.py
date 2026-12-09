@@ -162,7 +162,15 @@ class TestTeamInsightsAccuracy(unittest.TestCase):
             la["new_leads"],
             "Assigned + Unassigned must equal New Leads"
         )
-        self.assertLessEqual(la["converted_leads"], la["assigned_leads"])
+        # Converted leads are dated by conversion event, not lead creation, so
+        # they may include older leads and are not capped by the period cohort.
+        self.assertGreaterEqual(la["converted_leads"], 0)
+        expected_pct = (
+            round((la["converted_leads"] / la["assigned_leads"]) * 100.0, 1)
+            if la["assigned_leads"]
+            else 0.0
+        )
+        self.assertEqual(la["conversion_percentage"], expected_pct)
         self.assertLessEqual(la["contacted_leads"], la["assigned_leads"] + la["unassigned_leads"])
 
     def test_04_employee_table_totals_match_team_totals(self):
@@ -208,6 +216,8 @@ class TestTeamInsightsAccuracy(unittest.TestCase):
             ("assigned_leads", dash["lead_analytics"]["assigned_leads"]),
             ("unassigned_leads", dash["lead_analytics"]["unassigned_leads"]),
             ("contacted_leads", dash["lead_analytics"]["contacted_leads"]),
+            ("converted_leads", dash["lead_analytics"]["converted_leads"]),
+            ("conversion_percentage", dash["lead_analytics"]["converted_leads"]),
             ("total_employees", dash["overview"]["total_employees"]),
             ("active_employees", dash["overview"]["active_employees"]),
         ]
