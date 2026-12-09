@@ -416,6 +416,7 @@ const CallLogsPage = () => {
   const queryParams = new URLSearchParams(location.search);
   const initialStatusFromUrl = queryParams.get('status') || queryParams.get('call_status') || '';
   const initialEmployeeFromUrl = queryParams.get('employee_id') || '';
+  const initialDepartmentFromUrl = queryParams.get('department') || '';
 
   const [callLogs, setCallLogs] = useState([]);
   const [employees, setEmployees] = useState([]);
@@ -431,7 +432,7 @@ const CallLogsPage = () => {
   const [statusFilter, setStatusFilter] = useState(initialStatusFromUrl);
   const [directionFilter, setDirectionFilter] = useState('');
   const [employeeFilter, setEmployeeFilter] = useState(initialEmployeeFromUrl);
-  const [departmentFilter, setDepartmentFilter] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState(initialDepartmentFromUrl);
   const [providerFilter, setProviderFilter] = useState('');
   const [startDateFilter, setStartDateFilter] = useState('');
   const [endDateFilter, setEndDateFilter] = useState('');
@@ -455,6 +456,9 @@ const CallLogsPage = () => {
 
   const callScope = user?.permissions?.calls?.view_scope || (user?.role === 'ADMIN' ? 'company' : (['MANAGER', 'SUPPORT_MANAGER'].includes(user?.role) ? 'team' : 'own'));
   const canFilterEmployees = user?.role === 'ADMIN' || callScope === 'company' || callScope === 'team' || ['MANAGER', 'SUPPORT_MANAGER'].includes(user?.role);
+  // BD calls are isolated from the default call-log scope. Only admins with an
+  // explicit BD grant may opt into that department through the bd_only scope.
+  const canViewBdCalls = user?.role === 'ADMIN' && Boolean(user?.bd_access);
 
   const visibleEmployees = React.useMemo(() => {
     if (user?.role === 'ADMIN' || callScope === 'company') {
@@ -516,7 +520,12 @@ const CallLogsPage = () => {
       if (cur.statusFilter) params.call_status = cur.statusFilter;
       if (cur.directionFilter) params.direction = cur.directionFilter;
       if (cur.employeeFilter) params.employee_id = cur.employeeFilter;
-      if (cur.departmentFilter) params.department = cur.departmentFilter;
+      if (cur.departmentFilter === 'BUSINESS_DEVELOPMENT') {
+        // The generic department filter rejects BD; use the explicit scope.
+        if (canViewBdCalls) params.bd_only = true;
+      } else if (cur.departmentFilter) {
+        params.department = cur.departmentFilter;
+      }
       if (cur.providerFilter) params.provider = cur.providerFilter;
       if (cur.startDateFilter) params.start_date = cur.startDateFilter;
       if (cur.endDateFilter) params.end_date = cur.endDateFilter;
@@ -736,8 +745,10 @@ const CallLogsPage = () => {
     const params = new URLSearchParams(location.search);
     const urlStatus = params.get('status') || params.get('call_status');
     const urlEmp = params.get('employee_id');
+    const urlDept = params.get('department');
     if (urlStatus !== null && urlStatus !== '') setStatusFilter(urlStatus);
     if (urlEmp !== null && urlEmp !== '') setEmployeeFilter(urlEmp);
+    if (urlDept !== null && urlDept !== '') setDepartmentFilter(urlDept);
     isCallLogsInitialMount.current = false;
   }, [location.search]);
 
@@ -766,7 +777,7 @@ const CallLogsPage = () => {
       if (fastPollTimerRef.current) clearInterval(fastPollTimerRef.current);
       clearInterval(timer);
     };
-  }, [statusFilter, directionFilter, employeeFilter, departmentFilter, providerFilter, startDateFilter, endDateFilter, search, currentPage, pageSize]);
+  }, [statusFilter, directionFilter, employeeFilter, departmentFilter, providerFilter, startDateFilter, endDateFilter, search, currentPage, pageSize, user?.bd_access]);
 
   const handleInitiateNewCall = () => {
     if (window.expandDoocti) {
@@ -1050,6 +1061,9 @@ const CallLogsPage = () => {
                 <option value="">All Departments</option>
                 <option value="SALES">Sales Department</option>
                 <option value="SUPPORT">Support Department</option>
+                {canViewBdCalls && (
+                  <option value="BUSINESS_DEVELOPMENT">Business Development</option>
+                )}
               </select>
             </div>
           )}
