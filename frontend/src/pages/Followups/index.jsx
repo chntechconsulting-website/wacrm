@@ -302,10 +302,25 @@ const Followups = () => {
     }
   };
 
+  const todayIso = new Date(
+    new Date().getTime() - new Date().getTimezoneOffset() * 60000
+  )
+    .toISOString()
+    .slice(0, 10);
+
+  const getEffectiveStatus = (f) => {
+    if (f.effective_status) return f.effective_status;
+    if (f.status === 'Pending' && String(f.followup_date || '').slice(0, 10) < todayIso) {
+      return 'Overdue';
+    }
+    return f.status;
+  };
+
   const filteredFollowups = followups.filter(f => 
     f.lead_name.toLowerCase().includes(search.toLowerCase()) ||
     f.lead_phone.toLowerCase().includes(search.toLowerCase()) ||
     (f.notes && f.notes.toLowerCase().includes(search.toLowerCase())) ||
+    (f.created_by_name || '').toLowerCase().includes(search.toLowerCase()) ||
     f.assigned_employee_name.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -322,6 +337,7 @@ const Followups = () => {
     switch (status) {
       case 'Completed': return { bg: 'rgba(16, 185, 129, 0.12)', color: '#059669' };
       case 'Pending': return { bg: 'rgba(245, 158, 11, 0.12)', color: '#d97706' };
+      case 'Overdue': return { bg: 'rgba(220, 38, 38, 0.14)', color: '#b91c1c' };
       case 'Cancelled': return { bg: 'rgba(239, 68, 68, 0.12)', color: '#dc2626' };
       default: return { bg: '#f1f5f9', color: '#64748b' };
     }
@@ -463,7 +479,9 @@ const Followups = () => {
                 <th>ID</th>
                 <th>Lead Name</th>
                 <th>Phone</th>
+                <th>Created By</th>
                 <th>Assigned Rep</th>
+                <th>Type</th>
                 <th>Date & Time</th>
                 <th>Priority</th>
                 <th>Notes</th>
@@ -474,13 +492,13 @@ const Followups = () => {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="9" className="text-center py-4 text-muted">
+                  <td colSpan="11" className="text-center py-4 text-muted">
                     Loading follow-ups...
                   </td>
                 </tr>
               ) : filteredFollowups.length === 0 ? (
                 <tr>
-                  <td colSpan="9" style={{ padding: '36px 16px', background: '#f8fafc' }}>
+                  <td colSpan="11" style={{ padding: '36px 16px', background: '#f8fafc' }}>
                     <PingoEmptyState
                       pose="run"
                       height={120}
@@ -502,7 +520,9 @@ const Followups = () => {
               ) : (
                 filteredFollowups.map((f) => {
                   const prioStyle = getPriorityBadgeStyle(f.priority);
-                  const statusStyle = getStatusBadgeStyle(f.status);
+                  const effectiveStatus = getEffectiveStatus(f);
+                  const statusStyle = getStatusBadgeStyle(effectiveStatus);
+                  const isOverdue = effectiveStatus === 'Overdue';
 
                   return (
                     <tr key={f.id}>
@@ -527,7 +547,20 @@ const Followups = () => {
                           )}
                         </div>
                       </td>
+                      <td>{f.created_by_name || f.reminder_owner_name || '-'}</td>
                       <td>{f.assigned_employee_name}</td>
+                      <td>
+                        <span style={{
+                          padding: '3px 8px',
+                          borderRadius: '10px',
+                          fontSize: '0.75rem',
+                          fontWeight: '600',
+                          backgroundColor: 'rgba(37, 99, 235, 0.10)',
+                          color: '#1d4ed8'
+                        }}>
+                          {String(f.followup_type || 'CALL').charAt(0) + String(f.followup_type || 'CALL').slice(1).toLowerCase()}
+                        </span>
+                      </td>
                       <td>
                         <div>
                           <strong>{formatDateDDMMYYYY(f.followup_date)}</strong>
@@ -552,22 +585,36 @@ const Followups = () => {
                         </div>
                       </td>
                       <td>
-                        <select
-                          value={f.status}
-                          onChange={(e) => handleQuickStatusChange(f.id, e.target.value)}
-                          style={{
-                            padding: '4px 8px',
-                            borderRadius: '12px',
-                            fontSize: '0.75rem',
-                            fontWeight: '600',
-                            backgroundColor: statusStyle.bg,
-                            color: statusStyle.color,
-                            border: 'none',
-                            cursor: 'pointer'
-                          }}
-                        >
-                          {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
-                        </select>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                          {isOverdue && (
+                            <span style={{
+                              padding: '3px 8px',
+                              borderRadius: '10px',
+                              fontSize: '0.72rem',
+                              fontWeight: '700',
+                              backgroundColor: statusStyle.bg,
+                              color: statusStyle.color
+                            }}>
+                              Overdue
+                            </span>
+                          )}
+                          <select
+                            value={f.status}
+                            onChange={(e) => handleQuickStatusChange(f.id, e.target.value)}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: '12px',
+                              fontSize: '0.75rem',
+                              fontWeight: '600',
+                              backgroundColor: isOverdue ? 'rgba(245, 158, 11, 0.12)' : statusStyle.bg,
+                              color: isOverdue ? '#d97706' : statusStyle.color,
+                              border: 'none',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
+                          </select>
+                        </div>
                       </td>
                       <td>
                         <div className="action-buttons" style={{ display: 'flex', gap: '6px' }}>

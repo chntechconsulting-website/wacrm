@@ -57,6 +57,7 @@ from services.permission_service import (
     get_user_view_scope, 
     get_authorized_call_employee_ids
 )
+from services.followup_reminder_owner_service import apply_reminder_owner_filter
 from services.followup_visibility_service import (
     apply_admin_followup_department_filter,
     apply_followup_visibility_filter,
@@ -106,6 +107,32 @@ def serialize_dashboard_followup(followup: Followup) -> Dict[str, Any]:
             followup.assigned_employee.name
             if followup.assigned_employee
             else "-"
+        ),
+        "created_by": followup.created_by,
+        "created_by_name": (
+            followup.creator_employee.name
+            if followup.creator_employee
+            else None
+        ),
+        "reminder_owner_id": (
+            followup.reminder_owner_id
+            or followup.created_by
+            or followup.assigned_to
+        ),
+        "reminder_owner_name": (
+            followup.reminder_owner_employee.name
+            if getattr(followup, "reminder_owner_employee", None)
+            else followup.creator_employee.name
+            if getattr(followup, "creator_employee", None)
+            else followup.assigned_employee.name
+            if getattr(followup, "assigned_employee", None)
+            else None
+        ),
+        "effective_status": (
+            "Overdue"
+            if followup.status == "Pending"
+            and followup.followup_date < get_ist_now().date()
+            else followup.status
         ),
     }
 
@@ -157,6 +184,29 @@ def build_dashboard_followup_sections(
             "overdue": overdue_count,
             "upcoming": upcoming_count,
         },
+    }
+
+
+def build_creator_reminder_sections(
+    pending_query,
+    employee_id: Optional[int],
+) -> Dict[str, Any]:
+    """Creator-only reminder buckets for the dashboard reminder panel.
+
+    The existing dashboard follow-up fields remain team/department scoped for
+    monitoring. These additive fields are what the reminder panel renders, so
+    a manager or Admin only sees reminders for follow-ups they created.
+    """
+    sections = build_dashboard_followup_sections(
+        apply_reminder_owner_filter(pending_query, employee_id)
+    )
+    return {
+        "reminder_followup_summary": sections["followup_summary"],
+        "reminder_today_followups": sections["today_count"],
+        "reminder_overdue_follow_ups": sections["overdue_count"],
+        "reminder_overdue_followups": sections["overdue_followups"],
+        "reminder_today_followup_items": sections["today_followup_items"],
+        "reminder_upcoming_followups": sections["upcoming_followups"],
     }
 
 
@@ -774,6 +824,9 @@ def build_support_dashboard_payload(
 
     customer_followups = followup_query.count()
     followup_sections = build_dashboard_followup_sections(followup_query)
+    reminder_sections = build_creator_reminder_sections(
+        followup_query, employee.id if employee else None
+    )
     overdue_follow_ups = followup_sections["overdue_count"]
     upcoming_followups = followup_sections["upcoming_followups"]
 
@@ -822,6 +875,7 @@ def build_support_dashboard_payload(
         "followup_summary": followup_sections["followup_summary"],
         "overdue_followups": followup_sections["overdue_followups"],
         "today_followup_items": followup_sections["today_followup_items"],
+        **reminder_sections,
         "completed_support_activities": resolved_tickets,
         "today_support_calls": int(today_support_calls),
         "average_resolution_hours": average_resolution_hours,
@@ -878,6 +932,18 @@ def dashboard_stats(
             # Kept at top level for backwards compatibility with the
             # follow-up panel/test helpers. No Sales metrics are exposed.
             "upcoming_followups": support_payload["upcoming_followups"],
+            "reminder_upcoming_followups": support_payload[
+                "reminder_upcoming_followups"
+            ],
+            "reminder_overdue_followups": support_payload[
+                "reminder_overdue_followups"
+            ],
+            "reminder_today_followup_items": support_payload[
+                "reminder_today_followup_items"
+            ],
+            "reminder_followup_summary": support_payload[
+                "reminder_followup_summary"
+            ],
         }
 
     scope = get_user_view_scope(current_user, "dashboard", db)
@@ -1211,6 +1277,9 @@ def dashboard_stats(
     f_query = apply_admin_followup_department_filter(f_query, db, DEPT_SALES)
 
     followup_sections = build_dashboard_followup_sections(f_query)
+    reminder_sections = build_creator_reminder_sections(
+        f_query, current_emp.id if current_emp else None
+    )
     upcoming_followups = followup_sections["upcoming_followups"]
 
     response = {
@@ -1239,6 +1308,7 @@ def dashboard_stats(
         "followup_summary": followup_sections["followup_summary"],
         "overdue_followups": followup_sections["overdue_followups"],
         "today_followup_items": followup_sections["today_followup_items"],
+        **reminder_sections,
         "team_performance": team_performance,
         "recent_meta_leads": recent_meta_leads,
         "today_activities": today_activities

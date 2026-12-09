@@ -115,6 +115,10 @@ class FollowupOut(FollowupBase):
     lead_phone: str
     assigned_employee_name: str
     created_by: Optional[int] = None
+    created_by_name: Optional[str] = None
+    reminder_owner_id: Optional[int] = None
+    reminder_owner_name: Optional[str] = None
+    effective_status: Optional[str] = None
     creator_department: Optional[str] = None
     assigned_department: Optional[str] = None
     owner_department: Optional[str] = None
@@ -183,6 +187,10 @@ class FollowupReminderOut(BaseModel):
     call_id: Optional[int] = None
     assigned_to: int
     assigned_employee_name: str
+    created_by: Optional[int] = None
+    created_by_name: Optional[str] = None
+    reminder_owner_id: Optional[int] = None
+    reminder_owner_name: Optional[str] = None
     reminder_sent: bool
     snoozed_until: Optional[datetime] = None
     reminder_dismissed: bool

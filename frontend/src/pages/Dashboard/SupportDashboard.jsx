@@ -137,13 +137,26 @@ const SupportDashboard = ({ data, onFollowupChanged }) => {
   const statusBreakdown = support.status_breakdown || [];
   const agentWorkload = support.agent_workload || [];
   const recentTickets = support.recent_tickets || [];
-  const upcomingFollowups = Array.isArray(support.upcoming_followups) ? support.upcoming_followups : [];
-  const overdueFollowups = Array.isArray(support.overdue_followups) ? support.overdue_followups : [];
-  const followupSummary = support.followup_summary || {};
+  // Creator-only reminder queue. The Support monitoring lists remain
+  // team/department scoped on the backend.
+  const upcomingFollowups = Array.isArray(support.reminder_upcoming_followups)
+    ? support.reminder_upcoming_followups
+    : Array.isArray(support.upcoming_followups)
+    ? support.upcoming_followups
+    : [];
+  const overdueFollowups = Array.isArray(support.reminder_overdue_followups)
+    ? support.reminder_overdue_followups
+    : Array.isArray(support.overdue_followups)
+    ? support.overdue_followups
+    : [];
+  const followupSummary = support.reminder_followup_summary || support.followup_summary || {};
   const todayIso = localToday();
+  const reminderTodayItems = Array.isArray(support.reminder_today_followup_items)
+    ? support.reminder_today_followup_items
+    : null;
   const todayFollowupItems =
-    Array.isArray(support.today_followup_items) && support.today_followup_items.length > 0
-      ? support.today_followup_items
+    reminderTodayItems && reminderTodayItems.length > 0
+      ? reminderTodayItems
       : upcomingFollowups.filter(
           (item) => String(item.followup_date || '').slice(0, 10) === todayIso
         );

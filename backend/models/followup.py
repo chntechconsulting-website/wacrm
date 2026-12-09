@@ -12,6 +12,12 @@ class Followup(TenantMixin, Base):
         Index("ix_followups_status_date", "status", "followup_date"),
         Index("ix_followups_assigned_status_date", "assigned_to", "status", "followup_date"),
         Index("ix_followups_call_status_date", "call_id", "status", "followup_date"),
+        Index(
+            "ix_followups_reminder_owner_status_date",
+            "reminder_owner_id",
+            "status",
+            "followup_date",
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -28,6 +34,12 @@ class Followup(TenantMixin, Base):
     followup_type = Column(String(20), default="CALL", nullable=False)
     status = Column(String(20), default="Pending", nullable=False)  # Pending, Completed, Cancelled
     created_by = Column(Integer, ForeignKey("employees.id"), nullable=True)
+    # Reminder ownership is captured at creation and is never inferred from the
+    # current viewer or assignee. Only this employee receives automatic
+    # due/upcoming/overdue reminders for the record.
+    reminder_owner_id = Column(
+        Integer, ForeignKey("employees.id"), nullable=True, index=True
+    )
 
     # Immutable ownership snapshots. These are written from authenticated
     # employee relationships at creation time and are never inferred from the
@@ -58,6 +70,7 @@ class Followup(TenantMixin, Base):
     call_log = relationship("CallLog", back_populates="followups", foreign_keys=[call_id])
     assigned_employee = relationship("Employee", foreign_keys=[assigned_to])
     creator_employee = relationship("Employee", foreign_keys=[created_by])
+    reminder_owner_employee = relationship("Employee", foreign_keys=[reminder_owner_id])
     completed_by_employee = relationship("Employee", foreign_keys=[completed_by])
     cancelled_by_employee = relationship("Employee", foreign_keys=[cancelled_by])
     history = relationship(

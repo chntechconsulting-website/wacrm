@@ -1165,6 +1165,8 @@ async def startup_db_client():
                     "cancelled_at": "DATETIME NULL",
                     "cancelled_by": "INT NULL",
                     "cancel_reason": "TEXT NULL",
+                    # Creator-based reminder ownership snapshot.
+                    "reminder_owner_id": "INT NULL",
                 }
                 for col_name, col_type in missing_fu_cols.items():
                     if col_name not in fu_cols:
@@ -1194,6 +1196,14 @@ async def startup_db_client():
                         "ix_followups_call_status_date",
                         "ALTER TABLE followups ADD INDEX ix_followups_call_status_date (call_id, status, followup_date)",
                     ),
+                    (
+                        "ix_followups_reminder_owner_id",
+                        "ALTER TABLE followups ADD INDEX ix_followups_reminder_owner_id (reminder_owner_id)",
+                    ),
+                    (
+                        "ix_followups_reminder_owner_status_date",
+                        "ALTER TABLE followups ADD INDEX ix_followups_reminder_owner_status_date (reminder_owner_id, status, followup_date)",
+                    ),
                 ]:
                     if index_name not in fu_indexes:
                         conn.execute(text(index_sql))
@@ -1201,6 +1211,38 @@ async def startup_db_client():
                         print(f"Auto-added missing index '{index_name}' to 'followups' table.")
             except Exception as ex:
                 print(f"Followups column sync check: {ex}")
+
+            # notifications entity attribution for precise, duplicate-free
+            # follow-up reminder dedupe.
+            try:
+                result = conn.execute(text("SHOW COLUMNS FROM notifications"))
+                notif_cols = [row[0] for row in result.fetchall()]
+                missing_notif_cols = {
+                    "entity_type": "VARCHAR(50) NULL",
+                    "entity_id": "INT NULL",
+                }
+                for col_name, col_type in missing_notif_cols.items():
+                    if col_name not in notif_cols:
+                        conn.execute(text(
+                            f"ALTER TABLE notifications ADD COLUMN {col_name} {col_type}"
+                        ))
+                        conn.commit()
+                        print(f"Auto-added missing column '{col_name}' to 'notifications' table.")
+                notif_idx_result = conn.execute(text("SHOW INDEX FROM notifications"))
+                notif_indexes = {row[2] for row in notif_idx_result.fetchall()}
+                if "ix_notifications_user_type_entity" not in notif_indexes:
+                    conn.execute(text(
+                        "ALTER TABLE notifications ADD INDEX "
+                        "ix_notifications_user_type_entity "
+                        "(user_id, notification_type, entity_type, entity_id)"
+                    ))
+                    conn.commit()
+                    print(
+                        "Auto-added missing index "
+                        "'ix_notifications_user_type_entity' to 'notifications' table."
+                    )
+            except Exception as ex:
+                print(f"Notifications column sync check: {ex}")
 
             # History tables must cascade at the database level as well as via
             # the ORM. Existing installations may have been created before the
@@ -1418,6 +1460,24 @@ async def startup_db_client():
             db_backfill.close()
     except Exception as ex:
         print(f"Follow-up department ownership backfill check: {ex}")
+
+    # Capture creator-based reminder ownership for existing follow-ups. Rows
+    # with a creator keep the creator; only creator-less legacy rows fall back
+    # to the assignee.
+    try:
+        from services.followup_reminder_owner_service import (
+            backfill_followup_reminder_owners,
+        )
+
+        db_backfill = SessionLocal()
+        try:
+            updated = backfill_followup_reminder_owners(db_backfill)
+            if updated:
+                print(f"Backfilled reminder ownership for {updated} follow-up(s).")
+        finally:
+            db_backfill.close()
+    except Exception as ex:
+        print(f"Follow-up reminder ownership backfill check: {ex}")
 
     # Backfill immutable activity department snapshots for legacy rows. Rows
     # with no attributable employee remain Admin-only rather than being guessed

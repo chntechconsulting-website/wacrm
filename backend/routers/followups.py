@@ -3,7 +3,7 @@ from fastapi import status as http_status
 from sqlalchemy.orm import Session
 from sqlalchemy import desc, or_
 from typing import List, Optional
-from datetime import datetime, date, time, timedelta
+from datetime import datetime, date, timedelta
 
 from database import get_db
 from models.user import User
@@ -26,7 +26,6 @@ from schemas.followup import (
 )
 from services.auth import get_current_user
 from services.call_interaction_service import get_authorized_call
-from services.notification_service import create_notification
 from services.permission_service import (
     get_authorized_followup_employee_ids,
     is_support_lead_authorized,
@@ -41,7 +40,18 @@ from services.followup_visibility_service import (
     apply_followup_visibility_filter,
     build_followup_ownership,
 )
-from services.business_development_service import ensure_lead_department_access
+from services.followup_reminder_owner_service import (
+    apply_reminder_owner_filter,
+    ensure_followup_reminder_notification,
+    format_display_time,
+    parse_followup_datetime,
+    reminder_owner_employee_id,
+    user_owns_followup_reminder,
+)
+from services.business_development_service import (
+    apply_followup_department_scope,
+    ensure_lead_department_access,
+)
 from services.hierarchy_service import (
     normalize_role,
     ROLE_ADMIN,
@@ -97,6 +107,24 @@ def build_followup_out(f: Followup) -> FollowupOut:
         followup_type=getattr(f, "followup_type", None) or "CALL",
         status=f.status,
         created_by=f.created_by,
+        created_by_name=(
+            f.creator_employee.name if f.creator_employee else None
+        ),
+        reminder_owner_id=reminder_owner_employee_id(f),
+        reminder_owner_name=(
+            f.reminder_owner_employee.name
+            if getattr(f, "reminder_owner_employee", None)
+            else f.creator_employee.name
+            if getattr(f, "creator_employee", None)
+            else f.assigned_employee.name
+            if getattr(f, "assigned_employee", None)
+            else None
+        ),
+        effective_status=(
+            "Overdue"
+            if f.status == "Pending" and f.followup_date < date.today()
+            else f.status
+        ),
         creator_department=f.creator_department,
         assigned_department=f.assigned_department,
         owner_department=f.owner_department,
@@ -152,40 +180,6 @@ def record_followup_history(
     db.add(history)
     return history
 
-def parse_followup_datetime(f_date, f_time_str) -> Optional[datetime]:
-    if not f_date:
-        return None
-    if isinstance(f_date, str):
-        try:
-            f_date = datetime.strptime(f_date, "%Y-%m-%d").date()
-        except Exception:
-            return None
-    time_str = (f_time_str or "").strip()
-    if not time_str:
-        return datetime.combine(f_date, time(10, 0))
-    for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M", "%H:%M:%S", "%I:%M:%S %p"):
-        try:
-            t = datetime.strptime(time_str.upper(), fmt).time()
-            return datetime.combine(f_date, t)
-        except ValueError:
-            pass
-    return datetime.combine(f_date, time(10, 0))
-
-def format_display_time(f_date, f_time_str) -> str:
-    dt = parse_followup_datetime(f_date, f_time_str)
-    if not dt:
-        return str(f_date)
-    today = date.today()
-    tomorrow = today + timedelta(days=1)
-    time_part = dt.strftime("%I:%M %p").lstrip("0")
-    if dt.date() == today:
-        return f"Today, {time_part}"
-    elif dt.date() == tomorrow:
-        return f"Tomorrow, {time_part}"
-    else:
-        return f"{dt.strftime('%b %d')}, {time_part}"
-
-
 # ==============================================================================
 # REMINDER ENDPOINTS (1-Hour Automatic Reminder with Snooze and Dismiss)
 # ==============================================================================
@@ -197,22 +191,27 @@ def get_active_reminders(
     current_user: User = Depends(get_current_user)
 ):
     """
-    Fetch all active 1-hour follow-up reminders for the authenticated user/employee.
-    Triggers automatically when current time is within 1 hour before scheduled follow-up time.
-    Strictly enforces employee role permissions:
-      - EMPLOYEE sees only followups assigned to them.
-      - MANAGER sees followups for themselves and their team.
-      - ADMIN sees authorized pending followups.
+    Fetch active 1-hour reminders created by the authenticated employee.
+
+    Reminder delivery is creator-only. A manager or Admin monitoring the
+    Follow-ups module never consumes, snoozes, or dismisses another employee's
+    reminder, and simply viewing team records does not mark reminders as sent.
     """
+    current_emp = get_employee_for_user(current_user, db)
+    if not current_emp:
+        return []
+
     query = db.query(Followup).join(Lead, Followup.lead_id == Lead.id).filter(
         Followup.status == "Pending",
         Followup.reminder_dismissed == False
     )
-    query = apply_followup_visibility_filter(query, current_user, db)
+    query = apply_reminder_owner_filter(query, current_emp.id)
+    query = apply_followup_department_scope(query, current_user, db)
 
     pending_followups = query.all()
     active_reminders: List[FollowupReminderOut] = []
     now = datetime.now()
+    changed = False
 
     for f in pending_followups:
         scheduled_dt = parse_followup_datetime(f.followup_date, f.followup_time)
@@ -229,25 +228,15 @@ def get_active_reminders(
 
         # Active if now >= 1 hour before scheduled time, up to 24 hours past scheduled time
         if reminder_window_start <= now <= (scheduled_dt + timedelta(hours=24)):
-            # If reminder was not recorded as sent yet, mark it and generate a notification record
+            # Only the creator reaches this queue, so arming the reminder here
+            # can never suppress another employee's notification.
             if not f.reminder_sent:
                 f.reminder_sent = True
                 f.reminder_sent_at = now
-                try:
-                    lead_name = f.lead.name if f.lead else f"Lead #{f.lead_id}"
-                    lead_phone = f.lead.phone if f.lead else "-"
-                    disp_time = format_display_time(f.followup_date, f.followup_time)
-                    create_notification(
-                        db=db,
-                        user_id=current_user.id,
-                        title=f"Follow-up Reminder: {lead_name}",
-                        message=f"Upcoming follow-up with {lead_name} ({lead_phone}) scheduled for {disp_time}. Notes: {f.notes or 'None'}",
-                        notification_type="FOLLOWUP",
-                        link_url=f"/leads?openLeadId={f.lead_id}"
-                    )
-                except Exception as ex:
-                    print(f"Error creating reminder notification record: {ex}")
-                db.commit()
+                if f.reminder_owner_id is None:
+                    f.reminder_owner_id = current_emp.id
+                ensure_followup_reminder_notification(db, f, current_user, now=now)
+                changed = True
 
             active_reminders.append(
                 FollowupReminderOut(
@@ -266,11 +255,26 @@ def get_active_reminders(
                     call_id=getattr(f, "call_id", None),
                     assigned_to=f.assigned_to,
                     assigned_employee_name=f.assigned_employee.name if f.assigned_employee else "-",
+                    created_by=f.created_by,
+                    created_by_name=(
+                        f.creator_employee.name if f.creator_employee else None
+                    ),
+                    reminder_owner_id=reminder_owner_employee_id(f),
+                    reminder_owner_name=(
+                        f.reminder_owner_employee.name
+                        if getattr(f, "reminder_owner_employee", None)
+                        else f.creator_employee.name
+                        if getattr(f, "creator_employee", None)
+                        else None
+                    ),
                     reminder_sent=f.reminder_sent,
                     snoozed_until=f.snoozed_until,
                     reminder_dismissed=f.reminder_dismissed
                 )
             )
+
+    if changed:
+        db.commit()
 
     return active_reminders
 
@@ -284,8 +288,14 @@ def snooze_followup_reminder(
 ):
     """
     Snooze an active reminder for 10, 15, or 30 minutes without modifying the actual follow-up.
+    Only the employee who created the follow-up owns its reminder controls.
     """
     f = get_visible_followup(followup_id, db, current_user)
+    if not user_owns_followup_reminder(db, f, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the follow-up creator can snooze this reminder.",
+        )
 
     mins = snooze_req.minutes if snooze_req.minutes > 0 else 15
     f.snoozed_until = datetime.now() + timedelta(minutes=mins)
@@ -307,8 +317,15 @@ def dismiss_followup_reminder(
 ):
     """
     Dismiss the reminder popup without modifying or deleting the underlying follow-up.
+    Only the creator can dismiss its reminder; manager/admin views never suppress
+    the creator's notification.
     """
     f = get_visible_followup(followup_id, db, current_user)
+    if not user_owns_followup_reminder(db, f, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the follow-up creator can dismiss this reminder.",
+        )
 
     f.reminder_dismissed = True
     db.commit()
@@ -743,6 +760,9 @@ def create_followup(
         followup_type=f_in.followup_type or "CALL",
         status=f_in.status or "Pending",
         created_by=creator_id,
+        # Reminder ownership is resolved once, from the authenticated creator.
+        # Later views, assignments or manager monitoring never change it.
+        reminder_owner_id=creator_id,
         creator_department=ownership["creator_department"],
         assigned_department=ownership["assigned_department"],
         owner_department=ownership["owner_department"],

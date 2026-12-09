@@ -525,6 +525,7 @@ def handle_field_visit_submission(
                 notes=fu_notes,
                 status="Pending",
                 created_by=emp.id,
+                reminder_owner_id=emp.id,
                 reminder_sent=False,
                 reminder_dismissed=False
             )

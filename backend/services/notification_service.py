@@ -10,6 +10,7 @@ from models.followup import Followup
 from models.lead import Lead
 from models.notification import Notification
 from models.user import User
+from services.followup_reminder_owner_service import get_reminder_owner_user
 from services.business_development_service import (
     DEPT_BD,
     bd_lead_clause,
@@ -214,18 +215,27 @@ def sync_notifications_from_real_data(db: Session, user_id: Optional[int] = None
             if f.notes:
                 msg += f" Notes: {f.notes[:80]}"
 
-            assigned_user_id = None
-            if f.assigned_employee and f.assigned_employee.user_id:
-                assigned_user_id = f.assigned_employee.user_id
+            # Follow-up notifications belong only to the employee who created
+            # the follow-up. Managers, Admins and the assignee are not fallback
+            # recipients; they keep read-only monitoring visibility instead.
+            owner_user = get_reminder_owner_user(db, f)
+            if not owner_user or not _can_receive_event(db, owner_user, is_bd_event):
+                continue
 
             for target_id in _scoped_targets(
                 db,
                 user_id,
                 is_bd_event,
-                assigned_user_id,
-                admin_ids=admin_targets[is_bd_event],
+                owner_user.id,
+                admin_ids=set(),
             ):
-                if _notification_exists(db, target_id, title, msg):
+                existing = db.query(Notification.id).filter(
+                    Notification.user_id == target_id,
+                    Notification.notification_type == "FOLLOWUP",
+                    Notification.entity_type == "FOLLOWUP_SCHEDULED",
+                    Notification.entity_id == f.id,
+                ).first()
+                if existing:
                     continue
                 db.add(Notification(
                     user_id=target_id,
@@ -233,6 +243,8 @@ def sync_notifications_from_real_data(db: Session, user_id: Optional[int] = None
                     message=msg,
                     notification_type="FOLLOWUP",
                     link_url="/communication/followups",
+                    entity_type="FOLLOWUP_SCHEDULED",
+                    entity_id=f.id,
                     is_read=False,
                     created_at=f.created_at or datetime.utcnow(),
                 ))

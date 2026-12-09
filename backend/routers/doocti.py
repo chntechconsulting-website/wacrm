@@ -2350,7 +2350,8 @@ def update_lead_from_doocti(
                     priority=f_priority,
                     followup_type=f_type,
                     status="Pending",
-                    created_by=resolved_emp_id or target_fu_emp
+                    created_by=resolved_emp_id or target_fu_emp,
+                    reminder_owner_id=resolved_emp_id or target_fu_emp,
                 )
                 db.add(new_fu)
                 db.flush()

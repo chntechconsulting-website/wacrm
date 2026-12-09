@@ -469,16 +469,29 @@ const Dashboard = () => {
   ];
 
   // Real Follow-up reminders from database, split into overdue / today / later.
-  const followupSummary = stats?.followup_summary || {};
+  // The reminder panel is creator-only; the team-scoped monitoring lists stay
+  // available to the Follow-up Management module.
+  const followupSummary = stats?.reminder_followup_summary || stats?.followup_summary || {};
   const todayIso = new Date(
     new Date().getTime() - new Date().getTimezoneOffset() * 60000
   )
     .toISOString()
     .slice(0, 10);
-  const followupReminders = Array.isArray(stats?.upcoming_followups) ? stats.upcoming_followups : [];
-  const overdueFollowups = Array.isArray(stats?.overdue_followups) ? stats.overdue_followups : [];
-  const todayFollowupItems = Array.isArray(stats?.today_followup_items) && stats.today_followup_items.length > 0
-    ? stats.today_followup_items
+  const followupReminders = Array.isArray(stats?.reminder_upcoming_followups)
+    ? stats.reminder_upcoming_followups
+    : Array.isArray(stats?.upcoming_followups)
+    ? stats.upcoming_followups
+    : [];
+  const overdueFollowups = Array.isArray(stats?.reminder_overdue_followups)
+    ? stats.reminder_overdue_followups
+    : Array.isArray(stats?.overdue_followups)
+    ? stats.overdue_followups
+    : [];
+  const reminderTodayItems = Array.isArray(stats?.reminder_today_followup_items)
+    ? stats.reminder_today_followup_items
+    : null;
+  const todayFollowupItems = reminderTodayItems && reminderTodayItems.length > 0
+    ? reminderTodayItems
     : followupReminders.filter((item) => String(item.followup_date || '').slice(0, 10) === todayIso);
   const todayFollowupCount = Number(
     followupSummary.today ?? stats?.today_followups ?? todayFollowupItems.length

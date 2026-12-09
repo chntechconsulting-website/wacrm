@@ -4376,6 +4376,7 @@ def change_lead_status(
                 priority=followup_priority,
                 status="Pending",
                 created_by=emp_id,
+                reminder_owner_id=emp_id,
                 creator_department=ownership["creator_department"],
                 assigned_department=ownership["assigned_department"],
                 owner_department=ownership["owner_department"],
