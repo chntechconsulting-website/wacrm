@@ -9,7 +9,7 @@ from database import SessionLocal
 from models.user import User
 from models.employee import Employee
 from models.lead import Lead
-from models.followup import Followup
+from models.followup import Followup, FollowupHistory
 from routers.followups import (
     list_followups,
     get_followup,
@@ -110,8 +110,12 @@ class TestFollowupVisibilityAndSecurity(unittest.TestCase):
     def tearDown(self):
         # Delete by primary key as well as marker: some tests legitimately
         # change the notes field, which previously left artifacts behind.
+        created_ids = [self.fu_a.id, self.fu_b.id, self.fu_support.id]
+        self.db.query(FollowupHistory).filter(
+            FollowupHistory.followup_id.in_(created_ids)
+        ).delete(synchronize_session=False)
         self.db.query(Followup).filter(
-            Followup.id.in_([self.fu_a.id, self.fu_b.id, self.fu_support.id])
+            Followup.id.in_(created_ids)
         ).delete(synchronize_session=False)
         self.db.query(Followup).filter(Followup.notes.like("%[TEST-VISIBILITY]%")).delete()
         self.db.commit()

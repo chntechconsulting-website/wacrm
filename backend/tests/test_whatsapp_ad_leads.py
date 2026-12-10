@@ -768,8 +768,8 @@ class WhatsAppAdLeadTests(unittest.TestCase):
     # ------------------------------------------------------------------
     # Assignment
     # ------------------------------------------------------------------
-    def test_ctwa_lead_uses_existing_assignment_configuration(self):
-        _, employee_id = self.create_user_and_employee(
+    def test_ctwa_lead_is_not_generically_auto_assigned(self):
+        self.create_user_and_employee(
             "SALES_EXECUTIVE", "exec.assign", "Assignment Executive"
         )
         db = self.Session()
@@ -796,22 +796,21 @@ class WhatsAppAdLeadTests(unittest.TestCase):
         db = self.Session()
         try:
             lead = db.query(Lead).one()
-            self.assertEqual(lead.assigned_to, employee_id)
-            self.assertEqual(lead.status, "ASSIGNED")
-            self.assertEqual(db.query(LeadAssignment).count(), 1)
-            self.assertTrue(
-                db.query(LeadAssignment).one().assignment_method == "AUTOMATIC"
-            )
+            # Ad leads are never distributed to sales executives.
+            self.assertIsNone(lead.assigned_to)
+            self.assertNotEqual(lead.status, "ASSIGNED")
+            self.assertEqual(db.query(LeadAssignment).count(), 0)
         finally:
             db.close()
 
-    def test_ctwa_lead_prefers_dedicated_whatsapp_owner(self):
-        # The dedicated owner must win over the normal least-assigned pick.
-        self.create_user_and_employee(
+    def test_ctwa_lead_prefers_dedicated_whatsapp_ads_manager(self):
+        # The Ads manager must win over both the general WhatsApp owner and
+        # the normal least-assigned pick.
+        _, whatsapp_owner_id = self.create_user_and_employee(
             "SALES_EXECUTIVE", "exec.normal", "Normal Executive"
         )
-        _, owner_id = self.create_user_and_employee(
-            "SALES_MANAGER", "gowtham.owner", "Gowtham"
+        _, ads_manager_id = self.create_user_and_employee(
+            "SALES_MANAGER", "gowtham.ads.manager", "Gowtham"
         )
         db = self.Session()
         try:
@@ -822,7 +821,8 @@ class WhatsAppAdLeadTests(unittest.TestCase):
                     waiting_time_minutes=60,
                     assignment_method="LEAST_ASSIGNED",
                     eligible_roles="SALES_EXECUTIVE,SALES_MANAGER",
-                    whatsapp_assignee_id=owner_id,
+                    whatsapp_assignee_id=whatsapp_owner_id,
+                    whatsapp_ads_assignee_id=ads_manager_id,
                     working_hours_enabled=False,
                     working_hours_start="09:00",
                     working_hours_end="18:00",
@@ -838,8 +838,11 @@ class WhatsAppAdLeadTests(unittest.TestCase):
         db = self.Session()
         try:
             lead = db.query(Lead).one()
-            self.assertEqual(lead.assigned_to, owner_id)
+            self.assertEqual(lead.assigned_to, ads_manager_id)
             self.assertEqual(lead.status, "ASSIGNED")
+            assignment = db.query(LeadAssignment).one()
+            self.assertEqual(assignment.assigned_to, ads_manager_id)
+            self.assertIn("WhatsApp Ads lead manager", assignment.notes)
         finally:
             db.close()
 

@@ -572,12 +572,24 @@ class MobileSimCallManager(
                 result.success(null)
                 return
             }
+            // The shared-file payload must carry the same duration metadata as
+            // the document-picker path. Without it the upload queue rejects the
+            // file as "metadata incomplete" before it ever reaches the API.
+            var durationMs = json.optLong("durationMs", 0L)
+            if (durationMs <= 0L) {
+                durationMs = try {
+                    verifyPlayableAudio(file)
+                } catch (_: Exception) {
+                    0L
+                }
+            }
             result.success(
                 mapOf(
                     "path" to file.absolutePath,
                     "name" to json.optString("name", file.name),
                     "size" to file.length(),
                     "mimeType" to json.optString("mimeType", "audio/*"),
+                    "durationMs" to durationMs,
                 ),
             )
         } catch (_: Exception) {

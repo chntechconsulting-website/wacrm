@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, ForeignKey, Index
+from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, ForeignKey, Index, JSON
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
@@ -27,6 +27,13 @@ class Notification(TenantMixin, Base):
     # share the same lead/title.
     entity_type = Column(String(50), nullable=True)
     entity_id = Column(Integer, nullable=True)
+    # Immutable snapshot for popup-style notifications. Lead assignment
+    # popups read the lead/assigner details captured at assignment time so a
+    # later lead edit cannot change what the assignee was told.
+    event_data = Column(JSON, nullable=True)
+    # One-time popup delivery. This is intentionally separate from is_read:
+    # dismissing a popup must not mark the notification read in the centre.
+    popup_delivered_at = Column(DateTime, nullable=True)
     is_read = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 

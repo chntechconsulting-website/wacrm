@@ -23,7 +23,7 @@ import models  # noqa: F401 - registers every model on Base.metadata
 from database import Base
 from models.activity import LeadActivity
 from models.employee import Employee
-from models.followup import Followup
+from models.followup import Followup, FollowupHistory
 from models.lead import Lead, LeadStatusHistory
 from models.user import User
 from routers.leads import change_lead_status
@@ -181,6 +181,48 @@ class LeadStatusFollowupTests(unittest.TestCase):
         activity_types = [activity.activity_type for activity in activities]
         self.assertIn("STATUS_CHANGED", activity_types)
         self.assertIn("FOLLOW_UP_SCHEDULED", activity_types)
+
+    def test_repeated_status_change_reschedules_instead_of_duplicating(self):
+        first_date = date.today() + timedelta(days=2)
+        second_date = date.today() + timedelta(days=4)
+
+        self._change(
+            "CONTACTED",
+            followup_date=first_date,
+            followup_time="11:30 AM",
+            followup_priority="HIGH",
+            followup_notes="First schedule",
+        )
+        self._change(
+            "QUALIFIED",
+            followup_date=second_date,
+            followup_time="04:15 PM",
+            followup_priority="LOW",
+            followup_notes="Revised schedule",
+        )
+
+        followups = (
+            self.db.query(Followup)
+            .filter(Followup.lead_id == self.lead.id)
+            .all()
+        )
+        self.assertEqual(len(followups), 1)
+        followup = followups[0]
+        self.assertEqual(followup.followup_date, second_date)
+        self.assertEqual(followup.followup_time, "04:15 PM")
+        self.assertEqual(followup.priority, "LOW")
+        self.assertEqual(followup.notes, "Revised schedule")
+        self.assertEqual(followup.status, "Pending")
+        self.assertFalse(followup.reminder_sent)
+
+        actions = [
+            row.action
+            for row in self.db.query(FollowupHistory)
+            .filter(FollowupHistory.followup_id == followup.id)
+            .order_by(FollowupHistory.id.asc())
+            .all()
+        ]
+        self.assertEqual(actions, ["CREATED", "RESCHEDULED"])
 
     def test_terminal_status_is_exempt(self):
         result = self._change("LOST")

@@ -20,6 +20,7 @@ if BACKEND_DIR not in sys.path:
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from fastapi import HTTPException
 
 import models  # noqa: F401 - registers every model on Base.metadata
 from database import Base
@@ -100,6 +101,7 @@ class AutoLeadAssignmentTests(unittest.TestCase):
         waiting_time_minutes=0,
         assignment_method="LEAST_ASSIGNED",
         whatsapp_assignee_id=None,
+        whatsapp_ads_assignee_id=None,
     ):
         self.db.query(AutoAssignConfig).delete()
         config = AutoAssignConfig(
@@ -109,6 +111,7 @@ class AutoLeadAssignmentTests(unittest.TestCase):
             assignment_method=assignment_method,
             eligible_roles=eligible_roles,
             whatsapp_assignee_id=whatsapp_assignee_id,
+            whatsapp_ads_assignee_id=whatsapp_ads_assignee_id,
             working_hours_enabled=False,
             working_hours_start="00:00",
             working_hours_end="23:59",
@@ -555,6 +558,171 @@ class AutoLeadAssignmentTests(unittest.TestCase):
         self.db.refresh(website_lead)
         self.assertEqual(whatsapp_lead.assigned_to, owner.id)
         self.assertEqual(website_lead.assigned_to, other.id)
+
+    # ------------------------------------------------------------------
+    # WhatsApp Ads leads: manager-only, never generic auto-assignment
+    # ------------------------------------------------------------------
+    def test_whatsapp_ad_lead_is_not_generically_auto_assigned(self):
+        self._make_employee("auto_ads_exec", "SALES_EXECUTIVE")
+        self._make_config(
+            "SALES_EXECUTIVE,SALES_MANAGER",
+            enabled=True,
+            waiting_time_minutes=0,
+        )
+        lead = self._make_lead(
+            status="NEW LEAD", age_minutes=120, source="WHATSAPP_ADS"
+        )
+
+        assignee = assign_lead_immediately(self.db, lead)
+        self.db.commit()
+
+        self.assertIsNone(assignee)
+        self.db.refresh(lead)
+        self.assertIsNone(lead.assigned_to)
+        self.assertEqual(
+            self.db.query(LeadAssignment)
+            .filter(LeadAssignment.lead_id == lead.id)
+            .count(),
+            0,
+        )
+
+    def test_scheduler_never_generically_assigns_whatsapp_ad_leads(self):
+        exec_emp = self._make_employee("auto_ads_sched_exec", "SALES_EXECUTIVE")
+        self._make_config(
+            "SALES_EXECUTIVE,SALES_MANAGER",
+            enabled=True,
+            waiting_time_minutes=0,
+        )
+        ad_lead = self._make_lead(
+            status="NEW LEAD", age_minutes=120, source="WHATSAPP_ADS"
+        )
+        website_lead = self._make_lead(
+            status="NEW LEAD", age_minutes=120, source="WEBSITE"
+        )
+
+        assigned_count = auto_assign_pending_leads(self.db)
+
+        self.assertEqual(assigned_count, 1)
+        self.db.refresh(ad_lead)
+        self.db.refresh(website_lead)
+        self.assertIsNone(ad_lead.assigned_to)
+        self.assertEqual(website_lead.assigned_to, exec_emp.id)
+
+    def test_dedicated_whatsapp_ads_owner_receives_ad_leads_only(self):
+        whatsapp_owner = self._make_employee(
+            "auto_ads_ws_owner", "SALES_EXECUTIVE"
+        )
+        ads_manager = self._make_employee(
+            "auto_ads_manager", "SALES_MANAGER"
+        )
+        self._make_config(
+            "SALES_EXECUTIVE,SALES_MANAGER",
+            enabled=False,
+            whatsapp_assignee_id=whatsapp_owner.id,
+            whatsapp_ads_assignee_id=ads_manager.id,
+        )
+
+        ad_lead = self._make_lead(
+            status="NEW LEAD", age_minutes=0, source="WHATSAPP_ADS"
+        )
+        whatsapp_lead = self._make_lead(
+            status="NEW LEAD", age_minutes=0, source="WHATSAPP"
+        )
+
+        ad_assignee = assign_lead_immediately(self.db, ad_lead)
+        whatsapp_assignee = assign_lead_immediately(self.db, whatsapp_lead)
+        self.db.commit()
+
+        self.assertEqual(ad_assignee.id, ads_manager.id)
+        self.assertEqual(whatsapp_assignee.id, whatsapp_owner.id)
+        self.db.refresh(ad_lead)
+        self.assertEqual(ad_lead.assigned_to, ads_manager.id)
+
+    def test_dedicated_whatsapp_owner_does_not_take_ad_leads_when_executive(self):
+        whatsapp_owner = self._make_employee(
+            "auto_ads_exec_owner", "SALES_EXECUTIVE"
+        )
+        self._make_config(
+            "SALES_EXECUTIVE,SALES_MANAGER",
+            whatsapp_assignee_id=whatsapp_owner.id,
+        )
+        lead = self._make_lead(
+            status="NEW LEAD", age_minutes=0, source="WHATSAPP_ADS"
+        )
+
+        assignee = assign_lead_immediately(self.db, lead)
+        self.db.commit()
+
+        self.assertIsNone(assignee)
+        self.db.refresh(lead)
+        self.assertIsNone(lead.assigned_to)
+
+    def test_scheduler_routes_ad_leads_to_dedicated_manager(self):
+        self._make_employee("auto_ads_sched_exec2", "SALES_EXECUTIVE")
+        ads_manager = self._make_employee(
+            "auto_ads_sched_manager", "SALES_MANAGER"
+        )
+        self._make_config(
+            "SALES_EXECUTIVE,SALES_MANAGER",
+            waiting_time_minutes=0,
+            whatsapp_ads_assignee_id=ads_manager.id,
+        )
+        ad_lead = self._make_lead(
+            status="NEW LEAD", age_minutes=120, source="WHATSAPP_ADS"
+        )
+
+        assigned_count = auto_assign_pending_leads(self.db)
+
+        self.assertEqual(assigned_count, 1)
+        self.db.refresh(ad_lead)
+        self.assertEqual(ad_lead.assigned_to, ads_manager.id)
+        assignment = (
+            self.db.query(LeadAssignment)
+            .filter(LeadAssignment.lead_id == ad_lead.id)
+            .one()
+        )
+        self.assertIn("WhatsApp Ads lead manager", assignment.notes)
+
+    def test_update_endpoint_requires_ads_owner_to_be_manager(self):
+        admin = User(
+            username="auto_ads_admin",
+            hashed_password="not-used-in-tests",
+            role="ADMIN",
+            is_active=True,
+        )
+        self.db.add(admin)
+        self.db.commit()
+        self.db.refresh(admin)
+        executive = self._make_employee("auto_ads_bad_owner", "SALES_EXECUTIVE")
+        manager = self._make_employee("auto_ads_good_owner", "SALES_MANAGER")
+
+        def payload(owner_id):
+            return AutoAssignConfigUpdate(
+                enabled=True,
+                waiting_time_minutes=60,
+                assignment_method="LEAST_ASSIGNED",
+                eligible_roles="SALES_EXECUTIVE,SALES_MANAGER",
+                whatsapp_ads_assignee_id=owner_id,
+                working_hours_enabled=False,
+                working_hours_start="09:00",
+                working_hours_end="18:00",
+            )
+
+        with self.assertRaises(HTTPException) as ctx:
+            update_auto_assign_config(
+                config_in=payload(executive.id),
+                db=self.db,
+                current_user=admin,
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        updated = update_auto_assign_config(
+            config_in=payload(manager.id),
+            db=self.db,
+            current_user=admin,
+        )
+        self.assertEqual(updated.whatsapp_ads_assignee_id, manager.id)
+        self.assertEqual(updated.whatsapp_ads_assignee_name, manager.name)
 
 
 if __name__ == "__main__":

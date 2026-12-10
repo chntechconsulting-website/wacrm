@@ -219,4 +219,8 @@ class ApiEndpoints {
       '$apiPrefix/notifications/mark-all-read';
   static String get clearAllNotifications =>
       '$apiPrefix/notifications/clear-all';
+  static String get claimNextLeadAssignmentPopup =>
+      '$apiPrefix/notifications/lead-assignment/claim-next';
+  static String claimLeadAssignmentPopup(int notificationId) =>
+      '$apiPrefix/notifications/lead-assignment/$notificationId/claim';
 }

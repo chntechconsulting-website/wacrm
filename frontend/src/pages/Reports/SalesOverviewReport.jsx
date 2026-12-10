@@ -492,7 +492,6 @@ const SalesOverviewReport = () => {
             <input
               type="date"
               className="so-filter-select"
-              style={{ padding: '6px 10px' }}
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
             />
@@ -503,7 +502,6 @@ const SalesOverviewReport = () => {
             <input
               type="date"
               className="so-filter-select"
-              style={{ padding: '6px 10px' }}
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
             />

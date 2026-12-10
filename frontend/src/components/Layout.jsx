@@ -8,6 +8,7 @@ import CallCompletionDispositionModal from './Dialer/CallCompletionDispositionMo
 import FollowupReminderCard from './FollowupReminder/FollowupReminderCard';
 import IncomingCallSupportPanel from './Support/IncomingCallSupportPanel';
 import PaymentConfirmedWonModal from './Sales/PaymentConfirmedWonModal';
+import LeadAssignmentPopup from './Notifications/LeadAssignmentPopup';
 import { Menu, Building2, PhoneIncoming, X, ArrowRight, Bell } from 'lucide-react';
 import API from '../services/api';
 import {
@@ -566,6 +567,9 @@ const Layout = () => {
 
           {/* Persistent Sales action popup for a Finance-confirmed WON deal */}
           <PaymentConfirmedWonModal />
+
+          {/* One-time popup for the employee receiving a lead assignment */}
+          <LeadAssignmentPopup />
 
           {/* Mandatory Product Classification & Call Completion Disposition Modal */}
           <CallCompletionDispositionModal

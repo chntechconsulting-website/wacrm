@@ -255,6 +255,12 @@ class AutoAssignConfig(TenantMixin, Base):
     # When set, every new WhatsApp / WhatsApp Ads lead is routed to this
     # employee instead of the auto-assignment strategy above.
     whatsapp_assignee_id = Column(Integer, ForeignKey("employees.id"), nullable=True)
+    # Click-to-WhatsApp ad leads are never auto-distributed to sales
+    # executives. When set, they go only to this manager. When empty, they stay
+    # unassigned until a manager assigns them manually.
+    whatsapp_ads_assignee_id = Column(
+        Integer, ForeignKey("employees.id"), nullable=True
+    )
     working_hours_enabled = Column(Boolean, default=False, nullable=False)
     working_hours_start = Column(String(10), default="09:00", nullable=False)
     working_hours_end = Column(String(10), default="18:00", nullable=False)
@@ -263,7 +269,18 @@ class AutoAssignConfig(TenantMixin, Base):
     whatsapp_assignee = relationship(
         "Employee", foreign_keys=[whatsapp_assignee_id]
     )
+    whatsapp_ads_assignee = relationship(
+        "Employee", foreign_keys=[whatsapp_ads_assignee_id]
+    )
 
     @property
     def whatsapp_assignee_name(self) -> Optional[str]:
         return self.whatsapp_assignee.name if self.whatsapp_assignee else None
+
+    @property
+    def whatsapp_ads_assignee_name(self) -> Optional[str]:
+        return (
+            self.whatsapp_ads_assignee.name
+            if self.whatsapp_ads_assignee
+            else None
+        )

@@ -53,6 +53,7 @@ const SettingsPage = () => {
     assignment_method: 'LEAST_ASSIGNED',
     eligible_roles: 'SALES_EXECUTIVE,SALES_MANAGER',
     whatsapp_assignee_id: null,
+    whatsapp_ads_assignee_id: null,
     working_hours_enabled: false,
     working_hours_start: '09:00',
     working_hours_end: '18:00'
@@ -62,6 +63,10 @@ const SettingsPage = () => {
   const [autoConfigSuccess, setAutoConfigSuccess] = useState('');
   const [autoConfigError, setAutoConfigError] = useState('');
   const [assignableEmployees, setAssignableEmployees] = useState([]);
+  const managerEmployees = assignableEmployees.filter((emp) => {
+    const role = String(emp.role || '').trim().toUpperCase();
+    return role === 'SALES_MANAGER' || role === 'MANAGER';
+  });
 
   const [generalSettings, setGeneralSettings] = useState({
     companyName: 'WaCRM Solutions Ltd',
@@ -661,8 +666,8 @@ const SettingsPage = () => {
                   WhatsApp Lead Owner (Dedicated)
                 </label>
                 <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '0 0 14px 0' }}>
-                  Route every new WhatsApp chat and WhatsApp Ads lead directly to one employee. This overrides the
-                  waiting time, strategy, and working-hours rules above for WhatsApp leads only.
+                  Route every new WhatsApp chat directly to one employee. If that employee is a Sales Manager,
+                  they also receive WhatsApp Ads leads. Ad leads are never assigned to sales executives.
                 </p>
 
                 <select
@@ -693,7 +698,49 @@ const SettingsPage = () => {
                 )}
               </div>
 
-              {/* 6. WORKING HOURS CONSTRAINT */}
+              {/* 6. DEDICATED WHATSAPP ADS LEAD OWNER (MANAGER ONLY) */}
+              <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
+                <label style={{ fontSize: '0.92rem', fontWeight: '700', color: '#0f172a', marginBottom: '4px', display: 'block' }}>
+                  WhatsApp Ads Lead Owner (Manager Only)
+                </label>
+                <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '0 0 14px 0' }}>
+                  Click-to-WhatsApp ad leads are never auto-distributed to sales executives. Select the manager who
+                  should receive them, or leave this empty so ad leads stay unassigned for a manager to assign manually.
+                </p>
+
+                <select
+                  disabled={currentUser?.role !== 'ADMIN'}
+                  value={autoAssignConfig.whatsapp_ads_assignee_id ?? ''}
+                  onChange={(e) => setAutoAssignConfig({
+                    ...autoAssignConfig,
+                    whatsapp_ads_assignee_id: e.target.value ? parseInt(e.target.value, 10) : null,
+                  })}
+                  style={{
+                    width: '100%',
+                    maxWidth: '440px',
+                    cursor: currentUser?.role === 'ADMIN' ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  <option value="">No Ads manager — leave ad leads unassigned</option>
+                  {managerEmployees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name} ({emp.role})
+                    </option>
+                  ))}
+                </select>
+
+                {autoAssignConfig.whatsapp_ads_assignee_id ? (
+                  <p style={{ fontSize: '0.78rem', color: '#15803d', margin: '10px 0 0 0', fontWeight: 600 }}>
+                    New WhatsApp Ads leads will be assigned only to this manager, even when auto-assignment is disabled.
+                  </p>
+                ) : (
+                  <p style={{ fontSize: '0.78rem', color: '#b45309', margin: '10px 0 0 0', fontWeight: 600 }}>
+                    With no Ads manager selected, new WhatsApp Ads leads will not be auto-assigned to anyone.
+                  </p>
+                )}
+              </div>
+
+              {/* 7. WORKING HOURS CONSTRAINT */}
               <div style={{ background: '#f8fafc', padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
                   <div>

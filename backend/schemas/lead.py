@@ -353,6 +353,9 @@ class AutoAssignConfigBase(BaseModel):
     eligible_roles: str = "SALES_EXECUTIVE,SALES_MANAGER"
     # Optional dedicated owner for every new WhatsApp / WhatsApp Ads lead.
     whatsapp_assignee_id: Optional[int] = None
+    # Manager who receives Click-to-WhatsApp ad leads. Ad leads are never
+    # auto-distributed to sales executives, even when this is empty.
+    whatsapp_ads_assignee_id: Optional[int] = None
     working_hours_enabled: bool = False
     working_hours_start: str = "09:00"
     working_hours_end: str = "18:00"
@@ -360,6 +363,7 @@ class AutoAssignConfigBase(BaseModel):
 class AutoAssignConfigOut(AutoAssignConfigBase):
     id: int
     whatsapp_assignee_name: Optional[str] = None
+    whatsapp_ads_assignee_name: Optional[str] = None
     updated_at: datetime
 
     class Config:

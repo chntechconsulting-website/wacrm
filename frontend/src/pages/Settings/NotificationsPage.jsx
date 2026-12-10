@@ -6,6 +6,7 @@ import {
   Trash2, 
   Clock, 
   UserPlus, 
+  UserCheck,
   Calendar, 
   PhoneCall,
   Info,
@@ -18,6 +19,14 @@ import API from '../../services/api';
 
 const getTypeConfig = (type) => {
   switch (type?.toUpperCase()) {
+    case 'LEAD_ASSIGNMENT':
+      return {
+        label: 'Lead Assigned',
+        icon: UserCheck,
+        color: '#4f46e5',
+        bgColor: '#eef2ff',
+        borderColor: '#c7d2fe'
+      };
     case 'LEAD':
       return {
         label: 'New Lead',
@@ -330,6 +339,7 @@ const NotificationsPage = () => {
           >
             <option value="ALL">All Categories</option>
             <option value="TRIAL_EXPIRY">Trial Expiry Reminders</option>
+            <option value="LEAD_ASSIGNMENT">Lead Assignments</option>
             <option value="LEAD">Leads Only</option>
             <option value="FOLLOWUP">Follow-ups Only</option>
             <option value="CALL">Call Logs Only</option>

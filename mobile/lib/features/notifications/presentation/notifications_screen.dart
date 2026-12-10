@@ -70,6 +70,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                         separatorBuilder: (_, __) => const SizedBox(height: 10),
                         itemBuilder: (context, index) {
                           final n = notifications[index];
+                          final isLeadAssignment =
+                              (n.type ?? '').toUpperCase() ==
+                              'LEAD_ASSIGNMENT';
 
                           return WacrmCard(
                             onTap: () {
@@ -92,7 +95,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                     shape: BoxShape.circle,
                                   ),
                                   child: Icon(
-                                    Icons.notifications_rounded,
+                                    isLeadAssignment
+                                        ? Icons.person_add_alt_1_rounded
+                                        : Icons.notifications_rounded,
                                     color: n.isRead ? AppColors.textLight : AppColors.primary,
                                     size: 18,
                                   ),

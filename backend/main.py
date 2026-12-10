@@ -59,6 +59,7 @@ from routers import (
     delete_requests,
     activities,
     notifications,
+    notification_ws,
     workflow,
     roles,
     doocti,
@@ -351,6 +352,9 @@ app.include_router(delete_requests.router, prefix=settings.API_V1_STR)
 app.include_router(activities.router, prefix=settings.API_V1_STR)
 app.include_router(activities.router)  # Allow direct /api/activities endpoint
 app.include_router(notifications.router, prefix=settings.API_V1_STR)
+# Browser notification sockets live at /ws/notifications (no /api prefix, so
+# existing nginx/Vite /ws proxies work unchanged).
+app.include_router(notification_ws.router)
 app.include_router(meta_webhook_router, prefix=settings.API_V1_STR)
 app.include_router(website_lead_router, prefix=settings.API_V1_STR)
 app.include_router(whatsapp_webhook_router, prefix=settings.API_V1_STR)
@@ -481,6 +485,15 @@ async def startup_db_client():
     # This MUST stay async: Starlette runs sync startup handlers in a worker
     # thread, where asyncio.create_task() raises "no running event loop" and
     # silently skips every background scheduler (recording sync included).
+    # Sync request handlers publish notification hints onto this loop.
+    try:
+        import asyncio
+        from services.notification_ws_manager import notification_ws_manager
+
+        notification_ws_manager.bind_loop(asyncio.get_running_loop())
+    except Exception as ex:
+        print(f"Notification WebSocket manager bind skipped: {ex}")
+
     # Initialize Database Tables
     try:
         Base.metadata.create_all(bind=engine)
@@ -987,6 +1000,16 @@ async def startup_db_client():
                         "Auto-added missing column 'whatsapp_assignee_id' "
                         "to 'auto_assign_configs'."
                     )
+                if "whatsapp_ads_assignee_id" not in aac_cols:
+                    conn.execute(text(
+                        "ALTER TABLE auto_assign_configs "
+                        "ADD COLUMN whatsapp_ads_assignee_id INT NULL"
+                    ))
+                    conn.commit()
+                    print(
+                        "Auto-added missing column 'whatsapp_ads_assignee_id' "
+                        "to 'auto_assign_configs'."
+                    )
             except Exception as ex:
                 print(f"Auto-assign config column sync check: {ex}")
 
@@ -1220,6 +1243,8 @@ async def startup_db_client():
                 missing_notif_cols = {
                     "entity_type": "VARCHAR(50) NULL",
                     "entity_id": "INT NULL",
+                    "event_data": "JSON NULL",
+                    "popup_delivered_at": "DATETIME NULL",
                 }
                 for col_name, col_type in missing_notif_cols.items():
                     if col_name not in notif_cols:

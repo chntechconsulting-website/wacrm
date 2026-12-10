@@ -473,10 +473,16 @@ actually been observed with a real enquiry.
   lead is still usable.
 - The resolver intentionally retries only `PENDING` rows; `FAILED` rows need a
   manual retry.
+- Click-to-WhatsApp ad leads are **never auto-distributed to sales
+  executives**. They are routed only to the Sales Manager selected as the
+  **WhatsApp Ads Lead Owner** in Settings. When no Ads manager is selected, ad
+  leads stay unassigned for manual manager assignment. A Sales Manager
+  configured as the general **WhatsApp Lead Owner** also receives ad leads; an
+  executive in that field does not.
 - Immediate assignment honors the existing enabled flag, working hours,
   eligible roles, and assignment method, but does not wait for
   `waiting_time_minutes`. Production `eligible_roles` may need to include the
-  actual sales roles.
+  actual sales roles. This generic strategy never applies to ad leads.
 - `/webhook/whatsapp` is only directly reachable on the backend port unless
   nginx is changed; use `/api/webhook/whatsapp` with the current proxy.
 - Coexistence onboarding is implemented but remains gated behind

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -15,8 +17,13 @@ import '../dashboard/presentation/admin_dashboard_screen.dart';
 import '../dashboard/presentation/dashboard_screen.dart';
 import '../followups/presentation/followups_list_screen.dart';
 import '../followups/providers/followups_provider.dart';
+import '../leads/data/leads_repository.dart';
 import '../leads/presentation/lead_create_edit_screen.dart';
+import '../leads/presentation/lead_detail_screen.dart';
 import '../leads/presentation/leads_list_screen.dart';
+import '../notifications/data/notifications_repository.dart';
+import '../notifications/models/lead_assignment_popup_model.dart';
+import '../notifications/presentation/lead_assignment_popup_dialog.dart';
 import '../notifications/providers/notifications_provider.dart';
 import '../settings/presentation/settings_screen.dart';
 import '../support/presentation/support_customers_screen.dart';
@@ -40,29 +47,132 @@ class MainNavigationShell extends StatefulWidget {
 
 class MainNavigationShellState extends State<MainNavigationShell>
     with WidgetsBindingObserver {
+  static const Duration _leadPopupPollInterval = Duration(seconds: 15);
+
+  final NotificationsRepository _notificationsRepository =
+      NotificationsRepository();
+  final LeadsRepository _leadsRepository = LeadsRepository();
+
   int _currentIndex = 0;
+  Timer? _leadPopupTimer;
+  bool _checkingLeadPopup = false;
+  bool _showingLeadPopup = false;
+  bool _isAppResumed = true;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       context.read<NotificationsProvider>().fetchNotifications();
       _attachMobileSimCallSync();
       _runDeviceSync();
+      _startLeadPopupPolling();
     });
   }
 
   @override
   void dispose() {
+    _leadPopupTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _runDeviceSync();
+    _isAppResumed = state == AppLifecycleState.resumed;
+    if (!_isAppResumed) return;
+    _runDeviceSync();
+    context.read<NotificationsProvider>().fetchNotifications(
+      showLoading: false,
+    );
+    _checkLeadAssignmentPopup();
+  }
+
+  /// Polls for assignment popups while the shell is visible. The backend
+  /// atomically claims each notification, so polling (or a resume after being
+  /// offline) can never show the same assignment twice.
+  void _startLeadPopupPolling() {
+    _leadPopupTimer?.cancel();
+    _leadPopupTimer = Timer.periodic(
+      _leadPopupPollInterval,
+      (_) => _checkLeadAssignmentPopup(),
+    );
+    _checkLeadAssignmentPopup();
+  }
+
+  Future<void> _checkLeadAssignmentPopup() async {
+    if (!mounted || _checkingLeadPopup || _showingLeadPopup || !_isAppResumed) {
+      return;
+    }
+    if (context.read<AuthProvider>().currentUser == null) return;
+
+    _checkingLeadPopup = true;
+    try {
+      while (mounted && _isAppResumed) {
+        // Claim only while the main shell is the top route, so a notification
+        // is not popped over a screen or dialog the user is working in.
+        final route = ModalRoute.of(context);
+        if (route != null && !route.isCurrent) return;
+
+        LeadAssignmentPopupModel? claimed;
+        try {
+          claimed = await _notificationsRepository
+              .claimNextLeadAssignmentPopup();
+        } catch (_) {
+          // Network hiccup; the queue stays intact and the timer retries.
+          return;
+        }
+        if (!mounted || !_isAppResumed) return;
+        if (claimed == null) return;
+
+        final popup = claimed;
+        _showingLeadPopup = true;
+        // Keep the Notification Center badge current without delaying the
+        // popup; the notification itself stays unread until the user opens it.
+        unawaited(
+          context.read<NotificationsProvider>().fetchNotifications(
+            showLoading: false,
+          ),
+        );
+
+        final action = await showDialog<String>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => LeadAssignmentPopupDialog(popup: popup),
+        );
+        _showingLeadPopup = false;
+        if (!mounted) return;
+
+        if (action == 'view') {
+          await _openAssignedLead(popup.leadId);
+          if (!mounted) return;
+        }
+      }
+    } finally {
+      _checkingLeadPopup = false;
+    }
+  }
+
+  Future<void> _openAssignedLead(int? leadId) async {
+    if (leadId == null) return;
+    try {
+      final lead = await _leadsRepository.getLeadById(leadId);
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => LeadDetailScreen(lead: lead)),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not open the assigned lead. Please try again from Leads.',
+          ),
+          backgroundColor: Color(0xFFE5252A),
+        ),
+      );
     }
   }
 

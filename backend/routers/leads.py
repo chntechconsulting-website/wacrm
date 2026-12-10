@@ -24,7 +24,7 @@ from models.excel_import import ExcelImportBatch
 from models.audit_log import AuditLog
 from models.activity import LeadActivity
 from models.customer import Customer
-from models.followup import Followup
+from models.followup import Followup, FollowupHistory
 from models.call_log import CallLog
 
 from schemas.lead import (
@@ -74,6 +74,11 @@ from services.channel_partner_sync import (
     sync_channel_partner_status_for_lead,
     validate_channel_partner_status_change,
     validate_channel_partner_transition,
+)
+from services.lead_assignment_notification_service import (
+    create_lead_assignment_notification,
+    publish_lead_assignment_signal,
+    suppress_pending_assignment_popups,
 )
 from services.purchase_details_service import build_support_purchase_details
 from services.support_service import (
@@ -4126,9 +4131,12 @@ def bulk_assign_leads(
     assigner_id = current_emp.id if current_emp else None
     assigner_name = current_emp.name if current_emp else current_user.username
     now = datetime.utcnow()
+    popup_signals = []
 
     for lead in leads:
-        prev_emp_name = lead.assigned_employee.name if lead.assigned_employee else "Unassigned"
+        previous_employee = lead.assigned_employee
+        previous_assignee_id = lead.assigned_to
+        prev_emp_name = previous_employee.name if previous_employee else "Unassigned"
         lead.assigned_to = target_emp.id
         lead.assigned_by = assigner_id
         lead.assigned_at = now
@@ -4136,14 +4144,43 @@ def bulk_assign_leads(
         if normalize_lead_status(lead.status) == STATUS_NEW:
             lead.status = "ASSIGNED"
 
-        db.add(LeadAssignment(
+        assignment_record = LeadAssignment(
             lead_id=lead.id,
             assigned_to=target_emp.id,
             assigned_by=assigner_id,
             assigned_at=now,
             assignment_method="MANUAL",
             notes=f"Bulk assigned by {assigner_name}"
-        ))
+        )
+        db.add(assignment_record)
+        # The assignment id is the duplicate-safe notification event key.
+        db.flush()
+
+        notification = create_lead_assignment_notification(
+            db,
+            lead=lead,
+            assignment=assignment_record,
+            assigner_name=assigner_name,
+            previous_assignee_id=previous_assignee_id,
+            is_bulk=True,
+        )
+        if notification is not None:
+            popup_signals.append((notification.user_id, notification.id))
+
+        if (
+            previous_assignee_id
+            and previous_assignee_id != target_emp.id
+            and previous_employee
+            and previous_employee.user_id
+        ):
+            # The previous owner must not receive a popup for a lead that has
+            # already moved to somebody else.
+            suppress_pending_assignment_popups(
+                db,
+                lead_id=lead.id,
+                user_id=previous_employee.user_id,
+            )
+
         log_lead_activity(
             db=db,
             lead_id=lead.id,
@@ -4153,6 +4190,11 @@ def bulk_assign_leads(
         )
 
     db.commit()
+
+    # Persisted first, real-time hint second. A dropped signal is recovered by
+    # the client's claim-next polling path.
+    for user_id, notification_id in popup_signals:
+        publish_lead_assignment_signal(user_id, notification_id)
 
     log_audit(
         db=db,
@@ -4207,11 +4249,14 @@ def assign_lead(
     assigner_id = current_emp.id if current_emp else None
     assigner_name = current_emp.name if current_emp else current_user.username
 
-    prev_emp_name = lead.assigned_employee.name if lead.assigned_employee else "Unassigned"
+    previous_employee = lead.assigned_employee
+    previous_assignee_id = lead.assigned_to
+    prev_emp_name = previous_employee.name if previous_employee else "Unassigned"
+    now = datetime.utcnow()
 
     lead.assigned_to = target_emp.id
     lead.assigned_by = assigner_id
-    lead.assigned_at = datetime.utcnow()
+    lead.assigned_at = now
 
     if normalize_lead_status(lead.status) == STATUS_NEW:
         lead.status = "ASSIGNED"
@@ -4220,11 +4265,40 @@ def assign_lead(
         lead_id=lead.id,
         assigned_to=target_emp.id,
         assigned_by=assigner_id,
-        assigned_at=datetime.utcnow(),
+        assigned_at=now,
         assignment_method="MANUAL",
         notes=f"Manually assigned by {assigner_name}"
     )
     db.add(assignment_record)
+    # The assignment id is the duplicate-safe notification event key.
+    db.flush()
+
+    notification = create_lead_assignment_notification(
+        db,
+        lead=lead,
+        assignment=assignment_record,
+        assigner_name=assigner_name,
+        previous_assignee_id=previous_assignee_id,
+        is_bulk=False,
+    )
+    notification_signal = (
+        (notification.user_id, notification.id) if notification is not None else None
+    )
+
+    if (
+        previous_assignee_id
+        and previous_assignee_id != target_emp.id
+        and previous_employee
+        and previous_employee.user_id
+    ):
+        # Retire any popup the old owner has not seen yet. The notification
+        # stays in their Notification Centre, but it no longer opens as a
+        # "New Lead Assigned!" popup for a lead that moved away.
+        suppress_pending_assignment_popups(
+            db,
+            lead_id=lead.id,
+            user_id=previous_employee.user_id,
+        )
 
     log_lead_activity(
         db=db,
@@ -4235,6 +4309,9 @@ def assign_lead(
     )
 
     db.commit()
+
+    if notification_signal is not None:
+        publish_lead_assignment_signal(*notification_signal)
 
     log_audit(
         db=db,
@@ -4397,8 +4474,71 @@ def change_lead_status(
             f"Scheduled while changing status to {new_status}"
         )
         ownership = build_followup_ownership(current_emp, followup_assignee)
-        db.add(
-            Followup(
+
+        # A lead has one active "next action" per owning department. Saving a
+        # status change again must reschedule that pending follow-up instead of
+        # inserting a duplicate row every time. Pending follow-ups owned by the
+        # other department (for example Support's own follow-up on a converted
+        # customer) are never modified from the Sales status flow.
+        owner_department = ownership["owner_department"]
+        existing_pending = None
+        if owner_department:
+            existing_pending = (
+                db.query(Followup)
+                .filter(
+                    Followup.lead_id == lead.id,
+                    Followup.status == "Pending",
+                    or_(
+                        Followup.owner_department == owner_department,
+                        and_(
+                            Followup.owner_department.is_(None),
+                            Followup.assigned_department == owner_department,
+                        ),
+                    ),
+                )
+                .order_by(Followup.id.desc())
+                .first()
+            )
+
+        if existing_pending is not None:
+            previous = {
+                "followup_date": existing_pending.followup_date,
+                "followup_time": existing_pending.followup_time,
+                "status": existing_pending.status,
+                "priority": existing_pending.priority,
+                "notes": existing_pending.notes,
+            }
+            existing_pending.followup_date = followup_date
+            existing_pending.followup_time = followup_time
+            existing_pending.priority = followup_priority
+            existing_pending.notes = followup_notes
+            existing_pending.assigned_to = followup_assignee.id
+            existing_pending.assigned_department = ownership["assigned_department"]
+            # The schedule moved, so the reminder must fire again for the new
+            # date/time.
+            existing_pending.reminder_sent = False
+            existing_pending.reminder_sent_at = None
+            existing_pending.snoozed_until = None
+            existing_pending.reminder_dismissed = False
+            db.add(
+                FollowupHistory(
+                    followup_id=existing_pending.id,
+                    action="RESCHEDULED",
+                    previous_date=previous["followup_date"],
+                    new_date=existing_pending.followup_date,
+                    previous_time=previous["followup_time"],
+                    new_time=existing_pending.followup_time,
+                    previous_status=previous["status"],
+                    new_status=existing_pending.status,
+                    previous_priority=previous["priority"],
+                    new_priority=existing_pending.priority,
+                    previous_notes=previous["notes"],
+                    new_notes=existing_pending.notes,
+                    changed_by=emp_id,
+                )
+            )
+        else:
+            new_followup = Followup(
                 lead_id=lead.id,
                 assigned_to=followup_assignee.id,
                 followup_date=followup_date,
@@ -4410,11 +4550,25 @@ def change_lead_status(
                 reminder_owner_id=emp_id,
                 creator_department=ownership["creator_department"],
                 assigned_department=ownership["assigned_department"],
-                owner_department=ownership["owner_department"],
+                owner_department=owner_department,
                 reminder_sent=False,
                 reminder_dismissed=False,
             )
-        )
+            db.add(new_followup)
+            db.flush()
+            db.add(
+                FollowupHistory(
+                    followup_id=new_followup.id,
+                    action="CREATED",
+                    new_date=new_followup.followup_date,
+                    new_time=new_followup.followup_time,
+                    new_status=new_followup.status,
+                    new_priority=new_followup.priority,
+                    new_notes=new_followup.notes,
+                    changed_by=emp_id,
+                )
+            )
+
         lead.followup_date = followup_date
         lead.followup_time = followup_time
         log_lead_activity(
@@ -4866,6 +5020,31 @@ def update_auto_assign_config(
                 detail="The selected WhatsApp lead owner must be an active employee.",
             )
 
+    if config_in.whatsapp_ads_assignee_id is not None:
+        ads_owner = (
+            db.query(Employee)
+            .filter(Employee.id == config_in.whatsapp_ads_assignee_id)
+            .first()
+        )
+        if ads_owner is None:
+            raise HTTPException(
+                status_code=404,
+                detail="The selected WhatsApp Ads lead owner does not exist.",
+            )
+        if ads_owner.status != "ACTIVE":
+            raise HTTPException(
+                status_code=400,
+                detail="The selected WhatsApp Ads lead owner must be an active employee.",
+            )
+        if normalize_role(ads_owner.role) != ROLE_SALES_MANAGER:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "The WhatsApp Ads lead owner must be a Sales Manager. "
+                    "Ad leads are never auto-assigned to sales executives."
+                ),
+            )
+
     cfg.enabled = config_in.enabled
     cfg.waiting_time_minutes = max(1, config_in.waiting_time_minutes)
     cfg.assignment_method = config_in.assignment_method
@@ -4873,6 +5052,7 @@ def update_auto_assign_config(
         normalize_eligible_roles(config_in.eligible_roles)
     )
     cfg.whatsapp_assignee_id = config_in.whatsapp_assignee_id
+    cfg.whatsapp_ads_assignee_id = config_in.whatsapp_ads_assignee_id
     cfg.working_hours_enabled = config_in.working_hours_enabled
     cfg.working_hours_start = config_in.working_hours_start
     cfg.working_hours_end = config_in.working_hours_end
@@ -4891,7 +5071,8 @@ def update_auto_assign_config(
             f"Admin {current_user.username} updated Auto Lead Assignment config: "
             f"enabled={cfg.enabled}, waiting_time={cfg.waiting_time_minutes}m, "
             f"method={cfg.assignment_method}, "
-            f"whatsapp_assignee_id={cfg.whatsapp_assignee_id}."
+            f"whatsapp_assignee_id={cfg.whatsapp_assignee_id}, "
+            f"whatsapp_ads_assignee_id={cfg.whatsapp_ads_assignee_id}."
         )
     )
 

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel
 from datetime import datetime
 
@@ -10,6 +10,10 @@ from models.user import User
 from models.notification import Notification
 from services.auth import get_current_user
 from services.notification_service import sync_notifications_from_real_data, create_notification
+from services.lead_assignment_notification_service import (
+    claim_lead_assignment_popup_by_id,
+    claim_next_lead_assignment_popup,
+)
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
 
@@ -20,6 +24,8 @@ class NotificationOut(BaseModel):
     message: str
     notification_type: str
     link_url: Optional[str] = None
+    event_data: Optional[Dict[str, Any]] = None
+    popup_delivered_at: Optional[datetime] = None
     is_read: bool
     created_at: datetime
 
@@ -64,6 +70,38 @@ def get_unread_notification_count(
         .count()
     )
     return {"unread_count": count, "count": count}
+
+@router.post("/lead-assignment/claim-next")
+def claim_next_lead_assignment_popup_endpoint(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Claim the next undelivered lead-assignment popup for this user.
+
+    Claiming is deliberately separate from marking the notification read. A
+    dismissed popup stays unread in the Notification Centre, while a popup
+    that was never delivered (offline user) is returned after the next login.
+    """
+    return claim_next_lead_assignment_popup(db, current_user.id)
+
+
+@router.post("/lead-assignment/{notification_id}/claim")
+def claim_lead_assignment_popup_endpoint(
+    notification_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Claim one specific popup, used after a WebSocket hint.
+
+    A concurrent tab normally wins the claim first. In that case this returns
+    ``null`` rather than exposing or duplicating another tab's popup.
+    """
+    return claim_lead_assignment_popup_by_id(
+        db,
+        user_id=current_user.id,
+        notification_id=notification_id,
+    )
+
 
 @router.put("/{notification_id}/read", response_model=NotificationOut)
 def toggle_notification_read(

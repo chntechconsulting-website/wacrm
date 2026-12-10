@@ -32,6 +32,7 @@ DEFAULT_ELIGIBLE_ROLES = f"{ROLE_SALES_EXECUTIVE},{ROLE_SALES_MANAGER}"
 # Lead sources that belong to the WhatsApp channel. Ad enquiries are stored as
 # WHATSAPP_ADS; normal inbox conversations as WHATSAPP.
 WHATSAPP_LEAD_SOURCES = {"WHATSAPP", "WHATSAPP_ADS"}
+WHATSAPP_AD_LEAD_SOURCE = "WHATSAPP_ADS"
 
 # Sales statuses that must never receive a new owner. Lead.status is free-form,
 # so historical spellings are listed for the SQL workload filter as well.
@@ -134,6 +135,33 @@ def is_whatsapp_lead_source(source: Optional[str]) -> bool:
     return normalized in WHATSAPP_LEAD_SOURCES
 
 
+def is_whatsapp_ad_lead_source(source: Optional[str]) -> bool:
+    """Return True only for Click-to-WhatsApp advertisement enquiries."""
+    normalized = (source or "").strip().upper().replace(" ", "_")
+    return normalized == WHATSAPP_AD_LEAD_SOURCE
+
+
+def is_whatsapp_ad_lead(lead: Optional[Lead]) -> bool:
+    """Return True when the lead's current or original source is an ad enquiry.
+
+    A re-inquiry keeps the original ``source`` for provenance and records the
+    new channel in ``latest_source``. Both are checked so an unassigned lead
+    that re-enters through an ad is still restricted to manager-only routing.
+    """
+    return lead is not None and (
+        is_whatsapp_ad_lead_source(lead.source)
+        or is_whatsapp_ad_lead_source(getattr(lead, "latest_source", None))
+    )
+
+
+def is_manager_employee(employee: Optional[Employee]) -> bool:
+    """Return True when the employee holds a Sales Manager role."""
+    return (
+        employee is not None
+        and normalize_role(employee.role) == ROLE_SALES_MANAGER
+    )
+
+
 def get_whatsapp_lead_owner(
     db: Session, config: AutoAssignConfig
 ) -> Optional[Employee]:
@@ -162,6 +190,46 @@ def get_whatsapp_lead_owner(
             "falling back to the normal assignment strategy.",
             assignee_id,
         )
+    return employee
+
+
+def get_whatsapp_ads_lead_owner(
+    db: Session, config: AutoAssignConfig
+) -> Optional[Employee]:
+    """Return the manager dedicated to Click-to-WhatsApp ad leads.
+
+    Ad leads must never be auto-distributed to sales executives. The configured
+    employee is therefore only used when they are an active Sales Manager; any
+    other configuration leaves ad leads unassigned for manual assignment.
+    """
+    assignee_id = getattr(config, "whatsapp_ads_assignee_id", None)
+    if not assignee_id:
+        return None
+
+    employee = (
+        db.query(Employee)
+        .outerjoin(User, Employee.user_id == User.id)
+        .filter(
+            Employee.id == assignee_id,
+            Employee.status == "ACTIVE",
+            or_(Employee.user_id == None, User.is_active == True),
+        )
+        .first()
+    )
+    if employee is None:
+        logger.warning(
+            "Configured WhatsApp Ads lead owner #%s is missing or inactive; "
+            "ad leads will remain unassigned.",
+            assignee_id,
+        )
+        return None
+    if not is_manager_employee(employee):
+        logger.warning(
+            "Configured WhatsApp Ads lead owner #%s is not a Sales Manager; "
+            "ad leads will remain unassigned.",
+            assignee_id,
+        )
+        return None
     return employee
 
 
@@ -312,6 +380,10 @@ def assign_whatsapp_lead_owner(
     """
     if lead is None or lead.assigned_to or lead.import_batch_id:
         return None
+    if is_whatsapp_ad_lead(lead):
+        # Ad leads have their own manager-only routing rule. They must never
+        # inherit the general WhatsApp owner, which may be an executive.
+        return None
 
     config = _get_auto_assign_config_without_commit(db)
     owner = get_whatsapp_lead_owner(db, config)
@@ -345,7 +417,11 @@ def assign_lead_immediately(
 
     WhatsApp leads honour the dedicated WhatsApp lead owner first. That routing
     is intentional and therefore not blocked by the generic enabled flag or
-    working-hours window. Everything else uses the normal strategy.
+    working-hours window. Click-to-WhatsApp ad leads are stricter: they are
+    routed only to a manager (the dedicated Ads owner or a manager configured
+    as the general WhatsApp owner). They are never auto-distributed to sales
+    executives; without a manager owner they stay unassigned for manual
+    assignment. Everything else uses the normal strategy.
 
     This exists so a real-time webhook (e.g. a Click-to-WhatsApp ad enquiry)
     can be routed without running the global pending-lead scheduler, which
@@ -361,6 +437,51 @@ def assign_lead_immediately(
         return None
 
     config = _get_auto_assign_config_without_commit(db)
+
+    if is_whatsapp_ad_lead(lead):
+        ads_owner = get_whatsapp_ads_lead_owner(db, config)
+        if ads_owner:
+            return _apply_assignment(
+                db,
+                lead,
+                ads_owner,
+                notes=notes or (
+                    "Assigned immediately to the dedicated WhatsApp Ads lead "
+                    "manager on capture."
+                ),
+                activity_description=(
+                    f"System automatically assigned WhatsApp Ad lead to "
+                    f"{ads_owner.name} (dedicated WhatsApp Ads lead manager)"
+                ),
+                assigned_by=assigned_by,
+            )
+
+        # Backward compatibility: an installation that already routes all
+        # WhatsApp leads to a manager can keep doing so for ad leads. If that
+        # owner is not a manager, ad leads stay unassigned instead of being
+        # handed to an executive.
+        whatsapp_owner = get_whatsapp_lead_owner(db, config)
+        if whatsapp_owner and is_manager_employee(whatsapp_owner):
+            return _apply_assignment(
+                db,
+                lead,
+                whatsapp_owner,
+                notes=notes or (
+                    "Assigned immediately to the dedicated WhatsApp lead owner "
+                    "(manager) on capture."
+                ),
+                activity_description=(
+                    f"System automatically assigned WhatsApp Ad lead to "
+                    f"{whatsapp_owner.name} (dedicated WhatsApp lead owner)"
+                ),
+                assigned_by=assigned_by,
+            )
+
+        logger.info(
+            "WhatsApp Ad Lead #%s left unassigned: no manager owner configured.",
+            lead.id,
+        )
+        return None
 
     whatsapp_owner = (
         get_whatsapp_lead_owner(db, config)
@@ -486,8 +607,10 @@ def _auto_assign_pending_leads_for_tenant(
     now = datetime.utcnow()
     # Legacy WhatsApp leads may still be waiting in the unassigned queue. Route
     # those to the dedicated owner as well, so the rule also covers leads that
-    # pre-date the setting or were inserted by another integration.
+    # pre-date the setting or were inserted by another integration. Ad leads
+    # are handled separately and never through the generic strategy.
     whatsapp_owner = get_whatsapp_lead_owner(db, config)
+    whatsapp_ads_owner = get_whatsapp_ads_lead_owner(db, config)
 
     for lead in unassigned_leads:
         # Atomic lock/re-check: ensure lead is still unassigned
@@ -500,10 +623,35 @@ def _auto_assign_pending_leads_for_tenant(
             logger.info(f"Lead #{lead.id} was assigned manually or concurrently. Skipping auto-assignment.")
             continue
 
-        use_whatsapp_owner = bool(
-            whatsapp_owner and is_whatsapp_lead_source(target_lead.source)
-        )
-        assignee = whatsapp_owner if use_whatsapp_owner else select_eligible_assignee(db, config)
+        use_whatsapp_owner = False
+        use_whatsapp_ads_owner = False
+
+        if is_whatsapp_ad_lead(target_lead):
+            # Click-to-WhatsApp ad leads may only go to a manager. If none is
+            # configured, keep them unassigned for manual manager assignment
+            # rather than falling through to the executive round-robin.
+            if whatsapp_ads_owner:
+                assignee = whatsapp_ads_owner
+                use_whatsapp_ads_owner = True
+            elif whatsapp_owner and is_manager_employee(whatsapp_owner):
+                assignee = whatsapp_owner
+                use_whatsapp_owner = True
+            else:
+                logger.debug(
+                    "WhatsApp Ad Lead #%s left unassigned: no manager owner configured.",
+                    target_lead.id,
+                )
+                continue
+        else:
+            use_whatsapp_owner = bool(
+                whatsapp_owner and is_whatsapp_lead_source(target_lead.source)
+            )
+            assignee = (
+                whatsapp_owner
+                if use_whatsapp_owner
+                else select_eligible_assignee(db, config)
+            )
+
         if not assignee:
             logger.warning(f"Could not auto-assign Lead #{lead.id}: No eligible employees available.")
             continue
@@ -520,12 +668,17 @@ def _auto_assign_pending_leads_for_tenant(
         wait_label = f"{waiting_mins} mins" if waiting_mins < 60 else f"{waiting_mins // 60} hour(s)"
 
         assignment_notes = (
-            "Auto-assigned to the dedicated WhatsApp lead owner."
+            "Auto-assigned to the dedicated WhatsApp Ads lead manager."
+            if use_whatsapp_ads_owner
+            else "Auto-assigned to the dedicated WhatsApp lead owner."
             if use_whatsapp_owner
             else f"Auto-assigned after {wait_label} timeout using {config.assignment_method} strategy."
         )
         activity_description = (
-            f"System automatically assigned WhatsApp lead to {assignee.name} "
+            f"System automatically assigned WhatsApp Ad lead to {assignee.name} "
+            "(dedicated WhatsApp Ads lead manager)"
+            if use_whatsapp_ads_owner
+            else f"System automatically assigned WhatsApp lead to {assignee.name} "
             "(dedicated WhatsApp lead owner)"
             if use_whatsapp_owner
             else f"System automatically assigned lead to {assignee.name} after {wait_label} unassigned timeout"
