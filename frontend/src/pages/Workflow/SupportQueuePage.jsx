@@ -648,7 +648,7 @@ const SupportQueuePage = () => {
 
                     {/* 6. Sales Status (read-only) */}
                     <td>
-                      <span className={`wf-badge ${['WON', 'CONVERTED'].includes((t.sales_status || '').toUpperCase()) ? 'wf-badge-completed' : 'wf-badge-pending'}`}>
+                      <span className={`wf-badge ${['WON', 'CONVERTED', 'CONVERTED_TO_SUPPORT'].includes((t.sales_status || '').toUpperCase().replace(/[\s-]/g, '_')) ? 'wf-badge-completed' : 'wf-badge-pending'}`}>
                         {(t.sales_status || 'N/A').replace(/_/g, ' ')}
                       </span>
                       <div style={{ fontSize: '0.68rem', color: '#94a3b8', marginTop: '3px' }}>

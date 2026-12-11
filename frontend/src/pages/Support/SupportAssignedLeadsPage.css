@@ -412,6 +412,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.3px;
+  white-space: nowrap;
 }
 
 .status-pill.new { background: #e0f2fe; color: #0369a1; }
@@ -426,6 +427,13 @@
 .status-pill.resolved { background: #dcfce7; color: #15803d; }
 .status-pill.completed { background: #dcfce7; color: #15803d; }
 .status-pill.won { background: #dcfce7; color: #15803d; }
+
+/* The Support team treats a converted handover as the same closed deal as a
+   WON lead, so both use the same success pill instead of the converted value
+   falling back to unstyled text. */
+.status-pill.converted_to_support,
+.status-pill.converted { background: #dcfce7; color: #15803d; }
+
 .status-pill.lost { background: #fee2e2; color: #b91c1c; }
 .status-pill.default { background: #f1f5f9; color: #475569; }
 
