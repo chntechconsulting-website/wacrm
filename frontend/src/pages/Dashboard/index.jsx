@@ -23,7 +23,8 @@ import {
   Target,
   DollarSign,
   CalendarClock,
-  RotateCcw
+  RotateCcw,
+  FlaskConical
 } from 'lucide-react';
 import { formatDateDDMMYYYY, formatTime12Hour, formatLocalDateTime } from '../../utils/dateUtils';
 import PingoMascot from '../../components/Common/PingoMascot';
@@ -382,6 +383,11 @@ const Dashboard = () => {
     : (stats?.connected_calls ? Math.min(stats.connected_calls, totalLeadsCount) : 0);
   const connectedCallsCount = stats?.connected_calls ?? 0;
   const followupsCount = stats?.followup_leads ?? 0;
+  const trialLeadsCount = stats?.trial_leads !== undefined
+    ? stats.trial_leads
+    : (stats?.status_lead_counts || [])
+        .filter(item => ['TRIAL', 'TRIAL LEAD', 'TRIAL_LEAD'].includes(String(item.status || '').toUpperCase()))
+        .reduce((acc, curr) => acc + (curr.count || 0), 0);
   const convertedCount = stats?.converted_leads ?? 0;
   const lostCount = stats?.lost_leads ?? 0;
 
@@ -916,6 +922,33 @@ const Dashboard = () => {
             </div>
             <div style={{ fontSize: '1.5rem', fontWeight: '800', color: '#0f172a', lineHeight: '1.2' }}>
               {newLeadsCount.toLocaleString()}
+            </div>
+          </div>
+        </div>
+
+        {/* Trial Clients */}
+        <div 
+          className="stat-card" 
+          onClick={() => navigate(isEmployeeRole ? '/leads/my?status=TRIAL' : '/leads?status=TRIAL&sales_only=1')}
+          style={{ padding: '18px 20px', borderRadius: '16px', cursor: 'pointer', transition: 'all 0.2s ease' }}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate(isEmployeeRole ? '/leads/my?status=TRIAL' : '/leads?status=TRIAL&sales_only=1'); } }}
+          title="View clients currently on trial"
+        >
+          <div style={{
+            width: '46px', height: '46px', borderRadius: '14px',
+            backgroundColor: 'rgba(14, 165, 233, 0.12)', color: '#0284c7',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0
+          }}>
+            <FlaskConical size={22} />
+          </div>
+          <div>
+            <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: '600' }}>
+              {isEmployeeRole ? 'My Trial Clients' : 'Trial Clients'}
+            </div>
+            <div style={{ fontSize: '1.5rem', fontWeight: '800', color: '#0f172a', lineHeight: '1.2' }}>
+              {trialLeadsCount.toLocaleString()}
             </div>
           </div>
         </div>

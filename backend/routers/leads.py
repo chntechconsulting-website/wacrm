@@ -994,7 +994,12 @@ def apply_lead_status_filter(query, status_filter: Optional[str]):
     elif st_clean in ["IN_PROGRESS", "IN PROGRESS"]:
         query = query.filter(or_(Lead.status == "IN_PROGRESS", Lead.status == "IN PROGRESS", Lead.status == "CONTACTED", Lead.status == "INTERESTED"))
     elif st_clean in ["TRIAL", "TRIAL_LEAD", "TRIAL LEAD"]:
-        query = query.filter(or_(Lead.status == "TRIAL", Lead.status == "TRIAL LEAD", Lead.status == "TRIAL_LEAD"))
+        query = query.filter(or_(
+            Lead.status == "TRIAL",
+            Lead.status == "Trial",
+            Lead.status == "TRIAL LEAD",
+            Lead.status == "TRIAL_LEAD",
+        ))
     elif st_clean in ["CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT", "CONVERTED-TO-SUPPORT"]:
         query = query.filter(or_(
             Lead.status == "CONVERTED_TO_SUPPORT",

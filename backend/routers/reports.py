@@ -1022,6 +1022,12 @@ def dashboard_stats(
             Lead.status.ilike("%FOLLOW%"),
         ), 1), else_=0)), 0).label("followup_leads"),
         func.coalesce(func.sum(case((or_(
+            Lead.status == "TRIAL",
+            Lead.status == "Trial",
+            Lead.status == "TRIAL LEAD",
+            Lead.status == "TRIAL_LEAD",
+        ), 1), else_=0)), 0).label("trial_leads"),
+        func.coalesce(func.sum(case((or_(
             Lead.status == "QUALIFIED",
             Lead.status == "INTERESTED",
             Lead.status == "TRIAL",
@@ -1044,6 +1050,7 @@ def dashboard_stats(
     assigned_leads = int(lead_metrics.assigned_leads or 0)
     contacted_leads = int(lead_metrics.contacted_leads or 0)
     followup_leads = int(lead_metrics.followup_leads or 0)
+    trial_leads = int(lead_metrics.trial_leads or 0)
     qualified_leads = int(lead_metrics.qualified_leads or 0)
     converted_leads = dashboard_sales["converted_count"]
     lost_leads = int(lead_metrics.lost_leads or 0)
@@ -1291,6 +1298,7 @@ def dashboard_stats(
         "assigned_leads": assigned_leads,
         "contacted_leads": contacted_leads,
         "followup_leads": followup_leads,
+        "trial_leads": trial_leads,
         "qualified_leads": qualified_leads,
         "proposal_leads": proposal_leads,
         "converted_leads": converted_leads,

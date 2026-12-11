@@ -50,6 +50,7 @@ from routers.leads import (
     get_support_team_members,
     list_leads,
 )
+from routers.reports import dashboard_stats
 from schemas.lead import LeadAssignRequest, LeadStatusRequest
 from services.workflow_service import WorkflowService
 from utils.lead_status import normalize_lead_status
@@ -271,6 +272,9 @@ class TrialAndConversionWorkflowTests(unittest.TestCase):
             only_my=False, db=self.db, current_user=self.admin_user
         )
         self.assertGreaterEqual(stats["trialLeads"], 1)
+
+        dashboard = dashboard_stats(db=self.db, current_user=self.sales_exec_user)
+        self.assertGreaterEqual(dashboard["trial_leads"], 1)
 
         projection = build_lead_out(lead, self.admin_user, self.db)
         self.assertEqual(projection.status, "TRIAL")
