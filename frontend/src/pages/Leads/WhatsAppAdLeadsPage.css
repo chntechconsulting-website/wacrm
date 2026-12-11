@@ -384,6 +384,38 @@
   background: rgba(18, 140, 126, 0.06);
 }
 
+.wa-ad-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wa-ad-assign-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(18, 140, 126, 0.38);
+  background: rgba(18, 140, 126, 0.08);
+  color: #0f766e;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.wa-ad-assign-btn:hover {
+  border-color: #128c7e;
+  background: rgba(18, 140, 126, 0.16);
+  color: #0b5f56;
+}
+
+.wa-ad-assign-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .wa-ad-empty {
   display: flex;
   flex-direction: column;
@@ -651,6 +683,21 @@
   margin-top: 20px;
   padding-top: 16px;
   border-top: 1px solid var(--border-color);
+}
+
+/* Assignment modal */
+.wa-ad-assign-modal {
+  width: min(440px, 100%);
+}
+
+.wa-ad-assign-field {
+  margin-top: 16px;
+  min-width: 100%;
+}
+
+.wa-ad-assign-field select {
+  width: 100%;
+  min-width: 100%;
 }
 
 @media (max-width: 720px) {

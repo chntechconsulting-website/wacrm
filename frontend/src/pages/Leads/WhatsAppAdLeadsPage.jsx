@@ -18,6 +18,7 @@ import {
   Search,
   Target,
   UserCheck,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -63,6 +64,11 @@ const statusClass = (status) => {
   return 'is-new';
 };
 
+const isNewLeadStatus = (status) => {
+  const value = (status || '').trim().toUpperCase();
+  return value === 'NEW' || value === 'NEW LEAD' || value === 'NEW_LEAD';
+};
+
 const campaignLabel = (record) =>
   record?.campaign_name || record?.campaign_id || 'Not resolved yet';
 
@@ -76,6 +82,7 @@ const WhatsAppAdLeadsPage = () => {
   const leadPerms = user?.permissions?.leads || {};
   const canEdit = isAdmin || leadPerms.can_edit === true || (leadPerms.can_edit === undefined && isSalesRole);
   const canExport = isAdmin || leadPerms.can_export === true || (leadPerms.can_export === undefined && isSalesRole);
+  const canAssign = isAdmin || leadPerms.can_assign === true;
 
   const [items, setItems] = useState([]);
   const [summary, setSummary] = useState(EMPTY_SUMMARY);
@@ -100,6 +107,13 @@ const WhatsAppAdLeadsPage = () => {
   const [selected, setSelected] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [resolving, setResolving] = useState(false);
+
+  const [assignTarget, setAssignTarget] = useState(null);
+  const [assignees, setAssignees] = useState([]);
+  const [assigneesLoaded, setAssigneesLoaded] = useState(false);
+  const [assigneesLoading, setAssigneesLoading] = useState(false);
+  const [assigneeId, setAssigneeId] = useState('');
+  const [assigning, setAssigning] = useState(false);
 
   const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type });
@@ -258,6 +272,85 @@ const WhatsAppAdLeadsPage = () => {
       showToast(err.response?.data?.detail || 'Unable to resolve campaign/ad details.', 'error');
     } finally {
       setResolving(false);
+    }
+  };
+
+  const loadAssignees = useCallback(async () => {
+    setAssigneesLoading(true);
+    try {
+      const res = await API.get('/leads/assignees');
+      setAssignees(Array.isArray(res.data) ? res.data : []);
+      setAssigneesLoaded(true);
+    } catch (err) {
+      console.error('Failed to load assignable employees:', err);
+      showToast(err.response?.data?.detail || 'Unable to load employees for assignment.', 'error');
+    } finally {
+      setAssigneesLoading(false);
+    }
+  }, [showToast]);
+
+  const openAssign = (record) => {
+    if (!record?.lead_id) {
+      showToast('This enquiry is not linked to a lead yet.', 'error');
+      return;
+    }
+    setSelected(null);
+    setAssignTarget(record);
+    setAssigneeId(record.assigned_employee_id ? String(record.assigned_employee_id) : '');
+    if (!assigneesLoaded && !assigneesLoading) loadAssignees();
+  };
+
+  const closeAssign = () => {
+    if (assigning) return;
+    setAssignTarget(null);
+    setAssigneeId('');
+  };
+
+  const handleAssign = async (event) => {
+    event.preventDefault();
+    if (!assignTarget || !assigneeId) return;
+    setAssigning(true);
+    try {
+      const targetId = parseInt(assigneeId, 10);
+      const res = await API.put(`/leads/${assignTarget.lead_id}/assign`, {
+        assigned_to: targetId,
+      });
+      const updated = res.data || {};
+      const assignedName =
+        updated.assigned_employee_name ||
+        assignees.find((employee) => employee.id === targetId)?.name ||
+        null;
+      const wasUnassigned = !assignTarget.assigned_employee_id;
+
+      setItems((prev) => prev.map((item) => (
+        item.id === assignTarget.id
+          ? {
+              ...item,
+              assigned_employee_id: updated.assigned_to ?? targetId,
+              assigned_employee_name: assignedName,
+              status:
+                updated.status ||
+                (isNewLeadStatus(item.status) ? 'ASSIGNED' : item.status),
+            }
+          : item
+      )));
+
+      if (wasUnassigned) {
+        setSummary((prev) => ({
+          ...prev,
+          unassigned: Math.max((prev.unassigned || 0) - 1, 0),
+          assigned: (prev.assigned || 0) + 1,
+        }));
+      }
+
+      showToast(`Lead assigned to ${assignedName || 'employee'}.`);
+      setAssignTarget(null);
+      setAssigneeId('');
+    } catch (err) {
+      console.error('Failed to assign WhatsApp Ad lead:', err);
+      showToast(err.response?.data?.detail || 'Unable to assign this lead.', 'error');
+    } finally {
+      setAssigning(false);
     }
   };
 
@@ -447,7 +540,7 @@ const WhatsAppAdLeadsPage = () => {
                 <th style={{ minWidth: '160px' }}>Received</th>
                 <th style={{ minWidth: '150px' }}>Assigned To</th>
                 <th style={{ minWidth: '130px' }}>Status</th>
-                <th style={{ minWidth: '90px' }}>Action</th>
+                <th style={{ minWidth: '175px' }}>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -524,13 +617,24 @@ const WhatsAppAdLeadsPage = () => {
                       </span>
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        className="wa-ad-view-btn"
-                        onClick={() => openDetails(item)}
-                      >
-                        <Eye size={15} /> View
-                      </button>
+                      <div className="wa-ad-actions">
+                        <button
+                          type="button"
+                          className="wa-ad-view-btn"
+                          onClick={() => openDetails(item)}
+                        >
+                          <Eye size={15} /> View
+                        </button>
+                        {canAssign && (
+                          <button
+                            type="button"
+                            className="wa-ad-assign-btn"
+                            onClick={() => openAssign(item)}
+                          >
+                            <UserPlus size={14} /> Assign
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -732,6 +836,16 @@ const WhatsAppAdLeadsPage = () => {
                 )}
 
                 <div className="wa-ad-modal-actions">
+                  {canAssign && selected.lead_id && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => openAssign(selected)}
+                    >
+                      <UserPlus size={15} />
+                      {selected.assigned_employee_id ? 'Reassign lead' : 'Assign lead'}
+                    </button>
+                  )}
                   {canEdit && (
                     <button
                       type="button"
@@ -749,6 +863,86 @@ const WhatsAppAdLeadsPage = () => {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {assignTarget && (
+        <div className="wa-ad-modal-backdrop" onClick={closeAssign}>
+          <div
+            className="wa-ad-modal wa-ad-assign-modal"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="wa-ad-modal-header">
+              <div>
+                <h2><UserPlus size={20} /> Assign Lead</h2>
+                <p>
+                  <Phone size={13} /> {assignTarget.customer_name}
+                  {assignTarget.phone ? ` · ${assignTarget.phone}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="wa-ad-modal-close"
+                onClick={closeAssign}
+                aria-label="Close assignment"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form className="wa-ad-modal-body" onSubmit={handleAssign}>
+              <div className="wa-ad-detail">
+                <span>Currently assigned to</span>
+                <strong>{assignTarget.assigned_employee_name || 'Unassigned'}</strong>
+              </div>
+
+              <label className="wa-ad-filter wa-ad-assign-field">
+                <span><Users size={14} /> Assign to</span>
+                <select
+                  value={assigneeId}
+                  onChange={(event) => setAssigneeId(event.target.value)}
+                  disabled={assigneesLoading || assigning}
+                >
+                  <option value="">
+                    {assigneesLoading
+                      ? 'Loading employees…'
+                      : assignees.length === 0
+                        ? 'No employees available'
+                        : 'Select employee...'}
+                  </option>
+                  {assignTarget.assigned_employee_id
+                    && !assignees.some((employee) => employee.id === assignTarget.assigned_employee_id) && (
+                      <option value={assignTarget.assigned_employee_id}>
+                        {assignTarget.assigned_employee_name || `Employee #${assignTarget.assigned_employee_id}`} (current)
+                      </option>
+                    )}
+                  {assignees.map((employee) => (
+                    <option key={employee.id} value={employee.id}>
+                      {employee.name} ({employee.role})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="wa-ad-modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={closeAssign}
+                  disabled={assigning}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={assigning || assigneesLoading || !assigneeId}
+                >
+                  {assigning ? 'Assigning…' : 'Assign'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
