@@ -44,6 +44,25 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!--
+          Diagnostics only: package visibility lets the recording capability
+          report whether the default dialer is Google Phone and whether known
+          OEM recorder apps are installed. No package contents are read.
+        -->
+        <package android:name="com.google.android.dialer" />
+        <package android:name="com.sec.android.app.voicenote" />
+        <package android:name="com.samsung.android.app.voicenote" />
+        <package android:name="com.vivo.recorder" />
+        <package android:name="com.vivo.soundrecorder" />
+        <package android:name="com.coloros.recorder" />
+        <package android:name="com.oplus.recorder" />
+        <package android:name="com.realme.recorder" />
+        <package android:name="com.oneplus.soundrecorder" />
+        <package android:name="com.miui.recorder" />
+        <package android:name="com.android.soundrecorder" />
+        <package android:name="com.huawei.soundrecorder" />
+        <package android:name="com.hihonor.soundrecorder" />
+        <package android:name="com.google.android.soundrecorder" />
     </queries>
 
     <application

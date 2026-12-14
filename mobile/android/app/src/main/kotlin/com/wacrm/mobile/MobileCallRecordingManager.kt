@@ -11,6 +11,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.telecom.TelecomManager
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -50,6 +51,14 @@ class MobileCallRecordingManager(
         private const val MAX_RECORDING_BYTES = 25L * 1024 * 1024
         private const val MIN_RECORDING_BYTES = 1024L
         private const val RECENT_WINDOW_DAYS = 30
+        private const val GOOGLE_PHONE_PACKAGE = "com.google.android.dialer"
+        private const val STATUS_GOOGLE_PHONE_RESTRICTED =
+            "GOOGLE_PHONE_STORAGE_RESTRICTED"
+        private const val STATUS_RECORDING_DETECTED = "RECORDING_DETECTED"
+        private const val STATUS_AUTOMATIC_RECORDING_SUPPORTED =
+            "AUTOMATIC_RECORDING_SUPPORTED"
+        private const val STATUS_AUTOMATIC_RECORDING_NOT_SUPPORTED =
+            "AUTOMATIC_RECORDING_NOT_SUPPORTED"
         private val RECORDING_EXTENSIONS = setOf(
             "mp3", "m4a", "aac", "wav", "ogg", "opus", "amr", "3gp", "3gpp",
             "caf", "webm", "mp4",
@@ -139,7 +148,21 @@ class MobileCallRecordingManager(
         }
     }
 
-    private fun nativeDialerPackage(): String? {
+    /**
+     * The actual default dialer, not merely the app that resolves ACTION_DIAL.
+     * TelecomManager is authoritative and works on Android 6+; the intent
+     * resolution remains as a fallback for unusual builds.
+     */
+    private fun defaultDialerPackage(): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val telecom = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+                val packageName = telecom?.defaultDialerPackage
+                if (!packageName.isNullOrBlank()) return packageName
+            } catch (_: Exception) {
+                // Fall through to intent resolution.
+            }
+        }
         return try {
             val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:"))
             context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
@@ -149,16 +172,24 @@ class MobileCallRecordingManager(
         }
     }
 
+    private fun isGooglePhonePackage(packageName: String?): Boolean {
+        val normalized = packageName?.trim()?.lowercase() ?: return false
+        return normalized == GOOGLE_PHONE_PACKAGE ||
+            (normalized.contains("google") && normalized.contains("dialer"))
+    }
+
+    private fun isPackageInstalled(packageName: String): Boolean {
+        return try {
+            context.packageManager.getPackageInfo(packageName, 0)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+    }
+
     private fun installedRecorderPackages(): List<String> {
         val known = OEM_RECORDER_PACKAGES[oemFamily()] ?: emptyList()
-        return known.filter { pkg ->
-            try {
-                context.packageManager.getPackageInfo(pkg, 0)
-                true
-            } catch (_: PackageManager.NameNotFoundException) {
-                false
-            }
-        }
+        return known.filter { pkg -> isPackageInstalled(pkg) }
     }
 
     /**
@@ -292,11 +323,59 @@ class MobileCallRecordingManager(
         return rows.sortedByDescending { it.modifiedMs }
     }
 
+    /**
+     * Human-readable folder hints for the OEM recorder. These are only hints:
+     * the employee still has to grant SAF access through the folder picker.
+     * Google Phone is handled separately because its recordings never appear in
+     * these shared-storage folders.
+     */
+    private fun recordingFolderSuggestions(family: String): List<Map<String, String>> {
+        fun hint(path: String, label: String) = mapOf("path" to path, "label" to label)
+        return when (family) {
+            "SAMSUNG" -> listOf(
+                hint("Recordings/Call", "Samsung One UI call recordings"),
+            )
+            "XIAOMI" -> listOf(
+                hint(
+                    "MIUI/sound_recorder/call_rec",
+                    "Xiaomi / Redmi / POCO call recordings",
+                ),
+                hint("Recordings/Call", "Generic call recordings"),
+            )
+            "VIVO" -> listOf(
+                hint(
+                    "Recordings/Record/Call",
+                    "Vivo Funtouch / OriginOS call recordings",
+                ),
+                hint(
+                    "Recordings/Record/CallRecord",
+                    "Older Vivo Funtouch call recordings",
+                ),
+            )
+            "OPPO", "REALME", "ONEPLUS" -> listOf(
+                hint("Recordings/Call", "ColorOS / OxygenOS call recordings"),
+                hint("Music/Recordings/Call", "Legacy ColorOS call recordings"),
+            )
+            "HUAWEI", "HONOR" -> listOf(
+                hint("Recordings", "Huawei / Honor recordings"),
+                hint("Sounds", "Huawei / Honor sounds"),
+            )
+            "GOOGLE" -> emptyList()
+            else -> listOf(
+                hint("Recordings/Call", "Generic call recordings"),
+            )
+        }
+    }
+
     private fun buildCapability(): Map<String, Any?> {
         val family = oemFamily()
         val audioPermission = hasAudioPermission()
         val folderUri = recordingsFolderUri()
         val folderName = folderUri?.let { recordingsFolderName(it) }
+        val dialerPackage = defaultDialerPackage()
+        val googlePhoneDefault = isGooglePhonePackage(dialerPackage)
+        val googlePhoneInstalled = googlePhoneDefault ||
+            isPackageInstalled(GOOGLE_PHONE_PACKAGE)
         val nowSec = System.currentTimeMillis() / 1000L
         val sinceSec = nowSec - RECENT_WINDOW_DAYS * 24L * 60L * 60L
         val readableRows = if (audioPermission) {
@@ -304,6 +383,13 @@ class MobileCallRecordingManager(
         } else {
             emptyList()
         }
+        val folderRows = folderUri?.let { treeUri ->
+            try {
+                listFolderAudioRows(treeUri, sinceSec, nowSec + 60L, limit = 50)
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } ?: emptyList()
         val recents = readableRows.take(5).map { row ->
             mapOf(
                 "id" to row.uri.lastPathSegment,
@@ -315,15 +401,26 @@ class MobileCallRecordingManager(
                 "relativePath" to row.relativePath,
             )
         }
+        val folderRecents = folderRows.take(5).map { row ->
+            mapOf(
+                "name" to row.name,
+                "modifiedMs" to row.modifiedMs,
+                "size" to row.size,
+                "mimeType" to row.mimeType,
+            )
+        }
         val folderHints = readableRows
             .map { it.relativePath.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
             .take(8)
+        val detectedRecordingCount = readableRows.size + folderRows.size
         // "Automatic discovery" is an ability, not a promise: it means the app
         // can query MediaStore and/or a user-selected recordings folder. Whether
         // a matching recording exists is decided per call by the strict matcher.
-        val automaticSync = audioPermission || folderUri != null
+        // Google Phone is excluded because its recordings live in app-private
+        // storage that no ordinary app can read, even with audio permission.
+        val automaticSync = !googlePhoneDefault && (audioPermission || folderUri != null)
         val recorderPackages = installedRecorderPackages()
         val oemRecordingMayExist = family in setOf(
             "SAMSUNG", "VIVO", "OPPO", "REALME", "ONEPLUS", "XIAOMI", "HUAWEI",
@@ -334,12 +431,36 @@ class MobileCallRecordingManager(
             folderUri != null -> "AUTOMATIC_FOLDER"
             else -> "MANUAL_IMPORT_ONLY"
         }
+        val compatibilityStatus = when {
+            googlePhoneDefault -> STATUS_GOOGLE_PHONE_RESTRICTED
+            !audioPermission && folderUri == null ->
+                STATUS_AUTOMATIC_RECORDING_NOT_SUPPORTED
+            detectedRecordingCount > 0 -> STATUS_RECORDING_DETECTED
+            else -> STATUS_AUTOMATIC_RECORDING_SUPPORTED
+        }
+        val folderSuggestions = recordingFolderSuggestions(family)
         val notes = buildList {
             add(
                 "Android has no public API that lets a third-party app record " +
                     "cellular call audio. WACRM only imports files created by the " +
                     "device's own dialer/recorder after the employee grants access."
             )
+            add(
+                "WACRM cannot implement its own two-way call recorder on " +
+                    "Android 10+. Microphone-only capture is one-sided and is not " +
+                    "offered as call recording."
+            )
+            if (googlePhoneDefault) {
+                add(
+                    "Google Phone is the default dialer. Google Phone stores " +
+                        "recordings in app-private storage that Android does not " +
+                        "expose to other apps, so WACRM cannot retrieve them " +
+                        "automatically. Open the recorded call in Google Phone and " +
+                        "use Share to send it to WACRM, or use Choose a recording " +
+                        "file. Choosing a folder cannot expose Google Phone's " +
+                        "private directory."
+                )
+            }
             if (folderUri != null) {
                 add(
                     "Recordings folder access is authorised for \"" +
@@ -359,7 +480,9 @@ class MobileCallRecordingManager(
                         "or use the system file picker."
                 )
             }
-            if (audioPermission && readableRows.isEmpty() && folderUri == null) {
+            if (audioPermission && readableRows.isEmpty() && folderUri == null &&
+                !googlePhoneDefault
+            ) {
                 add(
                     "No recent readable MediaStore recordings were found. If the " +
                         "OEM dialer records calls, its folder may not be indexed by " +
@@ -375,6 +498,16 @@ class MobileCallRecordingManager(
                         "recorder share action."
                 )
             }
+            if (family == "XIAOMI") {
+                add(
+                    "Xiaomi/Redmi/POCO MIUI/HyperOS commonly writes OEM call " +
+                        "recordings to MIUI/sound_recorder/call_rec. That folder " +
+                        "is often not indexed by Android media scan; choose it (or " +
+                        "its parent sound_recorder) through Import recording → " +
+                        "Choose recordings folder. Google Phone recordings do not " +
+                        "appear there."
+                )
+            }
             if (family == "VIVO") {
                 add(
                     "Vivo Funtouch/OriginOS stores call recordings in " +
@@ -382,7 +515,8 @@ class MobileCallRecordingManager(
                         "builds may use Record/CallRecord. Choose that folder (or " +
                         "its parent Record) through Import recording → Choose " +
                         "recordings folder so later calls are scanned " +
-                        "automatically."
+                        "automatically. Google Phone recordings remain private even " +
+                        "when this OEM folder exists."
                 )
             }
             if (recorderPackages.isEmpty()) {
@@ -402,17 +536,23 @@ class MobileCallRecordingManager(
             "androidVersion" to Build.VERSION.RELEASE,
             "androidSdk" to Build.VERSION.SDK_INT,
             "oemFamily" to family,
-            "nativeDialerPackage" to nativeDialerPackage(),
+            "defaultDialerPackage" to dialerPackage,
+            "nativeDialerPackage" to dialerPackage,
+            "defaultDialerIsGooglePhone" to googlePhoneDefault,
+            "googlePhoneInstalled" to googlePhoneInstalled,
+            "googlePhoneStorageRestricted" to googlePhoneDefault,
+            "recordingCompatibilityStatus" to compatibilityStatus,
             "oemRecorderPackages" to recorderPackages,
             "callLogPermission" to hasCallLogPermission(),
             "audioPermission" to audioPermission,
             "safSupported" to true,
             "mediaStoreAccessible" to audioPermission,
             "oemRecordingMayExist" to oemRecordingMayExist,
-            "oemRecordingSupport" to if (oemRecordingMayExist) {
-                "OEM_DIALER_RECORDING_MAY_EXIST_NO_PUBLIC_API"
-            } else {
-                "NO_KNOWN_OEM_RECORDING"
+            "oemRecordingSupport" to when {
+                googlePhoneDefault -> "GOOGLE_PHONE_PRIVATE_STORAGE"
+                oemRecordingMayExist ->
+                    "OEM_DIALER_RECORDING_MAY_EXIST_NO_PUBLIC_API"
+                else -> "NO_KNOWN_OEM_RECORDING"
             },
             "recordingCapability" to capability,
             "automaticSyncSupported" to automaticSync,
@@ -420,8 +560,11 @@ class MobileCallRecordingManager(
             "recordingsFolderName" to folderName,
             "manualImportSupported" to true,
             "mediaStoreRecordingCount" to readableRows.size,
+            "folderRecordingCount" to folderRows.size,
             "recordingFolderHints" to folderHints,
             "recentMediaStoreRecordings" to recents,
+            "recentFolderRecordings" to folderRecents,
+            "recordingFolderSuggestions" to folderSuggestions,
             "notes" to notes,
         )
     }

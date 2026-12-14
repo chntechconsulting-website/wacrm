@@ -41,6 +41,33 @@ void main() {
       expect(RecordingSyncStatus.recordingUnavailable.canRetry, isFalse);
     });
 
+    test('exposes the required compatibility labels', () {
+      expect(
+        RecordingCompatibilityStatus.automaticRecordingSupported.label,
+        'Automatic Recording Supported',
+      );
+      expect(
+        RecordingCompatibilityStatus.recordingDetected.label,
+        'Recording Detected',
+      );
+      expect(
+        RecordingCompatibilityStatus.uploadPending.label,
+        'Upload Pending',
+      );
+      expect(
+        RecordingCompatibilityStatus.recordingSynchronized.label,
+        'Recording Synchronized',
+      );
+      expect(
+        RecordingCompatibilityStatus.googlePhoneStorageRestricted.label,
+        'Google Phone Storage Restricted',
+      );
+      expect(
+        RecordingCompatibilityStatus.automaticRecordingNotSupported.label,
+        'Automatic Recording Not Supported',
+      );
+    });
+
     test('call log model prefers a real URL over a stale status', () {
       final call = CallLogModel.fromJson(<String, dynamic>{
         'id': 5,
@@ -120,6 +147,101 @@ void main() {
       expect(capability.hasAutomaticDiscovery, isTrue);
       expect(capability.automaticSyncLabel, contains('call_rec'));
       expect(capability.audioPermission, isFalse);
+    });
+
+    test('flags Google Phone private storage before claiming support', () {
+      final capability = RecordingCapability.fromMap(<String, dynamic>{
+        'manufacturer': 'Xiaomi',
+        'model': 'Redmi Note 13',
+        'androidVersion': '14',
+        'androidSdk': 34,
+        'oemFamily': 'XIAOMI',
+        'defaultDialerPackage': 'com.google.android.dialer',
+        'nativeDialerPackage': 'com.google.android.dialer',
+        'defaultDialerIsGooglePhone': true,
+        'googlePhoneInstalled': true,
+        'googlePhoneStorageRestricted': true,
+        'recordingCompatibilityStatus': 'GOOGLE_PHONE_STORAGE_RESTRICTED',
+        'audioPermission': true,
+        'automaticSyncSupported': true,
+        'recordingCapability': 'AUTOMATIC_MEDIASTORE',
+        'mediaStoreRecordingCount': 0,
+        'folderRecordingCount': 0,
+        'recordingFolderSuggestions': [
+          {
+            'path': 'MIUI/sound_recorder/call_rec',
+            'label': 'Xiaomi / Redmi / POCO call recordings',
+          },
+        ],
+      });
+
+      expect(
+        capability.compatibilityStatus,
+        RecordingCompatibilityStatus.googlePhoneStorageRestricted,
+      );
+      expect(
+        capability.compatibilityStatus.label,
+        'Google Phone Storage Restricted',
+      );
+      expect(capability.hasAutomaticDiscovery, isFalse);
+      expect(capability.automaticSyncLabel, contains('Google Phone'));
+      expect(capability.dialerLabel, contains('Google Phone'));
+      expect(
+        capability.recordingFolderSuggestions.single.path,
+        'MIUI/sound_recorder/call_rec',
+      );
+    });
+
+    test('reports folder-detected recordings and manufacturer hints', () {
+      final capability = RecordingCapability.fromMap(<String, dynamic>{
+        'manufacturer': 'vivo',
+        'model': 'V2310',
+        'oemFamily': 'VIVO',
+        'defaultDialerPackage': 'com.vivo.dialer',
+        'audioPermission': false,
+        'automaticSyncSupported': true,
+        'recordingCapability': 'AUTOMATIC_FOLDER',
+        'recordingsFolderConfigured': true,
+        'recordingsFolderName': 'Call',
+        'recordingCompatibilityStatus': 'RECORDING_DETECTED',
+        'mediaStoreRecordingCount': 2,
+        'folderRecordingCount': 3,
+        'recordingFolderSuggestions': [
+          {
+            'path': 'Recordings/Record/Call',
+            'label': 'Vivo Funtouch / OriginOS call recordings',
+          },
+        ],
+      });
+
+      expect(capability.detectedRecordingCount, 5);
+      expect(
+        capability.compatibilityStatus,
+        RecordingCompatibilityStatus.recordingDetected,
+      );
+      expect(capability.compatibilityStatus.label, 'Recording Detected');
+      expect(capability.recordingFolderSuggestions, hasLength(1));
+    });
+
+    test('reports not supported when no media access or folder exists', () {
+      final capability = RecordingCapability.fromMap(<String, dynamic>{
+        'manufacturer': 'Unknown',
+        'oemFamily': 'OTHER',
+        'audioPermission': false,
+        'automaticSyncSupported': false,
+        'recordingCapability': 'MANUAL_IMPORT_ONLY',
+        'recordingCompatibilityStatus': 'AUTOMATIC_RECORDING_NOT_SUPPORTED',
+      });
+
+      expect(
+        capability.compatibilityStatus,
+        RecordingCompatibilityStatus.automaticRecordingNotSupported,
+      );
+      expect(
+        capability.compatibilityStatus.label,
+        'Automatic Recording Not Supported',
+      );
+      expect(capability.hasAutomaticDiscovery, isFalse);
     });
   });
 

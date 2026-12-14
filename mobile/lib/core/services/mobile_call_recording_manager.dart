@@ -77,6 +77,64 @@ enum RecordingSyncStatus {
       this == RecordingSyncStatus.pendingSync;
 }
 
+/// Shown wherever automatic retrieval cannot work because Google Phone keeps
+/// its recordings in app-private storage. Manual sharing is the supported path.
+const String googlePhoneRecordingRestrictionMessage =
+    'Google Phone is the default dialer and stores call recordings in '
+    'app-private storage that Android does not expose to other apps. WACRM '
+    'cannot retrieve them automatically. In Google Phone, open the recorded '
+    'call and use Share to send it to WACRM, or use Import recording to choose '
+    'the file.';
+
+/// Clear device-level compatibility labels requested for diagnostics.
+enum RecordingCompatibilityStatus {
+  automaticRecordingSupported(
+    'Automatic Recording Supported',
+    'AUTOMATIC_RECORDING_SUPPORTED',
+  ),
+  recordingDetected('Recording Detected', 'RECORDING_DETECTED'),
+  uploadPending('Upload Pending', 'UPLOAD_PENDING'),
+  recordingSynchronized('Recording Synchronized', 'RECORDING_SYNCHRONIZED'),
+  googlePhoneStorageRestricted(
+    'Google Phone Storage Restricted',
+    'GOOGLE_PHONE_STORAGE_RESTRICTED',
+  ),
+  automaticRecordingNotSupported(
+    'Automatic Recording Not Supported',
+    'AUTOMATIC_RECORDING_NOT_SUPPORTED',
+  );
+
+  final String label;
+  final String code;
+
+  const RecordingCompatibilityStatus(this.label, this.code);
+
+  static RecordingCompatibilityStatus? tryParse(String? raw) {
+    final normalized = (raw ?? '').trim().toUpperCase();
+    if (normalized.isEmpty) return null;
+    for (final value in values) {
+      if (value.code == normalized) return value;
+    }
+    return null;
+  }
+}
+
+/// One manufacturer folder hint returned by the native capability probe.
+@immutable
+class RecordingFolderSuggestion {
+  final String path;
+  final String label;
+
+  const RecordingFolderSuggestion({required this.path, this.label = ''});
+
+  factory RecordingFolderSuggestion.fromMap(Map<String, dynamic> map) {
+    return RecordingFolderSuggestion(
+      path: (map['path'] ?? '').toString().trim(),
+      label: (map['label'] ?? '').toString().trim(),
+    );
+  }
+}
+
 /// Runtime Android/OEM recording capability reported by the native module.
 @immutable
 class RecordingCapability {
@@ -87,6 +145,11 @@ class RecordingCapability {
   final int androidSdk;
   final String oemFamily;
   final String? nativeDialerPackage;
+  final String? defaultDialerPackage;
+  final bool defaultDialerIsGooglePhone;
+  final bool googlePhoneInstalled;
+  final bool googlePhoneStorageRestricted;
+  final String recordingCompatibilityStatus;
   final List<String> oemRecorderPackages;
   final bool callLogPermission;
   final bool audioPermission;
@@ -100,8 +163,11 @@ class RecordingCapability {
   final String? recordingsFolderName;
   final bool manualImportSupported;
   final int mediaStoreRecordingCount;
+  final int folderRecordingCount;
   final List<String> recordingFolderHints;
   final List<Map<String, dynamic>> recentMediaStoreRecordings;
+  final List<Map<String, dynamic>> recentFolderRecordings;
+  final List<RecordingFolderSuggestion> recordingFolderSuggestions;
   final List<String> notes;
 
   const RecordingCapability({
@@ -112,6 +178,11 @@ class RecordingCapability {
     this.androidSdk = 0,
     this.oemFamily = 'OTHER',
     this.nativeDialerPackage,
+    this.defaultDialerPackage,
+    this.defaultDialerIsGooglePhone = false,
+    this.googlePhoneInstalled = false,
+    this.googlePhoneStorageRestricted = false,
+    this.recordingCompatibilityStatus = '',
     this.oemRecorderPackages = const [],
     this.callLogPermission = false,
     this.audioPermission = false,
@@ -125,8 +196,11 @@ class RecordingCapability {
     this.recordingsFolderName,
     this.manualImportSupported = true,
     this.mediaStoreRecordingCount = 0,
+    this.folderRecordingCount = 0,
     this.recordingFolderHints = const [],
     this.recentMediaStoreRecordings = const [],
+    this.recentFolderRecordings = const [],
+    this.recordingFolderSuggestions = const [],
     this.notes = const [],
   });
 
@@ -135,6 +209,20 @@ class RecordingCapability {
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
         .toList();
+    final folderRecents = (map['recentFolderRecordings'] as List? ?? const [])
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+    final folderSuggestions =
+        (map['recordingFolderSuggestions'] as List? ?? const [])
+            .whereType<Map>()
+            .map(
+              (item) => RecordingFolderSuggestion.fromMap(
+                Map<String, dynamic>.from(item),
+              ),
+            )
+            .where((item) => item.path.isNotEmpty)
+            .toList();
     return RecordingCapability(
       manufacturer: (map['manufacturer'] ?? '').toString(),
       brand: (map['brand'] ?? '').toString(),
@@ -143,6 +231,14 @@ class RecordingCapability {
       androidSdk: (map['androidSdk'] as num?)?.toInt() ?? 0,
       oemFamily: (map['oemFamily'] ?? 'OTHER').toString(),
       nativeDialerPackage: map['nativeDialerPackage']?.toString(),
+      defaultDialerPackage:
+          (map['defaultDialerPackage'] ?? map['nativeDialerPackage'])
+              ?.toString(),
+      defaultDialerIsGooglePhone: map['defaultDialerIsGooglePhone'] == true,
+      googlePhoneInstalled: map['googlePhoneInstalled'] == true,
+      googlePhoneStorageRestricted: map['googlePhoneStorageRestricted'] == true,
+      recordingCompatibilityStatus: (map['recordingCompatibilityStatus'] ?? '')
+          .toString(),
       oemRecorderPackages: (map['oemRecorderPackages'] as List? ?? const [])
           .map((item) => item.toString())
           .toList(),
@@ -160,18 +256,52 @@ class RecordingCapability {
       manualImportSupported: map['manualImportSupported'] != false,
       mediaStoreRecordingCount:
           (map['mediaStoreRecordingCount'] as num?)?.toInt() ?? 0,
+      folderRecordingCount: (map['folderRecordingCount'] as num?)?.toInt() ?? 0,
       recordingFolderHints: (map['recordingFolderHints'] as List? ?? const [])
           .map((item) => item.toString())
           .toList(),
       recentMediaStoreRecordings: recents,
+      recentFolderRecordings: folderRecents,
+      recordingFolderSuggestions: folderSuggestions,
       notes: (map['notes'] as List? ?? const [])
           .map((item) => item.toString())
           .toList(),
     );
   }
 
+  int get detectedRecordingCount =>
+      mediaStoreRecordingCount + folderRecordingCount;
+
+  /// Device-level compatibility, with Google Phone's private storage taking
+  /// precedence over a MediaStore permission that cannot reach its recordings.
+  RecordingCompatibilityStatus get compatibilityStatus {
+    final nativeStatus = RecordingCompatibilityStatus.tryParse(
+      recordingCompatibilityStatus,
+    );
+    if (googlePhoneStorageRestricted ||
+        nativeStatus ==
+            RecordingCompatibilityStatus.googlePhoneStorageRestricted) {
+      return RecordingCompatibilityStatus.googlePhoneStorageRestricted;
+    }
+    if (detectedRecordingCount > 0 ||
+        nativeStatus == RecordingCompatibilityStatus.recordingDetected) {
+      return RecordingCompatibilityStatus.recordingDetected;
+    }
+    if (nativeStatus ==
+        RecordingCompatibilityStatus.automaticRecordingNotSupported) {
+      return RecordingCompatibilityStatus.automaticRecordingNotSupported;
+    }
+    if (nativeStatus ==
+            RecordingCompatibilityStatus.automaticRecordingSupported ||
+        automaticSyncSupported) {
+      return RecordingCompatibilityStatus.automaticRecordingSupported;
+    }
+    return RecordingCompatibilityStatus.automaticRecordingNotSupported;
+  }
+
   bool get hasAutomaticDiscovery =>
       automaticSyncSupported &&
+      !googlePhoneStorageRestricted &&
       (recordingCapability == 'AUTOMATIC_MEDIASTORE' ||
           recordingCapability == 'AUTOMATIC_FOLDER' ||
           recordingsFolderConfigured);
@@ -657,7 +787,17 @@ extension RecordingCapabilitySummary on RecordingCapability {
     model.trim(),
   ].where((part) => part.isNotEmpty).join(' ');
 
+  String get dialerLabel {
+    final package = (defaultDialerPackage ?? nativeDialerPackage ?? '').trim();
+    if (package.isEmpty) return 'Not reported';
+    return defaultDialerIsGooglePhone ? '$package (Google Phone)' : package;
+  }
+
   String get automaticSyncLabel {
+    if (googlePhoneStorageRestricted) {
+      return 'Google Phone Storage Restricted — automatic retrieval is not '
+          'possible for Google Phone recordings';
+    }
     if (recordingCapability == 'AUTOMATIC_FOLDER') {
       return 'Automatic scan of ${recordingsFolderName ?? 'selected folder'}';
     }
@@ -668,7 +808,12 @@ extension RecordingCapabilitySummary on RecordingCapability {
   }
 
   String get oemSupportLabel {
+    if (googlePhoneStorageRestricted) {
+      return 'Google Phone (app-private recording storage; no public export API)';
+    }
     switch (oemRecordingSupport) {
+      case 'GOOGLE_PHONE_PRIVATE_STORAGE':
+        return 'Google Phone (app-private recording storage)';
       case 'OEM_DIALER_RECORDING_MAY_EXIST_NO_PUBLIC_API':
         return 'OEM dialer may offer call recording (no public Android API)';
       case 'NO_KNOWN_OEM_RECORDING':

@@ -9,6 +9,7 @@ import '../../../core/services/mobile_call_recording_manager.dart';
 import '../../../core/services/mobile_recording_service.dart';
 import '../../../core/services/mobile_sim_call_service.dart';
 import '../../../core/services/office_sim_service.dart';
+import '../../../core/services/pending_recording_upload_queue.dart';
 import '../../../core/services/recording_upload_service.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../../core/widgets/empty_state.dart';
@@ -397,14 +398,30 @@ class _CallLogsScreenState extends State<CallLogsScreen>
             mainAxisSize: MainAxisSize.min,
             children: [
               const SizedBox(height: 8),
+              if (capability.googlePhoneStorageRestricted)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Text(
+                    googlePhoneRecordingRestrictionMessage,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      height: 1.4,
+                      color: Color(0xFFB45309),
+                    ),
+                  ),
+                ),
               if (capability.audioPermission ||
                   capability.recordingsFolderConfigured)
                 ListTile(
                   leading: const Icon(Icons.manage_search_rounded),
                   title: const Text('Find on this device'),
                   subtitle: Text(
-                    capability.recordingsFolderConfigured &&
-                            capability.audioPermission
+                    capability.googlePhoneStorageRestricted
+                        ? 'Only files already exported to shared storage or the '
+                              'selected folder can be found. Google Phone private '
+                              'recordings are not searchable.'
+                        : capability.recordingsFolderConfigured &&
+                              capability.audioPermission
                         ? 'Search Android media storage and '
                               '${capability.recordingsFolderName ?? 'your recordings folder'}. '
                               'Only an exact match is attached.'
@@ -418,6 +435,16 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                               'Choose the recordings folder or a file.',
                   ),
                   onTap: () => Navigator.pop(ctx, 'auto'),
+                )
+              else if (capability.googlePhoneStorageRestricted)
+                ListTile(
+                  leading: const Icon(Icons.lock_outline_rounded),
+                  title: const Text('Google Phone recording is private'),
+                  subtitle: const Text(
+                    'Use Share in Google Phone to send it to WACRM, or choose '
+                    'the recording file.',
+                  ),
+                  onTap: () => Navigator.pop(ctx, 'file'),
                 )
               else
                 ListTile(
@@ -454,7 +481,11 @@ class _CallLogsScreenState extends State<CallLogsScreen>
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                 child: Text(
-                  capability.recordingsFolderConfigured
+                  capability.googlePhoneStorageRestricted
+                      ? 'Google Phone recordings must be shared from Google '
+                            'Phone or chosen with the file picker. WACRM never '
+                            'records calls itself.'
+                      : capability.recordingsFolderConfigured
                       ? 'WACRM scans the selected folder for exact matches. '
                             'It never records calls itself.'
                       : capability.mediaStoreRecordingCount == 0 &&
@@ -547,10 +578,15 @@ class _CallLogsScreenState extends State<CallLogsScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'No unambiguous device recording was found yet. The call stays '
-              'queued and WACRM will retry automatically. If your phone saves '
-              'recordings in its own folder, choose that folder once in '
-              'Import recording.',
+              capability.googlePhoneStorageRestricted
+                  ? 'Google Phone Storage Restricted. '
+                        '$googlePhoneRecordingRestrictionMessage Automatic '
+                        'retrieval is not possible for this call; use Share or '
+                        'manual import.'
+                  : 'No unambiguous device recording was found yet. The call '
+                        'stays queued and WACRM will retry automatically. If your '
+                        'phone saves recordings in its own folder, choose that '
+                        'folder once in Import recording.',
             ),
             backgroundColor: const Color(0xFFB45309),
           ),
@@ -704,6 +740,52 @@ class _CallLogsScreenState extends State<CallLogsScreen>
   Future<void> _showRecordingCapability() async {
     final capability = await MobileCallRecordingManager.capability();
     if (!mounted) return;
+
+    final employeeKey = _employeeKey;
+    final queue = PendingRecordingUploadQueue(employeeKey);
+    await queue.reload();
+    if (!mounted) return;
+    final pendingUploads = queue.entries;
+    String? lastFailure;
+    for (final entry in pendingUploads.reversed) {
+      final detail = (entry.lastStatusDetail ?? '').trim();
+      final error = (entry.lastError ?? '').trim();
+      if (detail.isNotEmpty) {
+        lastFailure = detail;
+        break;
+      }
+      if (error.isNotEmpty) {
+        lastFailure = error;
+        break;
+      }
+    }
+
+    final loadedCalls = context.read<CallsProvider>().calls;
+    final loadedMobileCalls = loadedCalls
+        .where((call) => call.isMobile)
+        .toList();
+    final synchronizedCount = loadedMobileCalls
+        .where((call) => call.hasRecording)
+        .length;
+    final compatibility = capability.compatibilityStatus;
+    final detectedLabel = capability.detectedRecordingCount == 0
+        ? 'None accessible in the last 30 days'
+        : [
+            if (capability.mediaStoreRecordingCount > 0)
+              '${capability.mediaStoreRecordingCount} in media storage',
+            if (capability.folderRecordingCount > 0)
+              '${capability.folderRecordingCount} in the selected folder',
+          ].join(' • ');
+    final suggestedFolders = capability.recordingFolderSuggestions
+        .map(
+          (hint) =>
+              hint.label.isEmpty ? hint.path : '${hint.path} — ${hint.label}',
+        )
+        .join('\n');
+    final failureLabel = (lastFailure ?? '').trim().isEmpty
+        ? 'None'
+        : lastFailure!;
+
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -716,16 +798,21 @@ class _CallLogsScreenState extends State<CallLogsScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              _compatibilityBanner(compatibility),
               _capabilityRow('Device', capability.platformLabel),
               _capabilityRow(
                 'Android',
                 '${capability.androidVersion} (API ${capability.androidSdk})',
               ),
               _capabilityRow('OEM family', capability.oemFamily),
-              _capabilityRow(
-                'Native dialer',
-                capability.nativeDialerPackage ?? 'Not reported',
-              ),
+              _capabilityRow('Default dialer', capability.dialerLabel),
+              if (capability.googlePhoneInstalled)
+                _capabilityRow(
+                  'Google Phone',
+                  capability.defaultDialerIsGooglePhone
+                      ? 'Default dialer — recordings in app-private storage'
+                      : 'Installed (not the default dialer)',
+                ),
               _capabilityRow('Automatic sync', capability.automaticSyncLabel),
               _capabilityRow('OEM support', capability.oemSupportLabel),
               _capabilityRow(
@@ -733,12 +820,8 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                 capability.audioPermission ? 'Granted' : 'Not granted',
               ),
               _capabilityRow(
-                'Readable recordings',
-                capability.audioPermission
-                    ? '${capability.mediaStoreRecordingCount} in media storage'
-                    : capability.recordingsFolderConfigured
-                    ? 'Not used; scanning the selected folder'
-                    : 'Unavailable until audio access is granted',
+                RecordingCompatibilityStatus.recordingDetected.label,
+                detectedLabel,
               ),
               _capabilityRow(
                 'Recordings folder',
@@ -752,6 +835,22 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                     ? 'None detected'
                     : capability.recordingFolderHints.join(', '),
               ),
+              if (suggestedFolders.isNotEmpty)
+                _capabilityRow('Suggested folders', suggestedFolders),
+              _capabilityRow(
+                RecordingCompatibilityStatus.uploadPending.label,
+                pendingUploads.isEmpty
+                    ? 'None'
+                    : '${pendingUploads.length} recording(s) queued',
+              ),
+              _capabilityRow(
+                RecordingCompatibilityStatus.recordingSynchronized.label,
+                synchronizedCount == 0
+                    ? 'None in loaded Mobile SIM calls'
+                    : '$synchronizedCount of ${loadedMobileCalls.length} '
+                          'loaded Mobile SIM call(s)',
+              ),
+              _capabilityRow('Last failure', failureLabel),
               Wrap(
                 spacing: 4,
                 children: [
@@ -807,12 +906,24 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                 'device=${capability.platformLabel}',
                 'android=${capability.androidVersion} (API ${capability.androidSdk})',
                 'oem=${capability.oemFamily}',
-                'dialer=${capability.nativeDialerPackage ?? "unknown"}',
+                'defaultDialer=${capability.dialerLabel}',
+                'defaultDialerIsGooglePhone=${capability.defaultDialerIsGooglePhone}',
+                'googlePhoneInstalled=${capability.googlePhoneInstalled}',
+                'googlePhoneStorageRestricted=${capability.googlePhoneStorageRestricted}',
                 'audioPermission=${capability.audioPermission}',
                 'recordingsFolder=${capability.recordingsFolderConfigured ? (capability.recordingsFolderName ?? "selected") : "none"}',
                 'capability=${capability.recordingCapability}',
+                'compatibility=${compatibility.code}',
+                'compatibilityLabel=${compatibility.label}',
                 'readableRecordings=${capability.mediaStoreRecordingCount}',
+                'folderRecordings=${capability.folderRecordingCount}',
+                'detectedRecordings=${capability.detectedRecordingCount}',
+                'pendingUploads=${pendingUploads.length}',
+                'synchronizedMobileCalls=$synchronizedCount',
+                'loadedMobileCalls=${loadedMobileCalls.length}',
+                'lastFailure=$failureLabel',
                 'folders=${capability.recordingFolderHints.join("|")}',
+                'suggestedFolders=${capability.recordingFolderSuggestions.map((hint) => hint.path).join("|")}',
                 'recorders=${capability.oemRecorderPackages.join("|")}',
                 'notes=${capability.notes.join(" | ")}',
               ].join('\n');
@@ -826,7 +937,8 @@ class _CallLogsScreenState extends State<CallLogsScreen>
             },
             child: const Text('Copy diagnostics'),
           ),
-          if (!capability.audioPermission)
+          if (!capability.audioPermission &&
+              !capability.googlePhoneStorageRestricted)
             TextButton(
               onPressed: () async {
                 final status = await MobileSimCallService.requestPermissions();
@@ -851,6 +963,56 @@ class _CallLogsScreenState extends State<CallLogsScreen>
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _compatibilityBanner(RecordingCompatibilityStatus status) {
+    late final Color color;
+    late final Color background;
+    switch (status) {
+      case RecordingCompatibilityStatus.automaticRecordingSupported:
+      case RecordingCompatibilityStatus.recordingDetected:
+        color = AppColors.success;
+        background = AppColors.successLight;
+        break;
+      case RecordingCompatibilityStatus.googlePhoneStorageRestricted:
+        color = AppColors.warning;
+        background = AppColors.warningLight;
+        break;
+      case RecordingCompatibilityStatus.uploadPending:
+      case RecordingCompatibilityStatus.recordingSynchronized:
+        color = AppColors.primary;
+        background = AppColors.primaryLight;
+        break;
+      case RecordingCompatibilityStatus.automaticRecordingNotSupported:
+        color = AppColors.danger;
+        background = AppColors.dangerLight;
+        break;
+    }
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.info_outline_rounded, size: 16, color: color),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              status.label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
           ),
         ],
       ),

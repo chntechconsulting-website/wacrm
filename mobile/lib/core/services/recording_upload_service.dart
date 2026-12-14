@@ -156,6 +156,10 @@ class RecordingUploadService {
       final capability = await MobileCallRecordingManager.capability();
       final canDiscover =
           capability.audioPermission || capability.recordingsFolderConfigured;
+      final googlePhoneRestricted =
+          capability.googlePhoneStorageRestricted ||
+          capability.compatibilityStatus ==
+              RecordingCompatibilityStatus.googlePhoneStorageRestricted;
       final due = queue.dueEntries(forceRetry: forceRetry);
       var attempted = 0;
       for (final entry in due) {
@@ -170,16 +174,22 @@ class RecordingUploadService {
 
         if (!entry.hasFile) {
           if (!canDiscover) {
+            final reason = googlePhoneRestricted
+                ? 'Google Phone Storage Restricted. '
+                      '$googlePhoneRecordingRestrictionMessage'
+                : 'Android audio media access is not granted and no recordings '
+                      'folder is selected, so the OEM/dialer recording cannot be '
+                      'read. Allow Music and audio access or choose the recorder '
+                      'folder, then refresh.';
             await _handleNoRecording(
               queue,
               entry,
-              reason:
-                  'Android audio media access is not granted and no recordings '
-                  'folder is selected, so the OEM/dialer recording cannot be '
-                  'read. Allow Music and audio access or choose the recorder '
-                  'folder, then refresh.',
+              reason: reason,
+              terminal: googlePhoneRestricted,
             );
-            lastError = 'No audio access or recordings folder.';
+            lastError = googlePhoneRestricted
+                ? 'Google Phone Storage Restricted.'
+                : 'No audio access or recordings folder.';
             continue;
           }
           final match = await MobileCallRecordingManager.findRecordingForCall(
@@ -189,15 +199,21 @@ class RecordingUploadService {
             durationSeconds: entry.durationSeconds,
           );
           if (match == null) {
+            final reason = googlePhoneRestricted
+                ? 'Google Phone Storage Restricted. '
+                      '$googlePhoneRecordingRestrictionMessage'
+                : 'No phone recording was found for this call yet. Check that '
+                      'call recording is enabled in the phone dialer, or tap '
+                      'Import recording to choose the file yourself.';
             await _handleNoRecording(
               queue,
               entry,
-              reason:
-                  'No phone recording was found for this call yet. Check that '
-                  'call recording is enabled in the phone dialer, or tap Import '
-                  'recording to choose the file yourself.',
+              reason: reason,
+              terminal: googlePhoneRestricted,
             );
-            lastError = 'No device recording found yet.';
+            lastError = googlePhoneRestricted
+                ? 'Google Phone Storage Restricted.'
+                : 'No device recording found yet.';
             continue;
           }
           final withFile = await queue.withRecording(
@@ -457,6 +473,7 @@ class RecordingUploadService {
     PendingRecordingUploadQueue queue,
     PendingRecordingUpload entry, {
     required String reason,
+    bool terminal = false,
   }) async {
     final callId = entry.callId;
     final attempts = entry.attempts + 1;
@@ -466,7 +483,11 @@ class RecordingUploadService {
     // though the task is terminal. It must not make the task retryable again
     // or downgrade RECORDING_UNAVAILABLE back to PENDING_SYNC: only the normal
     // automatic budget decides whether another pass is scheduled.
+    // Google Phone's private storage can never be read by an ordinary app.
+    // Stop immediately with the real reason instead of retrying for 24 hours
+    // and showing a misleading "Pending Sync" state.
     final exhausted =
+        terminal ||
         age >= RecordingRetryPolicy.discoveryWindow ||
         attempts >= RecordingRetryPolicy.maxDiscoveryAttempts;
     final retryable = !exhausted;
