@@ -1,13 +1,19 @@
 # Redmi / Vivo SIM Call-Recording Detection – Investigation & Implementation Report
 
-> **Status: implemented locally, real-device verification pending.**
-> No physical Samsung, Redmi or Vivo device was connected to this environment.
-> The code and documentation changes are complete, unit tests pass, and the
-> Android module compiles, but **no claim is made that automatic recording has
-> been verified end-to-end on any specific Redmi or Vivo model.**
+> **Status: implemented and committed locally; diagnostic behavior verified on
+> one Redmi unit, full recording verification pending.**
+> A Xiaomi Redmi M2101K7AI (Android 11 / MIUI 12) was connected over USB on
+> 2026-12-14. Its WACRM diagnostics correctly reported
+> `Google Phone Storage Restricted` because Google Phone is the default dialer.
+> This confirms the Google Phone restriction detection, **not** automatic
+> recording.
 >
-> Nothing has been committed, pushed, merged or deployed. Production data and
-> the production database were not touched.
+> No Samsung or Vivo device was available, and no Redmi unit using the MIUI
+> dialer was available. **No claim is made that automatic recording works
+> end-to-end on any Redmi or Vivo model.**
+>
+> Changes are committed locally only. Nothing was pushed, merged or deployed,
+> and production data/database were not touched.
 
 ## 1. Executive summary
 
@@ -395,9 +401,28 @@ was introduced by the recording changes.
 
 ### 8.4 Real-device verification
 
-**Not performed.** No Samsung, Redmi or Vivo hardware was available in this
-environment. Automatic recording must not be claimed as verified for those
-devices until section 9 is completed on physical hardware.
+**Partially performed on one Redmi unit.**
+
+On 2026-12-14 a Xiaomi Redmi M2101K7AI (Android 11 / API 30, MIUI 12) was
+connected over USB and the release APK was installed. The phone's own WACRM
+diagnostics reported:
+
+- **Google Phone Storage Restricted** banner.
+- Device `Xiaomi M2101K7AI`, OEM family `XIAOMI`.
+- Default dialer `com.google.android.dialer (Google Phone)`.
+- Google Phone marked as the default dialer with app-private recording storage.
+- Audio permission granted.
+- `None accessible in the last 30 days` for Recording Detected.
+- Suggested folder `MIUI/sound_recorder/call_rec`.
+- No pending uploads, no synchronized recordings and no last failure.
+
+ADB also confirmed the same device facts independently: Google Phone is the
+default dialer, the MIUI `call_rec` folder exists and is empty, and the device
+has no other accessible call-recording source.
+
+This verifies the Google Phone restriction detection and diagnostics. It does
+**not** verify automatic recording on a vendor-dialer Redmi, nor any Samsung or
+Vivo device. Those remain pending under section 9.
 
 ## 9. Required real-device verification
 
@@ -438,8 +463,9 @@ Suggested matrix:
 | Device | Android | Default dialer | Folder | Automatic sync | Manual import | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | Samsung | | | `Recordings/Call` | | | regression check |
-| Redmi/POCO | | | `MIUI/sound_recorder/call_rec` | | | |
-| Vivo | | | `Recordings/Record/Call` | | | |
+| Redmi/POCO with MIUI dialer | | | `MIUI/sound_recorder/call_rec` | | | still required |
+| Vivo | | | `Recordings/Record/Call` | | | still required |
+| Redmi M2101K7AI | 11 / MIUI 12 | Google Phone | private | N/A — reported restricted | Not tested | diagnostics verified 2026-12-14 |
 | Redmi/Vivo with Google Phone | | Google Phone | private | N/A | Share/file picker | expected restricted |
 
 ## 10. Remaining limitations
@@ -457,7 +483,9 @@ Suggested matrix:
   call recording.
 - **No automatic retrieval for encrypted/protected files** or work-profile/MDM
   restrictions.
-- **Samsung/Redmi/Vivo verification is still pending** on physical devices.
+- **Full automatic-recording verification is still pending.** The Google Phone
+  restriction was verified on one Redmi M2101K7AI, but Samsung, Vivo and
+  MIUI-dialer Redmi automatic upload/playback are not yet verified.
 - **Pre-existing widget-test failures** in unrelated lead/drawer UI tests remain.
 
 ## 11. Alternatives considered
@@ -476,9 +504,10 @@ Suggested matrix:
 
 ## 12. Rollout status
 
-- Code and documentation are complete locally.
-- Nothing has been committed, pushed, merged or deployed.
+- Code and documentation are committed locally as `91fe6e9`.
+- The Google Phone restriction path was verified on a Redmi M2101K7AI.
+- Nothing has been pushed, merged or deployed.
 - No production database or production recording was modified.
-- Real-device sign-off is required before claiming automatic recording support
-  on any Redmi or Vivo model.
-- Await explicit confirmation before any commit, push, merge or deployment.
+- Samsung, Vivo and MIUI-dialer Redmi end-to-end sign-off is still required
+  before claiming automatic recording support on those devices.
+- Await explicit confirmation before any push, merge or deployment.

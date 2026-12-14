@@ -1,16 +1,20 @@
 # Android Mobile SIM Call Recording – Device Compatibility Report
 
-> **Status: implementation updated for Redmi/Vivo diagnostics; real-device
-> verification pending.**
-> No Samsung, Redmi, Vivo or Oppo hardware was attached to the build environment
-> used for this change. Nothing in this report should be read as a claim that
-> automatic SIM-call recording is universally available. The matrix below
-> records what the implementation can detect and what must still be verified on
-> physical devices.
+> **Status: implementation updated for Redmi/Vivo diagnostics; Google Phone
+> restriction verified on one Redmi unit. Full recording verification pending.**
+> A Xiaomi Redmi M2101K7AI (Android 11 / MIUI 12) was connected over USB on
+> 2026-12-14. WACRM reported `Google Phone Storage Restricted`, identified the
+> default dialer as `com.google.android.dialer`, and found no accessible
+> recordings. That confirms the restriction path only.
+>
+> No Samsung or Vivo hardware, and no Redmi unit using the MIUI dialer, has been
+> verified. Nothing in this report should be read as a claim that automatic
+> SIM-call recording is universally available. The matrix below records what the
+> implementation can detect and what must still be verified on physical devices.
 >
 > Redmi and Vivo devices that use **Google Phone** as the default dialer are a
 > special case: Google Phone keeps recordings in app-private storage, so WACRM
-> cannot retrieve them automatically. The app now reports
+> cannot retrieve them automatically. The app reports
 > **Google Phone Storage Restricted** and directs the employee to Google Phone's
 > Share action or the file picker. This is a platform limitation, not an upload
 > failure.
@@ -136,7 +140,7 @@ Legend: **TBD** = not yet verified; **Impl** = implementation path available.
 | Samsung (One UI) | Available on selected models/regions; may be disabled by firmware/carrier | Internal storage, Recordings/Call; often not MediaStore-indexed | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
 | Vivo (Funtouch / OriginOS) with Vivo dialer | Available on many models/regions | `Recordings/Record/Call` (reported on V2204, Android 12); older builds may use `Record/CallRecord` | MediaStore if indexed; otherwise selected folder | Impl | Folder path reported; end-to-end sync **TBD** |
 | Redmi / Xiaomi / POCO (MIUI/HyperOS) with MIUI dialer | Available on many models/regions | `MIUI/sound_recorder/call_rec`; often not MediaStore-visible | Selected folder (usually required) | Impl | **TBD** |
-| **Redmi / Vivo with Google Phone as default dialer** | Google Phone may record, but files are app-private | Not browsable through SAF, MediaStore or file managers | **None** (Google Phone Storage Restricted) | Google Phone Share → WACRM, or file picker | **Restricted by design** |
+| **Redmi / Vivo with Google Phone as default dialer** | Google Phone may record, but files are app-private | Not browsable through SAF, MediaStore or file managers | **None** (Google Phone Storage Restricted) | Google Phone Share → WACRM, or file picker | **Restricted by design; verified on Redmi M2101K7AI (Android 11 / MIUI 12)** |
 | Oppo (ColorOS) | Available on many models/regions | `Recordings/Call`, `Music/Recordings`; may be visible via MediaStore | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
 | Realme (realme UI) | Same family as ColorOS | Same as ColorOS | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
 | OnePlus (OxygenOS) | Selected models/regions | `Recordings/Call` | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
@@ -300,9 +304,34 @@ The queue still records the call as `RECORDING_UNAVAILABLE` with the reason
 
 ## 10. Verification status
 
-No physical Samsung, Redmi or Vivo device was available in this environment.
-All device rows above therefore remain **unverified**. The Flutter unit tests
-cover status mapping, compatibility labels, Google Phone precedence, folder
-detection and duration matching; Kotlin compilation verifies the native module
-builds. Real-device sign-off must follow section 5 before any claim of automatic
-recording support is made for a specific model.
+One physical device has been checked:
+
+| Field | Observed value |
+| --- | --- |
+| Manufacturer / model | Xiaomi Redmi M2101K7AI (`sunny`) |
+| Android version / API | Android 11 / API 30, MIUI 12 |
+| Default dialer | `com.google.android.dialer` (Google Phone) |
+| Google Phone default? | Yes |
+| Audio permission | Granted |
+| Compatibility banner | **Google Phone Storage Restricted** |
+| Recording Detected | None accessible in the last 30 days |
+| Selected folder | Not selected |
+| Suggested folder | `MIUI/sound_recorder/call_rec` |
+| Upload Pending / Synchronized | None |
+| Last failure | None |
+
+This verifies that the diagnostic correctly identifies Google Phone private
+storage and does not falsely advertise automatic retrieval on that unit.
+
+Still unverified:
+
+- Samsung vendor-dialer recording/import.
+- Redmi/Xiaomi with the MIUI/HyperOS dialer and `MIUI/sound_recorder/call_rec`.
+- Vivo Funtouch/OriginOS recording/import.
+- End-to-end automatic upload, playback, offline retry and duplicate handling
+  on any of those vendor-dialer devices.
+
+The Flutter unit tests cover status mapping, compatibility labels, Google Phone
+precedence, folder detection and duration matching; Kotlin compilation verifies
+the native module builds. Real-device sign-off must follow section 5 before any
+claim of automatic recording support is made for a specific model.
