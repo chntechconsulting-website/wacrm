@@ -1,7 +1,13 @@
+import csv
+import io
 import logging
 import math
 import re
 from types import SimpleNamespace
+
+import openpyxl
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 from fastapi import APIRouter, Depends, Query, UploadFile, File, HTTPException, status
 from fastapi.responses import StreamingResponse, Response
 from sqlalchemy.orm import Session, selectinload
@@ -2954,6 +2960,271 @@ def get_support_assigned_leads(
         "page": (skip // limit) + 1,
         "limit": limit
     }
+
+
+# =========================================================================
+# SUPPORT ASSIGNED LEADS EXPORT
+# =========================================================================
+
+SUPPORT_EXPORT_COLUMNS = [
+    "Lead No.",
+    "Customer Name",
+    "Company",
+    "Phone",
+    "Email",
+    "Primary POC",
+    "Location",
+    "Product / Service",
+    "Support Requirements",
+    "Assigned Agent",
+    "Support Manager",
+    "Sales Status",
+    "Support Status",
+    "Priority",
+    "Next Follow-up Date",
+    "Next Follow-up Time",
+]
+
+# Display labels mirror the Support queue. Legacy values are mapped to the
+# canonical Support status before the label is resolved.
+_SUPPORT_EXPORT_STATUS_LABELS = {
+    "NEW": "New",
+    "ONBOARDING": "Onboarding",
+    "INSTALLATION_PENDING": "Onboarding Pending",
+    "INSTALLATION_COMPLETED": "Onboarding Completed",
+    "TRAINING": "Training",
+    "ACTIVE": "Active",
+    "ISSUE_RAISED": "Issue Raised",
+    "RESOLVED": "Resolved",
+}
+
+_SUPPORT_EXPORT_LEGACY_STATUSES = {
+    "PENDING_ONBOARDING": "NEW",
+    "PENDING_CONTACT": "NEW",
+    "CONTACTED": "ONBOARDING",
+    "ONBOARDING_IN_PROGRESS": "ONBOARDING",
+    "IN_PROGRESS": "ONBOARDING",
+    "IN_TRAINING": "TRAINING",
+    "LIVE": "ACTIVE",
+    "COMPLETED": "RESOLVED",
+    "COMPLETE": "RESOLVED",
+    "DONE": "RESOLVED",
+}
+
+# Strings starting with these characters are interpreted as formulas by
+# Excel/Sheets. Export cells are treated as customer-entered text, never code.
+_EXPORT_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _support_export_status_label(value) -> str:
+    key = re.sub(r"[\s-]+", "_", str(value or "NEW").strip().upper())
+    key = _SUPPORT_EXPORT_LEGACY_STATUSES.get(key, key)
+    return _SUPPORT_EXPORT_STATUS_LABELS.get(key, key.replace("_", " ").title())
+
+
+def _support_export_agent_name(item: dict) -> str:
+    """Plain-text version of the queue's Assigned Agent cell."""
+    name = item.get("assigned_support_executive_name")
+    if name:
+        return name
+    if item.get("trial_status") and not item.get("support_handoff_id"):
+        manager = item.get("assigned_support_manager_name")
+        return f"Support Manager: {manager}" if manager else "Pending assignment"
+    return "Unassigned Agent"
+
+
+def _support_export_date(value) -> str:
+    """Render an ISO date as DD/MM/YYYY (the date format used in the UI)."""
+    if not value:
+        return ""
+    parts = str(value).split("T")[0].split("-")
+    if len(parts) == 3:
+        return f"{parts[2]}/{parts[1]}/{parts[0]}"
+    return str(value)
+
+
+def _export_cell(value):
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.startswith(_EXPORT_FORMULA_PREFIXES):
+        return f"'{value}"
+    return value
+
+
+def _build_support_export_rows(items: List[dict]) -> List[list]:
+    rows = []
+    for item in items:
+        primary_poc = item.get("primary_poc") or {}
+        poc_label = " - ".join(
+            part for part in (primary_poc.get("name"), primary_poc.get("mobile")) if part
+        )
+        sales_status = str(
+            item.get("sales_status") or item.get("status") or ""
+        ).replace("_", " ")
+        row = [
+            item.get("lead_number")
+            if item.get("lead_number") is not None
+            else item.get("id"),
+            item.get("contact_person") or item.get("name") or "",
+            item.get("company_name") or item.get("company") or "",
+            item.get("phone") or "",
+            item.get("email") or "",
+            poc_label,
+            item.get("location") or "",
+            item.get("product_service") or "",
+            item.get("support_requirements") or "",
+            _support_export_agent_name(item),
+            item.get("assigned_support_manager_name") or "",
+            sales_status,
+            _support_export_status_label(item.get("support_status")),
+            item.get("priority") or "MEDIUM",
+            _support_export_date(item.get("next_followup_date")),
+            item.get("next_followup_time") or "",
+        ]
+        rows.append([_export_cell(value) for value in row])
+    return rows
+
+
+@router.get("/support/assigned/export")
+def export_support_assigned_leads(
+    format: str = Query("xlsx", description="Export format: xlsx or csv"),
+    search: Optional[str] = Query(None),
+    status: Optional[str] = Query(None, alias="status"),
+    priority: Optional[str] = Query(None),
+    source: Optional[str] = Query(None),
+    assigned_agent_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Export every Support Assigned Lead matching the current filters.
+
+    The export reuses the Support queue endpoint page by page, so the file
+    always obeys the exact same role scope and filters as the on-screen list
+    (Support Executive -> own leads, Support Manager -> team, Admin -> all).
+    """
+    export_format = (format or "xlsx").strip().lower()
+    if export_format not in ("xlsx", "csv"):
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported export format. Use 'xlsx' or 'csv'.",
+        )
+
+    export_items: List[dict] = []
+    page_size = 200
+    offset = 0
+    while True:
+        page = get_support_assigned_leads(
+            search=search,
+            status=status,
+            priority=priority,
+            source=source,
+            assigned_agent_id=assigned_agent_id,
+            skip=offset,
+            limit=page_size,
+            db=db,
+            current_user=current_user,
+        )
+        page_items = page.get("items") or []
+        export_items.extend(page_items)
+        offset += len(page_items)
+        if (
+            not page_items
+            or len(page_items) < page_size
+            or offset >= (page.get("total") or 0)
+        ):
+            break
+
+    rows = _build_support_export_rows(export_items)
+    today_str = get_ist_now().strftime("%Y-%m-%d")
+
+    if export_format == "csv":
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(SUPPORT_EXPORT_COLUMNS)
+        writer.writerows(rows)
+        # utf-8-sig keeps Indian names/addresses readable when the CSV is
+        # opened directly in Excel on Windows.
+        payload = output.getvalue().encode("utf-8-sig")
+        return Response(
+            content=payload,
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": (
+                    "attachment; filename="
+                    f"WACRM_Support_Assigned_Leads_{today_str}.csv"
+                )
+            },
+        )
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Support Assigned Leads"
+    ws.views.sheetView[0].showGridLines = True
+
+    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    header_fill = PatternFill(
+        start_color="1E3A8A", end_color="1E3A8A", fill_type="solid"
+    )
+    align_center = Alignment(horizontal="center", vertical="center")
+    align_left = Alignment(horizontal="left", vertical="center")
+    thin_border = Border(
+        left=Side(style="thin", color="E2E8F0"),
+        right=Side(style="thin", color="E2E8F0"),
+        top=Side(style="thin", color="E2E8F0"),
+        bottom=Side(style="thin", color="E2E8F0"),
+    )
+
+    ws.append(SUPPORT_EXPORT_COLUMNS)
+    for col_idx in range(1, len(SUPPORT_EXPORT_COLUMNS) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = align_center
+
+    for row_idx, row_data in enumerate(rows, start=2):
+        ws.append(row_data)
+        fill = PatternFill(
+            start_color="F8FAFC" if row_idx % 2 == 0 else "FFFFFF",
+            fill_type="solid",
+        )
+        for col_idx in range(1, len(row_data) + 1):
+            cell = ws.cell(row=row_idx, column=col_idx)
+            cell.fill = fill
+            cell.border = thin_border
+            cell.alignment = align_left
+
+    for col in ws.columns:
+        max_len = 0
+        col_letter = get_column_letter(col[0].column)
+        for cell in col:
+            value_len = len(str(cell.value or ""))
+            if value_len > max_len:
+                max_len = value_len
+        ws.column_dimensions[col_letter].width = min(max(max_len + 3, 12), 45)
+
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = (
+        f"A1:{get_column_letter(len(SUPPORT_EXPORT_COLUMNS))}"
+        f"{max(len(rows) + 1, 1)}"
+    )
+
+    stream = io.BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+
+    return StreamingResponse(
+        stream,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ),
+        headers={
+            "Content-Disposition": (
+                "attachment; filename="
+                f"WACRM_Support_Assigned_Leads_{today_str}.xlsx"
+            )
+        },
+    )
 
 
 @router.get("/{lead_id}/purchase-details")

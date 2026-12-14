@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
@@ -36,7 +36,11 @@ import {
   ShieldCheck,
   MessageSquare,
   History,
-  ArrowRightLeft
+  ArrowRightLeft,
+  Download,
+  ChevronDown,
+  FileSpreadsheet,
+  FileText
 } from 'lucide-react';
 
 // Support status is independent from the Sales lead status. The backend
@@ -179,6 +183,29 @@ export default function SupportAssignedLeadsPage() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  // Export menu (Excel / CSV)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const exportMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return undefined;
+    const handleOutsideClick = (event) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [exportMenuOpen]);
+
   const [searchParams] = useSearchParams();
 
   // Auto-open lead drawer if openLeadId query parameter is provided
@@ -270,6 +297,64 @@ export default function SupportAssignedLeadsPage() {
   useEffect(() => {
     fetchAssignedLeads();
   }, [fetchAssignedLeads]);
+
+  // Export ALL rows matching the active filters (not only the current page).
+  const handleExport = async (format) => {
+    if (exporting) return;
+    setExportMenuOpen(false);
+    setExporting(true);
+
+    try {
+      const params = { format };
+      if (debouncedSearch.trim()) params.search = debouncedSearch.trim();
+      if (statusFilter !== 'ALL') params.status = statusFilter;
+      if (priorityFilter !== 'ALL') params.priority = priorityFilter;
+      if (sourceFilter !== 'ALL') params.source = sourceFilter;
+      if (agentFilter) params.assigned_agent_id = agentFilter;
+
+      const response = await API.get('/leads/support/assigned/export', {
+        params,
+        responseType: 'blob',
+        timeout: 120000,
+        skipCache: true
+      });
+
+      const todayStr = new Date().toISOString().split('T')[0];
+      const filename = `WACRM_Support_Assigned_Leads_${todayStr}.${format}`;
+      const mimeType = format === 'xlsx'
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : 'text/csv';
+
+      const blob = new Blob([response.data], { type: mimeType });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(downloadUrl);
+
+      showToast(`Exported ${total} support lead${total === 1 ? '' : 's'} to ${filename}.`);
+    } catch (err) {
+      console.error('Failed to export support leads:', err);
+      let message = 'Failed to export support leads.';
+      const errorData = err.response?.data;
+      if (errorData instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await errorData.text());
+          if (parsed?.detail) message = parsed.detail;
+        } catch (parseErr) {
+          // Keep the generic message when the error body is not JSON.
+        }
+      } else if (errorData?.detail) {
+        message = errorData.detail;
+      }
+      showToast(message);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   // Fetch Activities for Selected Lead Drawer
   const fetchLeadActivities = async (leadId) => {
@@ -731,6 +816,45 @@ export default function SupportAssignedLeadsPage() {
             <Filter size={14} />
             <span>Reset</span>
           </button>
+
+          <div className="support-export-wrap" ref={exportMenuRef}>
+            <button
+              type="button"
+              className="support-btn-export"
+              onClick={() => setExportMenuOpen((open) => !open)}
+              disabled={exporting}
+              title="Export the filtered support leads"
+              aria-haspopup="menu"
+              aria-expanded={exportMenuOpen}
+            >
+              {exporting
+                ? <RefreshCw size={14} className="spin-icon" />
+                : <Download size={14} />}
+              <span>{exporting ? 'Exporting...' : 'Export'}</span>
+              <ChevronDown size={14} />
+            </button>
+
+            {exportMenuOpen && !exporting && (
+              <div className="support-export-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleExport('xlsx')}
+                >
+                  <FileSpreadsheet size={15} />
+                  <span>Excel (.xlsx)</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleExport('csv')}
+                >
+                  <FileText size={15} />
+                  <span>CSV (.csv)</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
