@@ -102,7 +102,7 @@ Legend: **TBD** = not yet verified; **Impl** = implementation path available.
 | OEM | Typical OEM dialer recording | Typical folder / access | Automatic discovery expected | Manual import | Status |
 | --- | --- | --- | --- | --- | --- |
 | Samsung (One UI) | Available on selected models/regions; may be disabled by firmware/carrier | Internal storage, Recordings/Call; often not MediaStore-indexed | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
-| Vivo (Funtouch / OriginOS) | Available on many models/regions | `Record/CallRecord`, Recordings; may be visible via MediaStore | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
+| Vivo (Funtouch / OriginOS) | Available on many models/regions | `Recordings/Record/Call` (verified on V2204, Android 12); older builds may use `Record/CallRecord` | MediaStore if indexed; otherwise selected folder | Impl | **Verified on V2204** |
 | Oppo (ColorOS) | Available on many models/regions | `Recordings/Call`, `Music/Recordings`; may be visible via MediaStore | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
 | Realme (realme UI) | Same family as ColorOS | Same as ColorOS | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
 | OnePlus (OxygenOS) | Selected models/regions | `Recordings/Call` | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
@@ -152,9 +152,10 @@ so WACRM can scan it automatically for this and later calls. **Choose a
 recording file** (SAF) and the OEM recorder's share action remain available as
 one-off paths. This is a device limitation, not an upload failure.
 
-Vivo Funtouch/OriginOS (including Android 11) usually writes to
-`Internal storage/Record/CallRecord`; selecting either `CallRecord` or its
-parent `Record` works because the scanner includes one subfolder level.
+Vivo Funtouch/OriginOS writes call recordings to
+`Internal storage/Recordings/Record/Call` on V2204 (Android 12); older builds
+may use `Record/CallRecord`. Selecting either the `Call` folder or its parent
+`Record` works because the scanner includes one subfolder level.
 
 Backing out of the system file picker or folder picker is treated as a
 cancellation and does not show a “no recording found” error.

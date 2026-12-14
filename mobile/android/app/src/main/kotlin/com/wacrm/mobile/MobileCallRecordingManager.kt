@@ -377,10 +377,12 @@ class MobileCallRecordingManager(
             }
             if (family == "VIVO") {
                 add(
-                    "Vivo Funtouch/OriginOS typically stores call recordings " +
-                        "in Record/CallRecord. Choose that folder (or its parent " +
-                        "Record) through Import recording → Choose recordings " +
-                        "folder so later calls are scanned automatically."
+                    "Vivo Funtouch/OriginOS stores call recordings in " +
+                        "Recordings/Record/Call on V2204 (Android 12); older " +
+                        "builds may use Record/CallRecord. Choose that folder (or " +
+                        "its parent Record) through Import recording → Choose " +
+                        "recordings folder so later calls are scanned " +
+                        "automatically."
                 )
             }
             if (recorderPackages.isEmpty()) {
@@ -654,7 +656,8 @@ class MobileCallRecordingManager(
     /**
      * Lists audio files from the employee-selected tree. It looks at the tree's
      * direct children and one level of subfolders, which covers layouts such as
-     * Recordings/Call, Record/CallRecord and MIUI/sound_recorder/call_rec.
+     * Recordings/Call, Recordings/Record/Call, Record/CallRecord and
+     * MIUI/sound_recorder/call_rec.
      */
     private fun listFolderAudioRows(
         treeUri: Uri,
