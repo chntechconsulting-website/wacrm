@@ -1,11 +1,14 @@
 # Android Mobile SIM Call Recording – Device Compatibility Report
 
 > **Status: implementation updated for Redmi/Vivo diagnostics; Google Phone
-> restriction verified on one Redmi unit. Full recording verification pending.**
+> restriction and manual Share import verified on one Redmi unit. Automatic
+> vendor recording verification pending.**
 > A Xiaomi Redmi M2101K7AI (Android 11 / MIUI 12) was connected over USB on
 > 2026-12-14. WACRM reported `Google Phone Storage Restricted`, identified the
 > default dialer as `com.google.android.dialer`, and found no accessible
-> recordings. That confirms the restriction path only.
+> recordings. Google Phone's own in-call recording was then imported through
+> **Share → WACRM** and played back in the app. Automatic retrieval remains
+> impossible for Google Phone by design.
 >
 > No Samsung or Vivo hardware, and no Redmi unit using the MIUI dialer, has been
 > verified. Nothing in this report should be read as a claim that automatic
@@ -140,7 +143,7 @@ Legend: **TBD** = not yet verified; **Impl** = implementation path available.
 | Samsung (One UI) | Available on selected models/regions; may be disabled by firmware/carrier | Internal storage, Recordings/Call; often not MediaStore-indexed | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
 | Vivo (Funtouch / OriginOS) with Vivo dialer | Available on many models/regions | `Recordings/Record/Call` (reported on V2204, Android 12); older builds may use `Record/CallRecord` | MediaStore if indexed; otherwise selected folder | Impl | Folder path reported; end-to-end sync **TBD** |
 | Redmi / Xiaomi / POCO (MIUI/HyperOS) with MIUI dialer | Available on many models/regions | `MIUI/sound_recorder/call_rec`; often not MediaStore-visible | Selected folder (usually required) | Impl | **TBD** |
-| **Redmi / Vivo with Google Phone as default dialer** | Google Phone may record, but files are app-private | Not browsable through SAF, MediaStore or file managers | **None** (Google Phone Storage Restricted) | Google Phone Share → WACRM, or file picker | **Restricted by design; verified on Redmi M2101K7AI (Android 11 / MIUI 12)** |
+| **Redmi / Vivo with Google Phone as default dialer** | Google Phone may record, but files are app-private | Not browsable through SAF, MediaStore or file managers | **None** (Google Phone Storage Restricted) | Google Phone Share → WACRM, or file picker | **Restricted by design; manual Share verified on Redmi M2101K7AI (Android 11 / MIUI 12)** |
 | Oppo (ColorOS) | Available on many models/regions | `Recordings/Call`, `Music/Recordings`; may be visible via MediaStore | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
 | Realme (realme UI) | Same family as ColorOS | Same as ColorOS | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
 | OnePlus (OxygenOS) | Selected models/regions | `Recordings/Call` | MediaStore if indexed; otherwise selected folder | Impl | **TBD** |
@@ -322,6 +325,35 @@ One physical device has been checked:
 
 This verifies that the diagnostic correctly identifies Google Phone private
 storage and does not falsely advertise automatic retrieval on that unit.
+
+### 10.1 Call test on the same Redmi (Google Phone)
+
+Three outbound calls were placed on 2026-12-14:
+
+| Time | SIM | Call duration | Google Phone recording | WACRM result |
+| --- | --- | --- | --- | --- |
+| 12:08 | 2 WAHRMS (Office SIM) | 62s | 19s (started mid-call) | Manual Share uploaded; **Verification Failed** — 19s vs 62s, beyond tolerance |
+| 12:30 | 1 airtel (personal SIM) | 87s | 100s | Not synced to CRM (personal SIM gate) |
+| 12:41 | 2 WAHRMS (Office SIM) | 21s | 9s (started at answer) | Manual Share uploaded; **Available**, playback verified |
+
+Observed behaviour:
+
+- Google Phone's in-call **Record** control is disabled while the call is
+  `DIALING` and enabled once the call becomes `ACTIVE`.
+- Google Phone stored all three recordings in app-private storage.
+  `MIUI/sound_recorder/call_rec` stayed empty and no MediaStore audio row
+  appeared, so WACRM's automatic discovery cannot see them.
+- The synced calls initially showed **Pending Sync** with
+  **Google Phone Storage Restricted**, as designed.
+- Google Phone **Share → WACRM** imported the WAV through the existing recording
+  API. The backend duration rule (`abs(recording - call) > max(20s, 30%)`)
+  rejected the partial 19s clip attached to a 62s call and accepted the 9s clip
+  attached to a 21s call.
+- The accepted recording is playable in WACRM via **Play**.
+
+The manual fallback is therefore verified end-to-end on this unit. Automatic
+retrieval remains impossible by design whenever Google Phone is the default
+dialer.
 
 Still unverified:
 

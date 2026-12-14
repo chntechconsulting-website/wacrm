@@ -1,19 +1,22 @@
 # Redmi / Vivo SIM Call-Recording Detection – Investigation & Implementation Report
 
-> **Status: implemented and committed locally; diagnostic behavior verified on
-> one Redmi unit, full recording verification pending.**
+> **Status: implemented and committed locally; diagnostics and Google Phone
+> Share import verified on one Redmi unit, automatic vendor recording pending.**
 > A Xiaomi Redmi M2101K7AI (Android 11 / MIUI 12) was connected over USB on
 > 2026-12-14. Its WACRM diagnostics correctly reported
 > `Google Phone Storage Restricted` because Google Phone is the default dialer.
-> This confirms the Google Phone restriction detection, **not** automatic
-> recording.
+> A Google Phone in-call recording was imported through **Share → WACRM**,
+> attached to the matching call and played back, confirming the manual fallback.
+> Automatic recording on vendor dialers is **not** verified.
 >
 > No Samsung or Vivo device was available, and no Redmi unit using the MIUI
 > dialer was available. **No claim is made that automatic recording works
 > end-to-end on any Redmi or Vivo model.**
 >
-> Changes are committed locally only. Nothing was pushed, merged or deployed,
-> and production data/database were not touched.
+> Changes are committed locally only. Nothing was pushed, merged or deployed.
+> During the real-device test one call recording was uploaded to the production
+> CRM and attached to the test call log; no leads, call logs or recordings were
+> deleted.
 
 ## 1. Executive summary
 
@@ -160,7 +163,7 @@ saving/exporting the file and choosing it in WACRM).
 | Samsung, vendor dialer | Shared `Recordings/Call` | Yes when MediaStore-indexed or folder selected | Existing MediaStore/SAF discovery; unchanged behaviour |
 | Redmi/POCO, MIUI/HyperOS dialer | `MIUI/sound_recorder/call_rec` | Usually requires one-time SAF folder selection | Suggests the folder; scans it after selection |
 | Vivo, Funtouch/OriginOS dialer | `Recordings/Record/Call`; older paths vary | Usually requires one-time SAF folder selection | Suggests the folder; scans it after selection |
-| Redmi/Vivo/Pixel, Google Phone default | Google Phone app-private storage | **No** | Reports **Google Phone Storage Restricted**; guides to Google Phone Share or file picker |
+| Redmi/Vivo/Pixel, Google Phone default | Google Phone app-private storage | **No** | Reports **Google Phone Storage Restricted**; guides to Google Phone Share or file picker. Manual Share import verified on Redmi M2101K7AI |
 | Any device, recording exported to shared storage | Chosen folder / media storage | Yes, if readable and matched | Existing discovery or manual import |
 | Any device, no OEM recording feature | None | Not applicable | **Automatic Recording Not Supported** / manual import only |
 
@@ -420,9 +423,32 @@ ADB also confirmed the same device facts independently: Google Phone is the
 default dialer, the MIUI `call_rec` folder exists and is empty, and the device
 has no other accessible call-recording source.
 
-This verifies the Google Phone restriction detection and diagnostics. It does
-**not** verify automatic recording on a vendor-dialer Redmi, nor any Samsung or
-Vivo device. Those remain pending under section 9.
+**Call-recording test.** Three outbound calls to `9344640682` were placed from
+the same unit:
+
+| Time | SIM | Call duration | Google Phone recording | WACRM result |
+| --- | --- | --- | --- | --- |
+| 12:08 | 2 WAHRMS (Office SIM) | 62s | 19s (started mid-call) | Manual Share uploaded; **Verification Failed** — 19s vs 62s |
+| 12:30 | 1 airtel (personal SIM) | 87s | 100s | Not synced to CRM (personal SIM) |
+| 12:41 | 2 WAHRMS (Office SIM) | 21s | 9s (started at answer) | Manual Share uploaded; **Available**, playback verified |
+
+Verified details:
+
+- In-call **Record** is greyed out during `DIALING` and enabled after the call
+  becomes `ACTIVE`.
+- Google Phone saved every recording in app-private storage;
+  `MIUI/sound_recorder/call_rec` remained empty and no MediaStore row appeared.
+- WACRM showed **Pending Sync** / **Google Phone Storage Restricted** for the
+  call and did not attempt a false upload.
+- Google Phone **Share → WACRM** uploaded the WAV and attached it to the correct
+  call. The backend duration rule (`abs(recording - call) > max(20s, 30%)`)
+  rejected the 19s partial clip against the 62s call and accepted the 9s clip
+  against the 21s call.
+- The accepted 9s recording played in WACRM via **Play**.
+
+This verifies Google Phone restriction detection, diagnostics and the manual
+Share fallback. It does **not** verify automatic recording on a vendor-dialer
+Redmi, nor any Samsung or Vivo device. Those remain pending under section 9.
 
 ## 9. Required real-device verification
 
@@ -484,8 +510,9 @@ Suggested matrix:
 - **No automatic retrieval for encrypted/protected files** or work-profile/MDM
   restrictions.
 - **Full automatic-recording verification is still pending.** The Google Phone
-  restriction was verified on one Redmi M2101K7AI, but Samsung, Vivo and
-  MIUI-dialer Redmi automatic upload/playback are not yet verified.
+  restriction and manual Share import were verified on one Redmi M2101K7AI, but
+  Samsung, Vivo and MIUI-dialer Redmi automatic upload/playback are not yet
+  verified.
 - **Pre-existing widget-test failures** in unrelated lead/drawer UI tests remain.
 
 ## 11. Alternatives considered
@@ -504,10 +531,15 @@ Suggested matrix:
 
 ## 12. Rollout status
 
-- Code and documentation are committed locally as `91fe6e9`.
-- The Google Phone restriction path was verified on a Redmi M2101K7AI.
+- Code and documentation are committed locally as `91fe6e9` (feature) and
+  `b335ca3` (Redmi diagnostics verification).
+- The Google Phone restriction path and the manual **Share → WACRM** import were
+  verified on a Redmi M2101K7AI, including in-app playback.
+- The automatic-sync path correctly reports the restriction and does not upload
+  Google Phone private files.
 - Nothing has been pushed, merged or deployed.
-- No production database or production recording was modified.
+- No call logs, recordings or leads were deleted. One test call recording was
+  uploaded to the production CRM and attached to the test call log.
 - Samsung, Vivo and MIUI-dialer Redmi end-to-end sign-off is still required
   before claiming automatic recording support on those devices.
 - Await explicit confirmation before any push, merge or deployment.
