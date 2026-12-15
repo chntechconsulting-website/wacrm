@@ -32,7 +32,7 @@ jobs:
             LOG=/tmp/wacrm_recording_diag_ssh.log
             : > "$LOG"
             exec >>"$LOG" 2>&1
-            TOKEN="${{ github.run_id }}_${{ github.run_attempt }}"
+            TOKEN="$(date -u +%Y%m%dT%H%M%SZ)_$$"
             printf '%s\n' "$TOKEN" > /tmp/wacrm_recording_diag_token
             chmod 644 /tmp/wacrm_recording_diag_token
             APP=/opt/wacrm/backend
@@ -742,12 +742,13 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
-          DIAG_TOKEN: ${{ github.run_id }}_${{ github.run_attempt }}
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
           ssh-keyscan -p 22 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          DIAG_TOKEN=$(ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" 'cat /tmp/wacrm_recording_diag_token 2>/dev/null' | tr -d '\r\n')
+          if [ -z "$DIAG_TOKEN" ]; then DIAG_TOKEN="missing"; fi
           ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_recording_diag_${DIAG_TOKEN}.json 2>/dev/null" > diag_result.json || true
           ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_recording_diag_${DIAG_TOKEN}_error.txt 2>/dev/null" > diag_error.txt || true
           ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_recording_diag_${DIAG_TOKEN}_status.txt 2>/dev/null" > diag_status.txt || true
