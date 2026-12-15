@@ -94,6 +94,11 @@ jobs:
                 if TOKEN
                 else None
             )
+            URL_FILE = (
+                Path("/tmp/wacrm_playback_check_{}_url.txt".format(TOKEN))
+                if TOKEN
+                else None
+            )
 
 
             def write_status(value):
@@ -179,6 +184,15 @@ jobs:
                 db = None
                 try:
                     write_status("running")
+                    for stale in Path("/tmp").glob(
+                        "wacrm_playback_check_*_url.txt"
+                    ):
+                        if URL_FILE is not None and str(stale) == str(URL_FILE):
+                            continue
+                        try:
+                            stale.unlink()
+                        except OSError:
+                            pass
                     sys.path.insert(0, str(BASE))
 
                     from config import settings
@@ -287,6 +301,14 @@ jobs:
                                 "path": signed_parts.path or None,
                                 "has_sig": "sig=" in (signed_parts.query or ""),
                             }
+                            if signed and URL_FILE is not None:
+                                try:
+                                    URL_FILE.write_text(
+                                        str(signed), encoding="utf-8"
+                                    )
+                                    make_readable(URL_FILE)
+                                except Exception as exc:
+                                    result["signed"]["url_file_error"] = repr(exc)
 
                             try:
                                 response = build_call_log_response(call, db)
@@ -312,21 +334,15 @@ jobs:
                                 result["api"] = {"error": repr(exc)}
 
                             playback_target = signed
-                            if playback_target and playback_target.startswith("/"):
-                                playback_target = (
-                                    "https://www.wapluscrm.in" + playback_target
-                                )
-                            if playback_target and playback_target.startswith(
-                                ("http://", "https://")
-                            ):
-                                try:
-                                    result["playback"] = fetch_check(
-                                        playback_target
-                                    )
-                                except Exception as exc:
-                                    result["playback"] = {"error": repr(exc)}
-                            else:
-                                result["playback"] = {"error": "no signed url"}
+                            result["playback"] = {
+                                "deferred": True,
+                                "reason": "self request runs before uvicorn serves",
+                                "started_from": (
+                                    "server-side post-startup step"
+                                    if playback_target
+                                    else None
+                                ),
+                            }
 
                             if resolved:
                                 try:
@@ -396,6 +412,25 @@ jobs:
               sleep 2
             done
             chmod 644 "$RESULT_FILE" "$ERROR_FILE" 2>/dev/null || true
+
+            URL_FILE="/tmp/wacrm_playback_check_${TOKEN}_url.txt"
+            echo "=== POST-STARTUP PLAYBACK CHECK ==="
+            if [ -s "$URL_FILE" ]; then
+              SIGNED_URL="$(cat "$URL_FILE")"
+              for i in $(seq 1 12); do
+                sleep 5
+                CHECK=$(curl -sS -o /dev/null --max-redirs 5 --connect-timeout 5 --max-time 20 \
+                  -w "attempt=$i status=%{http_code} type=%{content_type} bytes=%{size_download} redirects=%{num_redirects}" \
+                  "$SIGNED_URL" 2>&1 || true)
+                echo "$CHECK"
+                case "$CHECK" in
+                  *"status=200"*) break ;;
+                esac
+              done
+              rm -f "$URL_FILE"
+            else
+              echo "no signed playback URL file"
+            fi
 
             echo "=== STATUS ==="
             cat "$STATUS_FILE" 2>&1 || true
