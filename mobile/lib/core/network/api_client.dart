@@ -44,6 +44,7 @@ class ApiClient {
         isLoginEndpoint ||
         requestUrl.contains('/auth/login') ||
         requestUrl.contains('/auth/token') ||
+        requestUrl.contains('/auth/2fa/verify') ||
         requestUrl.contains('/doocti/') ||
         requestUrl.contains('/ivr/') ||
         requestUrl.contains('/integrations/');
@@ -145,7 +146,9 @@ class ApiClient {
       }
       final headers = await _getHeaders();
       final isLogin =
-          url.contains('/auth/login') || url.contains('/auth/token');
+          url.contains('/auth/login') ||
+          url.contains('/auth/token') ||
+          url.contains('/auth/2fa/verify');
 
       final encodedBody = body != null ? jsonEncode(body) : null;
       final response = await _httpClient

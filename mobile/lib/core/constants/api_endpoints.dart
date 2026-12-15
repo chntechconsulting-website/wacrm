@@ -34,6 +34,7 @@ class ApiEndpoints {
   static String get me => '$apiPrefix/auth/me';
   static String get logout => '$apiPrefix/auth/logout';
   static String get changePassword => '$apiPrefix/auth/change-password';
+  static String get verifyTwoFactor => '$apiPrefix/auth/2fa/verify';
 
   // Users & Hierarchy
   static String get users => '$apiPrefix/users';

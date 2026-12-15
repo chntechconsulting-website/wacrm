@@ -19,6 +19,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passwordController = TextEditingController();
   bool _obscurePassword = true;
   bool _rememberMe = true;
+  bool _submitting = false;
 
   @override
   void initState() {
@@ -46,7 +47,9 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   void _handleLogin() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (_submitting || !_formKey.currentState!.validate()) return;
+
+    setState(() => _submitting = true);
 
     final authProvider = context.read<AuthProvider>();
     final success = await authProvider.login(
@@ -55,7 +58,17 @@ class _LoginScreenState extends State<LoginScreen> {
       rememberMe: _rememberMe,
     );
 
-    if (!success && mounted) {
+    if (!mounted) return;
+    setState(() => _submitting = false);
+
+    // The password was accepted but the account uses TOTP two-factor
+    // authentication. No CRM session exists yet; ask for the code.
+    if (authProvider.twoFactorRequired) {
+      await _showTwoFactorDialog(authProvider);
+      return;
+    }
+
+    if (!success) {
       final msg = authProvider.errorMessage ?? 'Invalid credentials';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -65,6 +78,173 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _showTwoFactorDialog(AuthProvider authProvider) async {
+    final codeController = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    String? errorText;
+    bool submitting = false;
+    bool verified = false;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          Future<void> submit() async {
+            if (submitting || !formKey.currentState!.validate()) return;
+
+            setDialogState(() {
+              submitting = true;
+              errorText = null;
+            });
+
+            final ok = await authProvider.verifyTwoFactor(codeController.text);
+
+            if (!ctx.mounted) return;
+
+            if (ok) {
+              verified = true;
+              Navigator.of(ctx).pop();
+              return;
+            }
+
+            setDialogState(() {
+              submitting = false;
+              errorText = authProvider.errorMessage ??
+                  'That code was not accepted. Please try again.';
+            });
+          }
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+            ),
+            title: const Row(
+              children: [
+                Icon(
+                  Icons.verified_user_outlined,
+                  color: AppColors.primary,
+                  size: 24,
+                ),
+                SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Two-factor verification',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+            content: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Enter the 6-digit code from your authenticator app, '
+                    'or one of your recovery codes.',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: AppColors.textMuted,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    controller: codeController,
+                    autofocus: true,
+                    enabled: !submitting,
+                    keyboardType: TextInputType.text,
+                    textCapitalization: TextCapitalization.characters,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    maxLength: 24,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 3,
+                      color: AppColors.textMain,
+                    ),
+                    decoration: InputDecoration(
+                      counterText: '',
+                      hintText: '000000',
+                      hintStyle: const TextStyle(
+                        letterSpacing: 6,
+                        color: AppColors.textLight,
+                      ),
+                      filled: true,
+                      fillColor: const Color(0xFFF1F5F9),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide.none,
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(
+                          color: const Color(0xFFE2E8F0).withValues(alpha: 0.6),
+                        ),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: const BorderSide(
+                          color: AppColors.primary,
+                          width: 1.4,
+                        ),
+                      ),
+                      errorText: errorText,
+                    ),
+                    validator: (val) {
+                      if (val == null || val.trim().length < 6) {
+                        return 'Enter the 6-digit code';
+                      }
+                      return null;
+                    },
+                    onFieldSubmitted: (_) => submit(),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: submitting
+                    ? null
+                    : () {
+                        authProvider.cancelTwoFactor();
+                        Navigator.of(ctx).pop();
+                      },
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: submitting ? null : submit,
+                child: submitting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text('Verify'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (!verified) {
+      authProvider.cancelTwoFactor();
+    }
+    codeController.dispose();
   }
 
   void _showServerConfigDialog() {
@@ -153,8 +333,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final authProvider = context.watch<AuthProvider>();
-    final isLoading = authProvider.status == AuthStatus.loading;
+    final isLoading = _submitting;
 
     return Scaffold(
       backgroundColor: Colors.white,

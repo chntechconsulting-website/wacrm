@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+
 import '../../../core/constants/api_endpoints.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/network/api_exceptions.dart';
 import '../../../core/network/token_storage.dart';
 import '../../../core/services/office_sim_service.dart';
 import '../data/auth_repository.dart';
@@ -9,17 +11,23 @@ import '../models/user_model.dart';
 enum AuthStatus { uninitialized, authenticated, unauthenticated, loading }
 
 class AuthProvider extends ChangeNotifier {
-  final AuthRepository _repository = AuthRepository();
+  final AuthRepository _repository;
   UserModel? _currentUser;
   AuthStatus _status = AuthStatus.uninitialized;
   String? _errorMessage;
+  String? _twoFactorChallengeToken;
 
   UserModel? get currentUser => _currentUser;
   AuthStatus get status => _status;
-  bool get isAuthenticated => _status == AuthStatus.authenticated && _currentUser != null;
+  bool get isAuthenticated =>
+      _status == AuthStatus.authenticated && _currentUser != null;
   String? get errorMessage => _errorMessage;
 
-  AuthProvider() {
+  /// True after a password login when the account still needs its TOTP code.
+  bool get twoFactorRequired => _twoFactorChallengeToken != null;
+
+  AuthProvider({AuthRepository? repository})
+      : _repository = repository ?? AuthRepository() {
     // Register global unauthorized (401) listener
     ApiClient().onUnauthorized = () {
       logout();
@@ -77,19 +85,49 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> login(String username, String password, {bool rememberMe = true}) async {
-    _status = AuthStatus.loading;
+  Future<bool> login(
+    String username,
+    String password, {
+    bool rememberMe = true,
+  }) async {
+    // Do NOT switch the global auth status to `loading` here. AuthGate renders
+    // the startup loader for that status, which unmounts the login screen
+    // before the result arrives. The login screen tracks its own submitting
+    // state so it stays mounted and can show errors or the 2FA step.
     _errorMessage = null;
+    _twoFactorChallengeToken = null;
     notifyListeners();
 
     try {
       final tokenModel = await _repository.login(username, password);
-      _currentUser = tokenModel.user;
-      _status = AuthStatus.authenticated;
 
+      // The password was accepted. Remember the identifier for the next
+      // sign-in even when a second factor is still required.
       if (rememberMe) {
         await TokenStorage.saveRememberedUsername(username);
       }
+
+      if (tokenModel.twoFactorRequired) {
+        final challenge = tokenModel.challengeToken;
+        if (challenge == null || challenge.isEmpty) {
+          _errorMessage = 'Two-factor authentication is required, but the server did not return a challenge. Please try again.';
+          _status = AuthStatus.unauthenticated;
+          notifyListeners();
+          return false;
+        }
+        _twoFactorChallengeToken = challenge;
+        _status = AuthStatus.unauthenticated;
+        notifyListeners();
+        return false;
+      }
+
+      final user = tokenModel.user;
+      if (user == null) {
+        throw ApiException('The server did not return a valid user session.');
+      }
+
+      _currentUser = user;
+      _status = AuthStatus.authenticated;
 
       notifyListeners();
       return true;
@@ -101,6 +139,46 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
+  /// Completes a password login that returned a 2FA challenge.
+  Future<bool> verifyTwoFactor(String code) async {
+    final challenge = _twoFactorChallengeToken;
+    if (challenge == null || challenge.isEmpty) {
+      _errorMessage = 'Your sign-in session expired. Please sign in again.';
+      notifyListeners();
+      return false;
+    }
+
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final tokenModel = await _repository.verifyTwoFactor(challenge, code);
+      final user = tokenModel.user;
+      if (user == null) {
+        throw ApiException('The server did not return a valid user session.');
+      }
+
+      _currentUser = user;
+      _twoFactorChallengeToken = null;
+      _status = AuthStatus.authenticated;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString().replaceAll('ApiException: ', '');
+      _status = AuthStatus.unauthenticated;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Abandons the pending two-factor challenge and returns to the password
+  /// step. Called when the user closes the verification dialog.
+  void cancelTwoFactor() {
+    _twoFactorChallengeToken = null;
+    _errorMessage = null;
+    notifyListeners();
+  }
+
   Future<void> logout() async {
     _status = AuthStatus.loading;
     notifyListeners();
@@ -108,6 +186,7 @@ class AuthProvider extends ChangeNotifier {
     await _repository.logout();
     await OfficeSimService.clearLocalCache();
     _currentUser = null;
+    _twoFactorChallengeToken = null;
     _status = AuthStatus.unauthenticated;
     notifyListeners();
   }

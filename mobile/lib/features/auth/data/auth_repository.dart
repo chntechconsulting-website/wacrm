@@ -1,5 +1,6 @@
 import '../../../core/constants/api_endpoints.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/network/api_exceptions.dart';
 import '../../../core/network/token_storage.dart';
 import '../models/auth_token_model.dart';
 import '../models/user_model.dart';
@@ -10,16 +11,43 @@ class AuthRepository {
   Future<AuthTokenModel> login(String username, String password) async {
     final response = await _client.post(
       ApiEndpoints.login,
-      body: {
-        'username': username.trim(),
-        'password': password,
-      },
+      body: {'username': username.trim(), 'password': password},
     );
 
     final tokenModel = AuthTokenModel.fromJson(response);
-    await TokenStorage.saveToken(tokenModel.accessToken);
-    await TokenStorage.saveUserData(tokenModel.user.toJson());
+    if (tokenModel.twoFactorRequired) {
+      // No CRM session is issued until the authenticator/recovery code is
+      // verified, so never persist an empty token or user.
+      return tokenModel;
+    }
+
+    await _persistSession(tokenModel);
     return tokenModel;
+  }
+
+  Future<AuthTokenModel> verifyTwoFactor(
+    String challengeToken,
+    String code,
+  ) async {
+    final response = await _client.post(
+      ApiEndpoints.verifyTwoFactor,
+      body: {'challenge_token': challengeToken, 'code': code.trim()},
+    );
+
+    final tokenModel = AuthTokenModel.fromJson(response);
+    await _persistSession(tokenModel);
+    return tokenModel;
+  }
+
+  Future<void> _persistSession(AuthTokenModel tokenModel) async {
+    final user = tokenModel.user;
+    if (!tokenModel.hasSession || user == null) {
+      throw ApiException(
+        'The server did not return a valid session. Please try again.',
+      );
+    }
+    await TokenStorage.saveToken(tokenModel.accessToken);
+    await TokenStorage.saveUserData(user.toJson());
   }
 
   Future<UserModel> getMe() async {

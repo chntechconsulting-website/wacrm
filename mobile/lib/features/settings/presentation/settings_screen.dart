@@ -560,7 +560,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     border: Border.all(color: const Color(0xFFE2E8F0)),
                   ),
                   child: const Text(
-                    'v1.0.0 (Build 100)',
+                    'v1.0.1 (Build 101)',
                     style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF475569)),
                   ),
                 ),
