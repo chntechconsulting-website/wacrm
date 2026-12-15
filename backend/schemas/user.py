@@ -18,6 +18,7 @@ class UserCreateRequest(BaseModel):
 
 class UserUpdateRequest(BaseModel):
     name: Optional[str] = None
+    username: Optional[str] = None
     email: Optional[str] = None
     role: Optional[str] = None
     department: Optional[str] = None

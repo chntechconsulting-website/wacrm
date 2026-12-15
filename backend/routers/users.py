@@ -330,6 +330,22 @@ def update_user(
 
     emp = db.query(Employee).filter(Employee.user_id == user.id).first()
 
+    # Username change (login credential) — must stay unique across the platform
+    target_username = user.username
+    if req_data.username is not None:
+        target_username = req_data.username.strip().lower()
+        if not target_username:
+            raise HTTPException(status_code=400, detail="Username cannot be empty.")
+        duplicate = db.query(User).filter(
+            User.username == target_username,
+            User.id != user.id
+        ).first()
+        if duplicate:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Username '{target_username}' is already taken."
+            )
+
     target_role = normalize_role(req_data.role) if req_data.role else user.role
     target_dept = normalize_department(req_data.department) if req_data.department is not None else (normalize_department(user.department) or get_department_for_role(target_role))
 
@@ -390,10 +406,12 @@ def update_user(
         raise HTTPException(status_code=400, detail=err_msg)
 
     # Apply updates
+    user.username = target_username
     user.role = target_role
     user.department = target_dept
     user.reporting_manager_id = target_manager_id
     if emp:
+        emp.username = target_username
         emp.role = target_role
         emp.department = target_dept
         emp.reporting_manager_id = target_manager_id

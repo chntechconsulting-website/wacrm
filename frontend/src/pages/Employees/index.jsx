@@ -357,6 +357,11 @@ const Employees = () => {
     setError('');
     setSuccess('');
 
+    if (!formData.username?.trim()) {
+      setError('Username is required.');
+      return;
+    }
+
     if (formData.role !== 'ADMIN' && !formData.reporting_manager_id) {
       setError(`Reporting manager is required for role ${formData.role}.`);
       return;
@@ -366,6 +371,7 @@ const Employees = () => {
       setSubmitting(true);
       const updatePayload = {
         name: formData.name.trim(),
+        username: formData.username.trim().toLowerCase(),
         email: formData.email.trim(),
         phone: formData.phone?.trim() || null,
         role: formData.role,
@@ -1216,15 +1222,32 @@ const Employees = () => {
                 </div>
               </div>
 
-              <div className="form-group" style={{ marginBottom: '14px' }}>
-                <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.85rem' }}>Email Address</label>
-                <input 
-                  type="email" 
-                  value={formData.email}
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                  style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
-                />
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', marginBottom: '14px' }}>
+                <div className="form-group">
+                  <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.85rem' }}>Login Username *</label>
+                  <input 
+                    type="text" 
+                    required
+                    placeholder="username"
+                    value={formData.username}
+                    onChange={(e) => setFormData({ ...formData, username: e.target.value })}
+                    style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.85rem' }}>Email Address</label>
+                  <input 
+                    type="email" 
+                    value={formData.email}
+                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                    style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                  />
+                </div>
               </div>
+              <span style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '-8px', marginBottom: '14px', display: 'block' }}>
+                Username is the login credential and must be unique. Changing your own username will require signing in again.
+              </span>
 
               {/* Department — Immediately before Role */}
               <div className="form-group" style={{ marginBottom: '14px' }}>
