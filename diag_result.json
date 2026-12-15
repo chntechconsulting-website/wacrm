@@ -1,0 +1,1668 @@
+{
+  "status": "ok",
+  "generated_at_utc": "2026-12-15T09:41:02.283767+00:00",
+  "host": "server.wapluscrm.com",
+  "target_uid": "1797250205.19094614",
+  "today_uids": [
+    "1797316894.19633833",
+    "1797314965.19561955",
+    "1797313817.19513800",
+    "1797313597.19502676"
+  ],
+  "backend_git_sha": "",
+  "code_has_utc_anchor_fix": true,
+  "config": {
+    "common_api_url": "https://api-v2.doocti.com",
+    "portal_url": "https://api-chntechnolog.doocti.com",
+    "dialer_url": "https://beta3-app.doocti.com",
+    "tenant_code": "",
+    "admin_extension": "",
+    "username": "c***@doocti.com",
+    "token_set": false,
+    "password_set": true,
+    "extension_mapping": {
+      "1282": {
+        "employee_id": 1,
+        "username": "a***",
+        "email": null,
+        "agent_email": null,
+        "name_set": true
+      },
+      "1283": {
+        "employee_id": 19,
+        "username": "d***@wahrms.com",
+        "email": "d***@wahrms.com",
+        "agent_email": null,
+        "name_set": true
+      },
+      "1286": {
+        "employee_id": 6,
+        "username": "s***@chnindia.com",
+        "email": null,
+        "agent_email": null,
+        "name_set": true
+      }
+    },
+    "raw_keys": [
+      "account_id",
+      "admin_extension",
+      "agent_extensions",
+      "api_key",
+      "api_secret",
+      "api_url",
+      "did_numbers",
+      "extension_mapping",
+      "extensions",
+      "phone_number",
+      "portal_url",
+      "provider",
+      "recording_api_configured",
+      "recording_api_password",
+      "recording_api_url",
+      "recording_api_username",
+      "subdomain"
+    ],
+    "raw_provider": "DOOCTI"
+  },
+  "credentials_status": {
+    "configured": true,
+    "login_ok": true,
+    "tenant_code": "cti_chntechnolog_20261009",
+    "dialer_host": "beta3-app.doocti.com",
+    "portal_host": "api-chntechnolog.doocti.com",
+    "message": "Connected to DooCTI."
+  },
+  "sync_diagnostics": {
+    "window_days": 14,
+    "recent_calls": 1948,
+    "missing_recording": 1193,
+    "empty_recording_url": 1193,
+    "connected_missing_recording": 55,
+    "stored_recording_url": 755
+  },
+  "rows": [
+    {
+      "id": 4338,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797250153.19091219",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:39:13",
+      "created_at": "2026-12-14 17:39:43",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 6,
+      "employee_email": "s***@chnindia.com",
+      "lead_id": 7407,
+      "from_number": "***1286",
+      "to_number": "***2345",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4339,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797250205.19094614",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:40:04",
+      "created_at": "2026-12-14 17:40:38",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 31,
+      "employee_id": 6,
+      "employee_email": "s***@chnindia.com",
+      "lead_id": 7406,
+      "from_number": "***1286",
+      "to_number": "***8489",
+      "recording_id": "1797250205.19094614",
+      "recording_source": "WEBHOOK",
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": true,
+        "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+        "filename": "1797250205.19094614.mp3"
+      },
+      "recording_url_exists": true,
+      "is_missing": false,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": true,
+        "url": {
+          "present": true,
+          "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+          "filename": "1797250205.19094614.mp3"
+        }
+      },
+      "target_uid_other_owner_ids": [],
+      "competing_ids": []
+    },
+    {
+      "id": 4340,
+      "provider": "MOBILE_SIM",
+      "provider_call_id": "MOBILE_36763e9a042fad29_11328",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:38:55",
+      "created_at": "2026-12-14 17:41:30",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 5,
+      "employee_email": "i***@chnindia.com",
+      "lead_id": 8040,
+      "from_number": "***5063",
+      "to_number": "***3119",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4341,
+      "provider": "MOBILE_SIM",
+      "provider_call_id": "MOBILE_36763e9a042fad29_11329",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:40:27",
+      "created_at": "2026-12-14 17:41:31",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 5,
+      "employee_email": "i***@chnindia.com",
+      "lead_id": 8545,
+      "from_number": "***5063",
+      "to_number": "***3111",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4342,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797250271.19098561",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:41:10",
+      "created_at": "2026-12-14 17:41:36",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 6,
+      "employee_email": "s***@chnindia.com",
+      "lead_id": 7405,
+      "from_number": "***1286",
+      "to_number": "***4232",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4343,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797250804.19123238",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:50:04",
+      "created_at": "2026-12-14 17:50:22",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7625,
+      "from_number": "***1283",
+      "to_number": "***5240",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4347,
+        4348
+      ]
+    },
+    {
+      "id": 4344,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797250886.19125593",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:50:37",
+      "created_at": "2026-12-14 17:50:39",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 24,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7626,
+      "from_number": "***1283",
+      "to_number": "***9524",
+      "recording_id": "1797250886.19125593",
+      "recording_source": "WEBHOOK",
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": true,
+        "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+        "filename": "1797250886.19125593.mp3"
+      },
+      "recording_url_exists": true,
+      "is_missing": false,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": true,
+        "url": {
+          "present": true,
+          "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+          "filename": "1797250886.19125593.mp3"
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4345
+      ]
+    },
+    {
+      "id": 4345,
+      "provider": "DOOCTI",
+      "provider_call_id": "doocti_1283_6374479524_1797250886515",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:51:27",
+      "created_at": "2026-12-14 17:51:58",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7626,
+      "from_number": "***1283",
+      "to_number": "***9524",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4344
+      ],
+      "provider_candidate": {
+        "resolved": false,
+        "uniqueid": null,
+        "delta_seconds": null,
+        "url": null
+      },
+      "provider_lookup": {
+        "host": "https://api-chntechnolog.doocti.com",
+        "row_count": 0,
+        "phone_candidates": [
+          "***9524",
+          "***1283"
+        ],
+        "agent_ids": [
+          "d***@wahrms.com",
+          "s***@chnindia.com",
+          "1***",
+          "a***",
+          "1***",
+          "1***"
+        ],
+        "anchors": [
+          "2026-12-14 17:51:27",
+          "2026-12-14 23:21:27"
+        ],
+        "near_rows": [],
+        "matching_uniqueids": []
+      }
+    },
+    {
+      "id": 4346,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797250890.19125720",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:51:29",
+      "created_at": "2026-12-14 17:52:00",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 6,
+      "employee_email": "s***@chnindia.com",
+      "lead_id": 7346,
+      "from_number": "***1286",
+      "to_number": "***5062",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4347,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797250932.19126942",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:52:12",
+      "created_at": "2026-12-14 17:52:41",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 27,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7625,
+      "from_number": "***1856",
+      "to_number": "***5240",
+      "recording_id": "1797250932.19126942",
+      "recording_source": "WEBHOOK",
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": true,
+        "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+        "filename": "1797250932.19126942.mp3"
+      },
+      "recording_url_exists": true,
+      "is_missing": false,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": true,
+        "url": {
+          "present": true,
+          "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+          "filename": "1797250932.19126942.mp3"
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4343,
+        4348
+      ]
+    },
+    {
+      "id": 4348,
+      "provider": "DOOCTI",
+      "provider_call_id": "doocti_1283_9788805240_1797250931761",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:52:12",
+      "created_at": "2026-12-14 17:52:43",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7625,
+      "from_number": "***1283",
+      "to_number": "***5240",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4343,
+        4347
+      ],
+      "provider_candidate": {
+        "resolved": false,
+        "uniqueid": null,
+        "delta_seconds": null,
+        "url": null
+      },
+      "provider_lookup": {
+        "host": "https://api-chntechnolog.doocti.com",
+        "row_count": 0,
+        "phone_candidates": [
+          "***5240",
+          "***1283"
+        ],
+        "agent_ids": [
+          "d***@wahrms.com",
+          "s***@chnindia.com",
+          "1***",
+          "a***",
+          "1***",
+          "1***"
+        ],
+        "anchors": [
+          "2026-12-14 17:52:12",
+          "2026-12-14 23:22:12"
+        ],
+        "near_rows": [],
+        "matching_uniqueids": []
+      }
+    },
+    {
+      "id": 4349,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797250987.19128407",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:53:07",
+      "created_at": "2026-12-14 17:53:36",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 26,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7624,
+      "from_number": "***1856",
+      "to_number": "***8905",
+      "recording_id": "1797250987.19128407",
+      "recording_source": "WEBHOOK",
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": true,
+        "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+        "filename": "1797250987.19128407.mp3"
+      },
+      "recording_url_exists": true,
+      "is_missing": false,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": true,
+        "url": {
+          "present": true,
+          "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+          "filename": "1797250987.19128407.mp3"
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4350
+      ]
+    },
+    {
+      "id": 4350,
+      "provider": "DOOCTI",
+      "provider_call_id": "doocti_1283_9079348905_1797250986973",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:53:07",
+      "created_at": "2026-12-14 17:53:36",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7624,
+      "from_number": "***1283",
+      "to_number": "***8905",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4349
+      ],
+      "provider_candidate": {
+        "resolved": false,
+        "uniqueid": null,
+        "delta_seconds": null,
+        "url": null
+      },
+      "provider_lookup": {
+        "host": "https://api-chntechnolog.doocti.com",
+        "row_count": 0,
+        "phone_candidates": [
+          "***8905",
+          "***1283"
+        ],
+        "agent_ids": [
+          "d***@wahrms.com",
+          "s***@chnindia.com",
+          "1***",
+          "a***",
+          "1***",
+          "1***"
+        ],
+        "anchors": [
+          "2026-12-14 17:53:07",
+          "2026-12-14 23:23:07"
+        ],
+        "near_rows": [],
+        "matching_uniqueids": []
+      }
+    },
+    {
+      "id": 4351,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797251033.19130230",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:53:53",
+      "created_at": "2026-12-14 17:54:28",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 32,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7623,
+      "from_number": "***1856",
+      "to_number": "***9971",
+      "recording_id": "1797251033.19130230",
+      "recording_source": "WEBHOOK",
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": true,
+        "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+        "filename": "1797251033.19130230.mp3"
+      },
+      "recording_url_exists": true,
+      "is_missing": false,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": true,
+        "url": {
+          "present": true,
+          "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+          "filename": "1797251033.19130230.mp3"
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4352
+      ]
+    },
+    {
+      "id": 4352,
+      "provider": "DOOCTI",
+      "provider_call_id": "doocti_1283_9659989971_1797251033235",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:53:53",
+      "created_at": "2026-12-14 17:54:30",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7623,
+      "from_number": "***1283",
+      "to_number": "***9971",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4351
+      ],
+      "provider_candidate": {
+        "resolved": false,
+        "uniqueid": null,
+        "delta_seconds": null,
+        "url": null
+      },
+      "provider_lookup": {
+        "host": "https://api-chntechnolog.doocti.com",
+        "row_count": 0,
+        "phone_candidates": [
+          "***9971",
+          "***1283"
+        ],
+        "agent_ids": [
+          "d***@wahrms.com",
+          "s***@chnindia.com",
+          "1***",
+          "a***",
+          "1***",
+          "1***"
+        ],
+        "anchors": [
+          "2026-12-14 17:53:53",
+          "2026-12-14 23:23:53"
+        ],
+        "near_rows": [],
+        "matching_uniqueids": []
+      }
+    },
+    {
+      "id": 4353,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797251069.19131227",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:54:28",
+      "created_at": "2026-12-14 17:54:38",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 6,
+      "employee_email": "s***@chnindia.com",
+      "lead_id": 7348,
+      "from_number": "***1286",
+      "to_number": "***8167",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4354,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797251085.19131737",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:54:45",
+      "created_at": "2026-12-14 17:55:18",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 30,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7422,
+      "from_number": "***1856",
+      "to_number": "***4506",
+      "recording_id": "1797251085.19131737",
+      "recording_source": "WEBHOOK",
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": true,
+        "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+        "filename": "1797251085.19131737.mp3"
+      },
+      "recording_url_exists": true,
+      "is_missing": false,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": true,
+        "url": {
+          "present": true,
+          "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+          "filename": "1797251085.19131737.mp3"
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4355
+      ]
+    },
+    {
+      "id": 4355,
+      "provider": "DOOCTI",
+      "provider_call_id": "doocti_1283_9443484506_1797251085408",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:54:45",
+      "created_at": "2026-12-14 17:55:19",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7422,
+      "from_number": "***1283",
+      "to_number": "***4506",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4354
+      ],
+      "provider_candidate": {
+        "resolved": false,
+        "uniqueid": null,
+        "delta_seconds": null,
+        "url": null
+      },
+      "provider_lookup": {
+        "host": "https://api-chntechnolog.doocti.com",
+        "row_count": 2,
+        "phone_candidates": [
+          "***4506",
+          "***1283"
+        ],
+        "agent_ids": [
+          "d***@wahrms.com",
+          "s***@chnindia.com",
+          "1***",
+          "a***",
+          "1***",
+          "1***"
+        ],
+        "anchors": [
+          "2026-12-14 17:54:45",
+          "2026-12-14 23:24:45"
+        ],
+        "near_rows": [
+          {
+            "uniqueid": "1797310126.19344249",
+            "phone_matches": true,
+            "calldate_raw": "2026-12-15T04:48:46.000Z",
+            "delta_seconds": 39241.0,
+            "has_recording_url": true,
+            "recording_filename": "1797310126.19344249.mp3"
+          },
+          {
+            "uniqueid": "1796022263.6464465",
+            "phone_matches": true,
+            "calldate_raw": "2026-11-30T07:04:23.000Z",
+            "delta_seconds": -1228822.0,
+            "has_recording_url": true,
+            "recording_filename": "1796022263.6464465.mp3"
+          }
+        ],
+        "matching_uniqueids": []
+      }
+    },
+    {
+      "id": 4356,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797251119.19132568",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:55:18",
+      "created_at": "2026-12-14 17:55:42",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 6,
+      "employee_email": "s***@chnindia.com",
+      "lead_id": 7349,
+      "from_number": "***1286",
+      "to_number": "***6968",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4357,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797251169.19134275",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:56:09",
+      "created_at": "2026-12-14 17:56:45",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 33,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7377,
+      "from_number": "***1856",
+      "to_number": "***6468",
+      "recording_id": "1797251169.19134275",
+      "recording_source": "WEBHOOK",
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": true,
+        "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+        "filename": "1797251169.19134275.mp3"
+      },
+      "recording_url_exists": true,
+      "is_missing": false,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": true,
+        "url": {
+          "present": true,
+          "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+          "filename": "1797251169.19134275.mp3"
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4358
+      ]
+    },
+    {
+      "id": 4358,
+      "provider": "DOOCTI",
+      "provider_call_id": "doocti_1283_9345656468_1797251168703",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:56:09",
+      "created_at": "2026-12-14 17:56:45",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7377,
+      "from_number": "***1283",
+      "to_number": "***6468",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4357
+      ],
+      "provider_candidate": {
+        "resolved": false,
+        "uniqueid": null,
+        "delta_seconds": null,
+        "url": null
+      },
+      "provider_lookup": {
+        "host": "https://api-chntechnolog.doocti.com",
+        "row_count": 3,
+        "phone_candidates": [
+          "***6468",
+          "***1283"
+        ],
+        "agent_ids": [
+          "d***@wahrms.com",
+          "s***@chnindia.com",
+          "1***",
+          "a***",
+          "1***",
+          "1***"
+        ],
+        "anchors": [
+          "2026-12-14 17:56:09",
+          "2026-12-14 23:26:09"
+        ],
+        "near_rows": [
+          {
+            "uniqueid": "1797078483.17273024",
+            "phone_matches": true,
+            "calldate_raw": "2026-12-12T12:28:03.000Z",
+            "delta_seconds": -172686.0,
+            "has_recording_url": true,
+            "recording_filename": "1797078483.17273024.mp3"
+          },
+          {
+            "uniqueid": "1796723303.12703938",
+            "phone_matches": true,
+            "calldate_raw": "2026-12-08T09:48:23.000Z",
+            "delta_seconds": -527866.0,
+            "has_recording_url": true,
+            "recording_filename": "1796723303.12703938.mp3"
+          },
+          {
+            "uniqueid": "1796039227.6904691",
+            "phone_matches": true,
+            "calldate_raw": "2026-11-30T11:47:07.000Z",
+            "delta_seconds": -1211942.0,
+            "has_recording_url": true,
+            "recording_filename": "1796039227.6904691.mp3"
+          }
+        ],
+        "matching_uniqueids": []
+      }
+    },
+    {
+      "id": 4359,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797251225.19135754",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 17:57:06",
+      "created_at": "2026-12-14 17:57:48",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7621,
+      "from_number": "***1283",
+      "to_number": "***7235",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4360,
+      "provider": "DOOCTI",
+      "provider_call_id": "doocti_1283_9345203828_1797251279953",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:58:00",
+      "created_at": "2026-12-14 17:58:02",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7620,
+      "from_number": "***1283",
+      "to_number": "***3828",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [],
+      "provider_candidate": {
+        "resolved": false,
+        "uniqueid": null,
+        "delta_seconds": null,
+        "url": null
+      },
+      "provider_lookup": {
+        "host": "https://api-chntechnolog.doocti.com",
+        "row_count": 0,
+        "phone_candidates": [
+          "***3828",
+          "***1283"
+        ],
+        "agent_ids": [
+          "d***@wahrms.com",
+          "s***@chnindia.com",
+          "1***",
+          "a***",
+          "1***",
+          "1***"
+        ],
+        "anchors": [
+          "2026-12-14 17:58:00",
+          "2026-12-14 23:28:00"
+        ],
+        "near_rows": [],
+        "matching_uniqueids": []
+      }
+    },
+    {
+      "id": 4361,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797251490.19144563",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 18:01:30",
+      "created_at": "2026-12-14 18:02:08",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7619,
+      "from_number": "***1283",
+      "to_number": "***0607",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4362,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797251563.19147510",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 18:02:43",
+      "created_at": "2026-12-14 18:03:08",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 144,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7618,
+      "from_number": "***1283",
+      "to_number": "***0942",
+      "recording_id": "1797251563.19147510",
+      "recording_source": "WEBHOOK",
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": true,
+        "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+        "filename": "1797251563.19147510.mp3"
+      },
+      "recording_url_exists": true,
+      "is_missing": false,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": true,
+        "url": {
+          "present": true,
+          "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+          "filename": "1797251563.19147510.mp3"
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4363,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797251836.19156416",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-14 18:03:35",
+      "created_at": "2026-12-14 18:03:37",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 19,
+      "employee_email": "d***@wahrms.com",
+      "lead_id": 7616,
+      "from_number": "***1283",
+      "to_number": "***0230",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4373,
+      "provider": "MOBILE_SIM",
+      "provider_call_id": "MOBILE_36763e9a042fad29_11330",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:47:56",
+      "created_at": "2026-12-14 18:49:03",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 5,
+      "employee_email": "i***@chnindia.com",
+      "lead_id": 8509,
+      "from_number": "***5063",
+      "to_number": "***7611",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4374,
+      "provider": "MOBILE_SIM",
+      "provider_call_id": "MOBILE_36763e9a042fad29_11331",
+      "provider_call_id_kind": "synthetic",
+      "started_at": "2026-12-14 17:50:27",
+      "created_at": "2026-12-14 18:49:04",
+      "call_status": "NO_ANSWER",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 0,
+      "employee_id": 5,
+      "employee_email": "i***@chnindia.com",
+      "lead_id": 8531,
+      "from_number": "***5063",
+      "to_number": "***8121",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": false,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4460,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797313597.19502676",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-15 11:16:37",
+      "created_at": "2026-12-15 11:16:59",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 19,
+      "employee_id": 6,
+      "employee_email": "s***@chnindia.com",
+      "lead_id": 7087,
+      "from_number": "***1286",
+      "to_number": "***2930",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": true,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4461
+      ]
+    },
+    {
+      "id": 4462,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797313817.19513800",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-15 11:20:17",
+      "created_at": "2026-12-15 11:20:43",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 23,
+      "employee_id": 6,
+      "employee_email": "s***@chnindia.com",
+      "lead_id": 7092,
+      "from_number": "***1286",
+      "to_number": "***8888",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": true,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    },
+    {
+      "id": 4463,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797314965.19561955",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-15 11:39:25",
+      "created_at": "2026-12-15 11:40:21",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 54,
+      "employee_id": 6,
+      "employee_email": "s***@chnindia.com",
+      "lead_id": 8457,
+      "from_number": "***1286",
+      "to_number": "***2204",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": true,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": [
+        4466
+      ]
+    },
+    {
+      "id": 4480,
+      "provider": "DOOCTI",
+      "provider_call_id": "1797316894.19633833",
+      "provider_call_id_kind": "authoritative",
+      "started_at": "2026-12-15 12:11:34",
+      "created_at": "2026-12-15 12:12:02",
+      "call_status": "COMPLETED",
+      "call_direction": "OUTBOUND",
+      "duration_seconds": 25,
+      "employee_id": 6,
+      "employee_email": "s***@chnindia.com",
+      "lead_id": 8457,
+      "from_number": "***1286",
+      "to_number": "***2204",
+      "recording_id": null,
+      "recording_source": null,
+      "recording_status": null,
+      "recording_status_detail": null,
+      "recording_url": {
+        "present": false,
+        "host": null,
+        "filename": null
+      },
+      "recording_url_exists": null,
+      "is_missing": true,
+      "sync_eligible": true,
+      "resolver_readonly": {
+        "resolved": false,
+        "url": {
+          "present": false,
+          "host": null,
+          "filename": null
+        }
+      },
+      "target_uid_other_owner_ids": [
+        4339
+      ],
+      "competing_ids": []
+    }
+  ],
+  "selected_ids": [
+    4338,
+    4339,
+    4340,
+    4341,
+    4342,
+    4343,
+    4344,
+    4345,
+    4346,
+    4347,
+    4348,
+    4349,
+    4350,
+    4351,
+    4352,
+    4353,
+    4354,
+    4355,
+    4356,
+    4357,
+    4358,
+    4359,
+    4360,
+    4361,
+    4362,
+    4363,
+    4373,
+    4374,
+    4460,
+    4462,
+    4463,
+    4480
+  ]
+}
