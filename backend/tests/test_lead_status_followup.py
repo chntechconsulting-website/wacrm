@@ -1,8 +1,9 @@
-"""Follow-up discipline on Sales status changes.
+"""Status changes and optional follow-up scheduling.
 
-An open Sales status must capture the next action in the same request that
-changes the status. Terminal outcomes and Trial are exempt. These tests use an
-isolated in-memory SQLite database and never touch the live CRM.
+A normal Sales status change updates only the status and leaves every existing
+scheduled follow-up untouched. Follow-up scheduling is an explicit, independent
+action that can still be combined with a status change in one request. These
+tests use an isolated in-memory SQLite database and never touch the live CRM.
 """
 
 import os
@@ -100,7 +101,7 @@ class LeadStatusFollowupTests(unittest.TestCase):
     def _followup_count(self):
         return self.db.query(Followup).filter(Followup.lead_id == self.lead.id).count()
 
-    def test_open_status_without_followup_date_is_rejected(self):
+    def test_open_status_without_followup_date_updates_status_directly(self):
         for status in (
             "CONTACTED",
             "INTERESTED",
@@ -112,23 +113,70 @@ class LeadStatusFollowupTests(unittest.TestCase):
             "NEW LEAD",
         ):
             with self.subTest(status=status):
-                with self.assertRaises(HTTPException) as ctx:
-                    self._change(status)
-                self.assertEqual(ctx.exception.status_code, 400)
-                self.assertIn("follow-up date", ctx.exception.detail.lower())
+                self.lead.status = "NEW"
+                self.lead.followup_date = None
+                self.lead.followup_time = None
+                self.db.query(Followup).filter(
+                    Followup.lead_id == self.lead.id
+                ).delete()
+                self.db.query(LeadStatusHistory).filter(
+                    LeadStatusHistory.lead_id == self.lead.id
+                ).delete()
+                self.db.commit()
 
-                self.db.rollback()
+                result = self._change(status)
+
+                self.assertEqual(result.status, status)
                 self.db.refresh(self.lead)
-                self.assertEqual(self.lead.status, "NEW")
+                self.assertEqual(self.lead.status, status)
+                self.assertIsNone(self.lead.followup_date)
+                self.assertIsNone(self.lead.followup_time)
                 self.assertEqual(self._followup_count(), 0)
                 self.assertEqual(
                     self.db.query(LeadStatusHistory)
                     .filter(LeadStatusHistory.lead_id == self.lead.id)
                     .count(),
-                    0,
+                    1,
                 )
 
-    def test_open_status_creates_followup_in_one_transaction(self):
+    def test_status_change_leaves_existing_followup_untouched(self):
+        original_date = date.today() + timedelta(days=2)
+        self._change(
+            "CONTACTED",
+            followup_date=original_date,
+            followup_time="09:15 AM",
+            followup_priority="HIGH",
+            followup_notes="Keep this schedule",
+        )
+        followup = (
+            self.db.query(Followup)
+            .filter(Followup.lead_id == self.lead.id)
+            .one()
+        )
+        followup_id = followup.id
+        reminder_owner_id = followup.reminder_owner_id
+
+        result = self._change("QUALIFIED")
+
+        self.assertEqual(result.status, "QUALIFIED")
+        self.db.refresh(self.lead)
+        self.assertEqual(self.lead.status, "QUALIFIED")
+        self.assertEqual(self.lead.followup_date, original_date)
+        self.assertEqual(self.lead.followup_time, "09:15 AM")
+
+        self.db.refresh(followup)
+        self.assertEqual(self._followup_count(), 1)
+        self.assertEqual(followup.id, followup_id)
+        self.assertEqual(followup.followup_date, original_date)
+        self.assertEqual(followup.followup_time, "09:15 AM")
+        self.assertEqual(followup.priority, "HIGH")
+        self.assertEqual(followup.notes, "Keep this schedule")
+        self.assertEqual(followup.status, "Pending")
+        self.assertEqual(followup.assigned_to, self.sales_emp.id)
+        self.assertEqual(followup.created_by, self.sales_emp.id)
+        self.assertEqual(followup.reminder_owner_id, reminder_owner_id)
+
+    def test_explicit_followup_creates_followup_in_one_transaction(self):
         target_date = date.today() + timedelta(days=2)
         result = self._change(
             "CONTACTED",
@@ -182,7 +230,7 @@ class LeadStatusFollowupTests(unittest.TestCase):
         self.assertIn("STATUS_CHANGED", activity_types)
         self.assertIn("FOLLOW_UP_SCHEDULED", activity_types)
 
-    def test_repeated_status_change_reschedules_instead_of_duplicating(self):
+    def test_repeated_explicit_followup_reschedules_instead_of_duplicating(self):
         first_date = date.today() + timedelta(days=2)
         second_date = date.today() + timedelta(days=4)
 

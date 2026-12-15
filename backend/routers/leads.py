@@ -140,7 +140,6 @@ from utils.lead_status import (
     is_won_or_converted_status,
     is_won_status,
     normalize_lead_status,
-    status_requires_followup,
     trial_status_for,
 )
 
@@ -4652,15 +4651,10 @@ def change_lead_status(
                 detail=exc.message,
             )
 
+    # Follow-up scheduling is optional and independent of the status change.
+    # A request without follow-up fields only updates the status; existing
+    # scheduled follow-ups are left untouched.
     followup_date = status_req.followup_date
-    if status_requires_followup(new_status) and not followup_date:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                f"Select the next follow-up date before changing the status "
-                f"to {new_status}. Every open Sales status needs a next action."
-            ),
-        )
     if followup_date and followup_date < get_ist_now().date():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -4723,8 +4717,8 @@ def change_lead_status(
         description=f"{emp_name} changed status {old_status} -> {new_status}"
     )
 
-    # The next action is captured in the same transaction as the status change,
-    # so an open Sales status can never be saved without a scheduled reminder.
+    # Follow-up fields are only present when the user explicitly schedules a
+    # follow-up. A plain status change must not create or modify follow-ups.
     if followup_date:
         followup_assignee = None
         followup_assignee_id = lead.assigned_to or emp_id

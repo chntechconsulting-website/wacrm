@@ -41,10 +41,10 @@ WON_OR_CONVERTED_STATUSES = WON_LEAD_STATUSES | {
     "CONVERTED-TO-SUPPORT",
 }
 
-# Closed outcomes and the Trial workflow do not need a next follow-up prompt.
-# Trial captures its own start/end dates in the Trial modal, and a closed deal
-# has no next Sales action. Legacy spellings stay in the set so imported rows
-# are treated the same as canonical ones.
+# Closed outcomes and the Trial workflow are not open Sales stages. Follow-up
+# scheduling is optional for every status, but these values are still useful
+# when callers need to classify open stages. Legacy spellings stay in the set
+# so imported rows are treated the same as canonical ones.
 FOLLOWUP_EXEMPT_STATUSES = WON_OR_CONVERTED_STATUSES | {
     "LOST",
     "NOT_INTERESTED",
@@ -153,11 +153,11 @@ def is_won_or_converted_status(value: Optional[str]) -> bool:
 
 
 def status_requires_followup(value: Optional[str]) -> bool:
-    """True when a Sales status change must capture a next follow-up date.
+    """Classify a status as an open Sales stage.
 
-    Every open Sales status requires a next action so a lead can never be left
-    without a next step. Terminal outcomes and Trial are exempt: a closed deal
-    has no next action, and the Trial modal collects its own dates.
+    Follow-up scheduling is optional for every status and is never enforced by
+    a status change. This helper is retained for reporting and callers that
+    need to distinguish open stages from terminal outcomes and Trial.
     """
     return normalize_lead_status(value) not in FOLLOWUP_EXEMPT_STATUSES
 

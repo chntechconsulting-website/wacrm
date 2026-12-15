@@ -252,26 +252,6 @@ const normalizeChannelPartnerCrmStatus = (value) => {
   return normalized === 'NEW' || normalized === 'NEW_LEAD' ? 'NEW LEAD' : normalized;
 };
 
-// Open Sales statuses must capture a next action before they are saved. Keep
-// this list in sync with backend/utils/lead_status.py FOLLOWUP_EXEMPT_STATUSES.
-const FOLLOWUP_EXEMPT_STATUS_TOKENS = new Set([
-  'WON',
-  'CONVERTED',
-  'CONVERTED_TO_SUPPORT',
-  'LOST',
-  'NOT_INTERESTED',
-  'CANCELLED',
-  'CANCELED',
-  'JUNK',
-  'REJECTED',
-  'TRIAL'
-]);
-
-const statusRequiresFollowup = (status) => {
-  const token = normalizeLeadStatusValue(status);
-  return Boolean(token) && !FOLLOWUP_EXEMPT_STATUS_TOKENS.has(token);
-};
-
 // Server-side pagination window for the Leads table
 const LEADS_PAGE_SIZE = 150;
 
@@ -544,8 +524,8 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
     priority: 'MEDIUM',
     notes: ''
   });
-  // The status that will be saved together with the follow-up. This lets the
-  // same prompt serve FOLLOW-UP, PROPOSAL SENT and Channel Partner syncs.
+  // The status saved when the user explicitly schedules a follow-up. Follow-up
+  // scheduling is optional and is never triggered by a normal status change.
   const [pendingFollowupContext, setPendingFollowupContext] = useState({
     targetStatus: 'FOLLOW-UP',
     reviewNote: null,
@@ -1937,15 +1917,19 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       return;
     }
 
-    // Every open Sales status needs a next action. FOLLOW-UP, PROPOSAL SENT
-    // and every other active stage use the same prompt so a lead is never left
-    // without a scheduled follow-up.
-    if (statusRequiresFollowup(newStatus)) {
-      openFollowupPrompt(leadId, newStatus);
-      return;
-    }
+    // A normal status change only updates the status. The follow-up prompt is
+    // reserved for the explicit Follow-up action, so existing scheduled
+    // follow-ups are neither created, rescheduled nor removed here.
+    const data = await submitLeadStatusChange(leadId, newStatus);
 
-    await submitLeadStatusChange(leadId, newStatus);
+    // Preserve the existing Proposal Sent workflow: the quotation studio opens
+    // after the status is saved, without asking for a follow-up first.
+    if (data && normalizeLeadStatusValue(newStatus) === 'PROPOSAL_SENT') {
+      setSuccess(
+        `Lead #${leadId} status changed to ${newStatus}. Opening Quotation Creation...`
+      );
+      navigate(`/waquotes?create=quotation&leadId=${leadId}`);
+    }
   };
 
   const submitChannelPartnerStatusUpdate = async (event) => {
@@ -1972,17 +1956,8 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       setCpSyncMessage('CRM and WA HRMS are already synchronized for this status.');
       return;
     }
-    // Open statuses still need a next action. The shared prompt saves the
-    // status, follow-up row and WA HRMS sync in one request.
-    if (statusRequiresFollowup(targetStatus)) {
-      setCpSyncError('');
-      setCpSyncMessage('');
-      openFollowupPrompt(selectedLead.id, targetStatus, {
-        reviewNote: note || null,
-        source: 'channel-partner'
-      });
-      return;
-    }
+    // Status sync only updates the status. Follow-up scheduling stays an
+    // explicit, independent action and never blocks the WA HRMS sync.
     setCpSyncSaving(true);
     setCpSyncError('');
     setCpSyncMessage('');
@@ -3631,7 +3606,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                       </td>
                       <td style={{ minWidth: '140px' }}>
                         <span
-                          title="Status is changed from the lead drawer so every change can prompt for a follow-up."
+                          title="Current lead status. Change it from the lead drawer status menu."
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -4490,7 +4465,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
 
                       <button
                         type="button"
-                        onClick={() => handleStatusChange(selectedLead.id, 'FOLLOW-UP')}
+                        onClick={() => openFollowupPrompt(selectedLead.id, 'FOLLOW-UP')}
                         className="btn btn-outline"
                         style={{ fontSize: '0.8rem', fontWeight: '600', padding: '8px 10px', color: '#d97706', borderColor: '#fde68a', backgroundColor: '#fffbeb', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
                         title="Schedule follow-up date and time"

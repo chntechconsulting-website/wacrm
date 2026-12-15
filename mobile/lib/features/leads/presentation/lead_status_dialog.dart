@@ -4,7 +4,6 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/widgets/pingo_mascot_widget.dart';
 import '../../../core/widgets/pingo_popup_dialog.dart';
 import '../../../core/widgets/wacrm_badge.dart';
-import '../../followups/presentation/followup_create_edit_dialog.dart';
 import '../models/lead_model.dart';
 import '../providers/leads_provider.dart';
 import 'deal_won_dialog.dart';
@@ -59,17 +58,9 @@ class _LeadStatusDialogState extends State<LeadStatusDialog> {
       return;
     }
 
-    // 2. If status is FOLLOW-UP, trigger Follow-up Scheduling Dialog
-    if (newStatus == 'FOLLOW-UP' || newStatus == 'FOLLOW_UP') {
-      Navigator.pop(context);
-      FollowupCreateEditDialog.show(
-        context,
-        preselectedLeadId: widget.lead.id,
-        preselectedLeadName: widget.lead.name,
-      );
-      return;
-    }
-
+    // 2. Every other status, including FOLLOW-UP, only updates the status.
+    // Scheduling a follow-up stays an explicit action from the Follow-up menu
+    // and is never triggered by a status change.
     setState(() => _isUpdating = true);
     final provider = context.read<LeadsProvider>();
     final updated = await provider.updateLeadStatus(widget.lead.id, newStatus);
