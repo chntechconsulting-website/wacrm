@@ -1,7 +1,7 @@
 name: Ops - Recording Collect
 
 # Temporary operator workflow. Read-only. Collects the diagnostics result the
-# root hook wrote to /tmp. Runs only on its own ops branch.
+# root hook wrote to /tmp and exposes it through the public job summary.
 on:
   push:
     branches:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   collect:
@@ -32,16 +32,30 @@ jobs:
             ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/$f 2>/dev/null" > "$f" || true
           done
           ls -l wacrm_recording_diag.json wacrm_recording_diag_error.txt wacrm_recording_diag_status.txt wacrm_recording_diag_ssh.log 2>&1 || true
-          sed -E 's/(password|token|secret|api[_-]?key)([=:])[^ ]+/\1\2<redacted>/Ig' wacrm_recording_diag_ssh.log > diag_ssh_sanitized.log || true
+          sed -E 's/(password|token|secret|api[_-]?key)([=:])[^ ]+/\1\2<redacted>/Ig' wacrm_recording_diag_ssh.log | tail -c 15000 > diag_ssh_sanitized.log || true
 
-      - name: Publish collected result
+      - name: Publish to job summary
         run: |
-          git config user.name "ops-bot"
-          git config user.email "ops-bot@users.noreply.github.com"
-          git checkout -B ops/recording-collect-result
-          git add wacrm_recording_diag.json wacrm_recording_diag_error.txt wacrm_recording_diag_status.txt diag_ssh_sanitized.log
-          git commit --allow-empty -m "ops: collect recording diagnostics [skip ci]"
-          for i in 1 2 3; do
-            git push --force origin ops/recording-collect-result && break
-            sleep 5
-          done
+          {
+            echo '<!-- WACRM_DIAG_STATUS_START -->'
+            echo '```text'
+            cat wacrm_recording_diag_status.txt || true
+            echo '```'
+            echo '<!-- WACRM_DIAG_STATUS_END -->'
+            echo '<!-- WACRM_DIAG_RESULT_START -->'
+            echo '```base64'
+            base64 -w0 wacrm_recording_diag.json || true
+            echo ''
+            echo '```'
+            echo '<!-- WACRM_DIAG_RESULT_END -->'
+            echo '<!-- WACRM_DIAG_ERROR_START -->'
+            echo '```text'
+            cat wacrm_recording_diag_error.txt || true
+            echo '```'
+            echo '<!-- WACRM_DIAG_ERROR_END -->'
+            echo '<!-- WACRM_DIAG_LOG_START -->'
+            echo '```text'
+            cat diag_ssh_sanitized.log || true
+            echo '```'
+            echo '<!-- WACRM_DIAG_LOG_END -->'
+          } >> "$GITHUB_STEP_SUMMARY"
