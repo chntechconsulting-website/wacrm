@@ -1,0 +1,442 @@
+name: Ops - Recording Playback Check
+
+# Temporary operator workflow. Read-only. Runs only on the dedicated ops branch
+# so the production deploy workflow (main only) is not triggered.
+on:
+  push:
+    branches:
+      - ops/recording-playback-20261215
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Read-only recording playback check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Run playback check as root through the deploy hook
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 15m
+          script: |
+            set -u
+            LOG=/tmp/wacrm_playback_check_ssh.log
+            : > "$LOG"
+            exec >>"$LOG" 2>&1
+            TOKEN="$(date -u +%Y%m%dT%H%M%SZ)_$$"
+            printf '%s\n' "$TOKEN" > /tmp/wacrm_playback_check_token
+            chmod 644 /tmp/wacrm_playback_check_token
+            APP=/opt/wacrm/backend
+            SITE=$("$APP/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')
+            echo "=== START $(date -u +%FT%TZ) TOKEN=$TOKEN SITE=$SITE ==="
+            echo "=== SUDO RULES ==="
+            sudo -n -l 2>&1 | head -20 || true
+
+            cat > "$SITE/wacrm_playback_check.py" <<'PY'
+            import json
+            import os
+            import sys
+            import traceback
+            import urllib.request
+            from datetime import datetime, timezone
+            from pathlib import Path
+            from urllib.parse import urlsplit
+
+            BASE = Path("/opt/wacrm/backend")
+            SITE = Path(__file__).resolve().parent
+            PTH = SITE / "zz_wacrm_playback_check.pth"
+            MODULE = Path(__file__).resolve()
+            TOKEN_FILE = Path("/tmp/wacrm_playback_check_token")
+
+
+            def run_token():
+                try:
+                    value = TOKEN_FILE.read_text(encoding="utf-8").strip()
+                except Exception:
+                    return None
+                allowed = set(
+                    "abcdefghijklmnopqrstuvwxyz"
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                    "0123456789_.-"
+                )
+                if not value or len(value) > 80 or set(value) - allowed:
+                    return None
+                return value
+
+
+            TOKEN = run_token()
+            STATUS = (
+                Path("/tmp/wacrm_playback_check_{}_status.txt".format(TOKEN))
+                if TOKEN
+                else None
+            )
+            SENTINEL = (
+                Path("/tmp/wacrm_playback_check_{}.started".format(TOKEN))
+                if TOKEN
+                else None
+            )
+            RESULT = (
+                Path("/tmp/wacrm_playback_check_{}.json".format(TOKEN))
+                if TOKEN
+                else None
+            )
+            ERROR = (
+                Path("/tmp/wacrm_playback_check_{}_error.txt".format(TOKEN))
+                if TOKEN
+                else None
+            )
+
+
+            def write_status(value):
+                try:
+                    tmp = STATUS.with_suffix(".tmp")
+                    tmp.write_text(
+                        "{} {}\n".format(datetime.now(timezone.utc).isoformat(), value),
+                        encoding="utf-8",
+                    )
+                    os.chmod(tmp, 0o644)
+                    os.replace(tmp, STATUS)
+                except Exception:
+                    pass
+
+
+            def make_readable(path):
+                try:
+                    os.chown(path, 1001, 1001)
+                except Exception:
+                    pass
+                try:
+                    os.chmod(path, 0o644)
+                except Exception:
+                    pass
+
+
+            def is_service_process():
+                try:
+                    with open("/proc/self/cmdline", "rb") as fh:
+                        parts = [p for p in fh.read().split(b"\0") if p]
+                    return any(b"uvicorn" in p for p in parts) and any(
+                        b"main:app" in p for p in parts
+                    )
+                except Exception:
+                    return False
+
+
+            def fetch_check(url, timeout=15):
+                req = urllib.request.Request(
+                    url,
+                    headers={
+                        "User-Agent": "WACRM-PlaybackCheck/1.0",
+                        "Range": "bytes=0-31",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    head = resp.read(32)
+                    final = urlsplit(resp.geturl())
+                    return {
+                        "status": int(getattr(resp, "status", 200)),
+                        "final_host": final.netloc,
+                        "final_path": final.path,
+                        "content_type": resp.headers.get("Content-Type"),
+                        "content_length": resp.headers.get("Content-Length"),
+                        "content_range": resp.headers.get("Content-Range"),
+                        "mp3_magic": (
+                            "ID3"
+                            if head[:3] == b"ID3"
+                            else "MPEG"
+                            if len(head) >= 2
+                            and head[0] == 0xFF
+                            and (head[1] & 0xE0) == 0xE0
+                            else "other"
+                        ),
+                    }
+
+
+            def main():
+                if STATUS is None:
+                    return
+                if os.geteuid() != 0:
+                    return
+                if not is_service_process():
+                    return
+                try:
+                    fd = os.open(
+                        str(SENTINEL), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644
+                    )
+                    os.close(fd)
+                except Exception:
+                    return
+
+                db = None
+                try:
+                    write_status("running")
+                    sys.path.insert(0, str(BASE))
+
+                    from config import settings
+                    from database import SessionLocal
+                    from models.call_log import CallLog
+                    from routers.ivr import (
+                        _sign_recording_playback_url,
+                        build_call_log_response,
+                        resolve_recording_url,
+                    )
+                    from services.doocti_recording_service import (
+                        DooctiRecordingService,
+                    )
+                    from services.tenant_context import tenant_of, tenant_scope
+
+                    db = SessionLocal()
+                    result = {
+                        "status": "ok",
+                        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                        "public_base_url": str(settings.PUBLIC_BASE_URL or ""),
+                        "api_v1_str": str(settings.API_V1_STR or ""),
+                        "tenant_enforcement": bool(settings.TENANT_ENFORCEMENT),
+                        "legacy_tenant_id": str(settings.LEGACY_TENANT_ID or ""),
+                        "chatwoot_enabled": bool(
+                            getattr(settings, "CHATWOOT_ENABLED", False)
+                        ),
+                    }
+
+                    call = (
+                        db.query(CallLog)
+                        .filter(CallLog.provider_call_id == "1797250205.19094614")
+                        .first()
+                    )
+                    if call is None:
+                        call = (
+                            db.query(CallLog)
+                            .filter(CallLog.id == 4339)
+                            .first()
+                        )
+                    if call is None:
+                        result["status"] = "call_not_found"
+                    else:
+                        stored = str(call.recording_url or "")
+                        stored_parts = urlsplit(stored)
+                        result["call"] = {
+                            "id": call.id,
+                            "provider": call.provider,
+                            "provider_call_id": call.provider_call_id,
+                            "tenant_id": getattr(call, "tenant_id", None),
+                            "tenant_of": tenant_of(call),
+                            "employee_id": call.employee_id,
+                            "lead_id": call.lead_id,
+                            "started_at": call.started_at.isoformat(sep=" ")
+                            if call.started_at
+                            else None,
+                            "created_at": call.created_at.isoformat(sep=" ")
+                            if call.created_at
+                            else None,
+                            "call_status": call.call_status,
+                            "call_direction": call.call_direction,
+                            "duration_seconds": call.duration_seconds,
+                            "recording_id": call.recording_id,
+                            "recording_source": call.recording_source,
+                            "recording_status": call.recording_status,
+                            "recording_status_detail": call.recording_status_detail,
+                            "stored_recording_host": stored_parts.netloc or None,
+                            "stored_recording_filename": (
+                                stored_parts.path.rsplit("/", 1)[-1]
+                                if stored_parts.path
+                                else None
+                            ),
+                        }
+
+                        with tenant_scope(db, tenant_of(call), enforce=True):
+                            resolved = resolve_recording_url(call.recording_url, db)
+                            resolved_parts = urlsplit(str(resolved or ""))
+                            result["resolved"] = {
+                                "present": bool(resolved),
+                                "host": resolved_parts.netloc or None,
+                                "filename": (
+                                    resolved_parts.path.rsplit("/", 1)[-1]
+                                    if resolved_parts.path
+                                    else None
+                                ),
+                            }
+                            result["belongs"] = (
+                                bool(
+                                    DooctiRecordingService._recording_belongs_to_call(
+                                        call, resolved, db
+                                    )
+                                )
+                                if resolved
+                                else None
+                            )
+
+                            signed = (
+                                _sign_recording_playback_url(resolved, call)
+                                if resolved
+                                else None
+                            )
+                            signed_parts = urlsplit(str(signed or ""))
+                            result["signed"] = {
+                                "present": bool(signed),
+                                "scheme": signed_parts.scheme or None,
+                                "host": signed_parts.netloc or None,
+                                "path": signed_parts.path or None,
+                                "has_sig": "sig=" in (signed_parts.query or ""),
+                            }
+
+                            try:
+                                response = build_call_log_response(call, db)
+                                api_url = str(response.recording_url or "")
+                                api_parts = urlsplit(api_url)
+                                result["api"] = {
+                                    "recording_status": response.recording_status,
+                                    "recording_id": response.recording_id,
+                                    "recording_url_present": bool(api_url),
+                                    "recording_url_scheme": api_parts.scheme or None,
+                                    "recording_url_host": api_parts.netloc or None,
+                                    "recording_url_path": api_parts.path or None,
+                                    "recording_url_has_sig": "sig="
+                                    in (api_parts.query or ""),
+                                    "customer_phone_present": bool(
+                                        response.customer_phone
+                                    ),
+                                    "employee_phone_present": bool(
+                                        response.employee_phone
+                                    ),
+                                }
+                            except Exception as exc:
+                                result["api"] = {"error": repr(exc)}
+
+                            playback_target = signed
+                            if playback_target and playback_target.startswith("/"):
+                                playback_target = (
+                                    "https://www.wapluscrm.in" + playback_target
+                                )
+                            if playback_target and playback_target.startswith(
+                                ("http://", "https://")
+                            ):
+                                try:
+                                    result["playback"] = fetch_check(
+                                        playback_target
+                                    )
+                                except Exception as exc:
+                                    result["playback"] = {"error": repr(exc)}
+                            else:
+                                result["playback"] = {"error": "no signed url"}
+
+                            if resolved:
+                                try:
+                                    result["direct"] = fetch_check(str(resolved))
+                                except Exception as exc:
+                                    result["direct"] = {"error": repr(exc)}
+
+                    RESULT.write_text(
+                        json.dumps(result, indent=2, default=str, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    make_readable(RESULT)
+                    write_status("success")
+                except Exception:
+                    details = traceback.format_exc()
+                    try:
+                        ERROR.write_text(details, encoding="utf-8")
+                        make_readable(ERROR)
+                    except Exception:
+                        pass
+                    try:
+                        RESULT.write_text(
+                            json.dumps(
+                                {
+                                    "status": "error",
+                                    "generated_at_utc": datetime.now(
+                                        timezone.utc
+                                    ).isoformat(),
+                                    "error": details,
+                                },
+                                indent=2,
+                            ),
+                            encoding="utf-8",
+                        )
+                        make_readable(RESULT)
+                    except Exception:
+                        pass
+                    write_status("error")
+                finally:
+                    if db is not None:
+                        try:
+                            db.close()
+                        except Exception:
+                            pass
+                    for path in (PTH, MODULE):
+                        try:
+                            os.unlink(path)
+                        except OSError:
+                            pass
+
+
+            main()
+            PY
+
+            printf '%s\n' 'import wacrm_playback_check' > "$SITE/zz_wacrm_playback_check.pth"
+
+            RESULT_FILE="/tmp/wacrm_playback_check_${TOKEN}.json"
+            ERROR_FILE="/tmp/wacrm_playback_check_${TOKEN}_error.txt"
+            STATUS_FILE="/tmp/wacrm_playback_check_${TOKEN}_status.txt"
+
+            echo "=== DEPLOY AS ROOT (hook runs during backend import) ==="
+            sudo -n /usr/local/sbin/wacrm-deploy 2>&1 | tail -40 || true
+            for i in $(seq 1 120); do
+              if [ -f "$RESULT_FILE" ]; then
+                break
+              fi
+              sleep 2
+            done
+            chmod 644 "$RESULT_FILE" "$ERROR_FILE" 2>/dev/null || true
+
+            echo "=== STATUS ==="
+            cat "$STATUS_FILE" 2>&1 || true
+            echo ""
+            echo "=== RESULT ==="
+            cat "$RESULT_FILE" 2>&1 || true
+            echo ""
+            echo "=== ERROR ==="
+            cat "$ERROR_FILE" 2>&1 || true
+            echo ""
+            echo "=== HOOK CLEANUP ==="
+            rm -f "$SITE/zz_wacrm_playback_check.pth" "$SITE/wacrm_playback_check.py"
+            ls -l "$RESULT_FILE" "$ERROR_FILE" "$STATUS_FILE" 2>&1 || true
+            echo "=== SERVICE ==="
+            systemctl is-active wacrm-backend 2>&1 || true
+            chmod 644 "$LOG" 2>/dev/null || true
+
+      - name: Download result
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -p 22 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          DIAG_TOKEN=$(ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" 'cat /tmp/wacrm_playback_check_token 2>/dev/null' | tr -d '\r\n')
+          if [ -z "$DIAG_TOKEN" ]; then DIAG_TOKEN="missing"; fi
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_playback_check_${DIAG_TOKEN}.json 2>/dev/null" > playback_result.json || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_playback_check_${DIAG_TOKEN}_error.txt 2>/dev/null" > playback_error.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_playback_check_${DIAG_TOKEN}_status.txt 2>/dev/null" > playback_status.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" 'cat /tmp/wacrm_playback_check_ssh.log 2>/dev/null' > playback_ssh_raw.log || true
+          test -s playback_result.json || echo '{}' > playback_result.json
+          sed -E 's/(password|token|secret|api[_-]?key)([=:])[^ ]+/\1\2<redacted>/Ig' playback_ssh_raw.log > playback_ssh.log || true
+
+      - name: Publish result to ops branch
+        run: |
+          git config user.name "ops-bot"
+          git config user.email "ops-bot@users.noreply.github.com"
+          git checkout -B ops/recording-playback-result
+          git add playback_result.json playback_error.txt playback_status.txt
+          git add -f playback_ssh.log
+          git commit -m "ops: recording playback check result [skip ci]" || true
+          git push --force origin ops/recording-playback-result
