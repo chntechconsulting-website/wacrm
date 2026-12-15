@@ -1,0 +1,67 @@
+{
+  "status": "ok",
+  "generated_at_utc": "2026-12-15T09:52:16.563823+00:00",
+  "public_base_url": "https://www.wapluscrm.in",
+  "api_v1_str": "/api",
+  "tenant_enforcement": false,
+  "legacy_tenant_id": "tnt_chn",
+  "chatwoot_enabled": false,
+  "call": {
+    "id": 4339,
+    "provider": "DOOCTI",
+    "provider_call_id": "1797250205.19094614",
+    "tenant_id": "tnt_chn",
+    "tenant_of": "tnt_chn",
+    "employee_id": 6,
+    "lead_id": 7406,
+    "started_at": "2026-12-14 17:40:04",
+    "created_at": "2026-12-14 17:40:38",
+    "call_status": "COMPLETED",
+    "call_direction": "OUTBOUND",
+    "duration_seconds": 31,
+    "recording_id": "1797250205.19094614",
+    "recording_source": "WEBHOOK",
+    "recording_status": null,
+    "recording_status_detail": null,
+    "stored_recording_host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+    "stored_recording_filename": "1797250205.19094614.mp3"
+  },
+  "resolved": {
+    "present": true,
+    "host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+    "filename": "1797250205.19094614.mp3"
+  },
+  "belongs": true,
+  "signed": {
+    "present": true,
+    "scheme": "https",
+    "host": "www.wapluscrm.in",
+    "path": "/api/ivr/media/external/4339",
+    "has_sig": true
+  },
+  "api": {
+    "recording_status": "AVAILABLE",
+    "recording_id": "1797250205.19094614",
+    "recording_url_present": true,
+    "recording_url_scheme": "https",
+    "recording_url_host": "www.wapluscrm.in",
+    "recording_url_path": "/api/ivr/media/external/4339",
+    "recording_url_has_sig": true,
+    "customer_phone_present": true,
+    "employee_phone_present": true
+  },
+  "playback": {
+    "deferred": true,
+    "reason": "self request runs before uvicorn serves",
+    "started_from": "server-side post-startup step"
+  },
+  "direct": {
+    "status": 206,
+    "final_host": "bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com",
+    "final_path": "/doocti/cti_chntechnolog_20261009/2026-12-14/1797250205.19094614.mp3",
+    "content_type": "audio/mpeg",
+    "content_length": "32",
+    "content_range": "bytes 0-31/25560",
+    "mp3_magic": "MPEG"
+  }
+}
