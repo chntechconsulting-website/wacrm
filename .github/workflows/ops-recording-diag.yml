@@ -63,7 +63,7 @@ jobs:
                 "1797313597.19502676",
             )
             CUSTOMER_LAST10 = "9961199999"
-            MAX_ROWS = 15
+            MAX_ROWS = 40
 
 
             def write_status(value):
@@ -229,35 +229,58 @@ jobs:
                     except Exception as exc:
                         result["credentials_status"] = {"error": repr(exc)}
 
-                    window_start = datetime(2026, 12, 14, 17, 25)
-                    window_end = datetime(2026, 12, 14, 17, 55)
+                    window_start = datetime(2026, 12, 14, 17, 38)
+                    window_end = datetime(2026, 12, 14, 18, 5)
                     phone_like = "%{}%".format(CUSTOMER_LAST10)
 
-                    rows = (
-                        db.query(CallLog)
-                        .filter(
+                    collected = {}
+
+                    def collect(query):
+                        try:
+                            for call in query.order_by(CallLog.id).limit(MAX_ROWS).all():
+                                collected[call.id] = call
+                        except Exception as exc:
+                            result.setdefault("query_errors", []).append(repr(exc))
+
+                    collect(
+                        db.query(CallLog).filter(
+                            or_(
+                                CallLog.provider_call_id.in_(
+                                    [TARGET_UID] + list(TODAY_UIDS)
+                                ),
+                                CallLog.recording_id == TARGET_UID,
+                            )
+                        )
+                    )
+                    collect(
+                        db.query(CallLog).filter(
                             CallLog.created_at >= datetime(2026, 12, 13, 0, 0),
                             or_(
-                                CallLog.provider_call_id == TARGET_UID,
-                                CallLog.provider_call_id.in_(TODAY_UIDS),
-                                CallLog.recording_id == TARGET_UID,
                                 CallLog.from_number.like(phone_like),
                                 CallLog.to_number.like(phone_like),
-                                and_(
-                                    CallLog.started_at >= window_start,
-                                    CallLog.started_at <= window_end,
-                                ),
-                                and_(
-                                    CallLog.started_at.is_(None),
-                                    CallLog.created_at >= window_start,
-                                    CallLog.created_at <= window_end,
-                                ),
                             ),
                         )
-                        .order_by(CallLog.id)
-                        .limit(MAX_ROWS)
-                        .all()
                     )
+                    collect(
+                        db.query(CallLog).filter(
+                            CallLog.id >= 4338, CallLog.id <= 4360
+                        )
+                    )
+                    collect(
+                        db.query(CallLog).filter(
+                            CallLog.started_at >= window_start,
+                            CallLog.started_at <= window_end,
+                        )
+                    )
+                    collect(
+                        db.query(CallLog).filter(
+                            CallLog.started_at.is_(None),
+                            CallLog.created_at >= window_start,
+                            CallLog.created_at <= window_end,
+                        )
+                    )
+
+                    rows = [collected[key] for key in sorted(collected)][:MAX_ROWS]
 
                     missing_clause = DooctiRecordingService._missing_recording_clause()
                     since = get_ist_now() - timedelta(days=14)
