@@ -32,13 +32,15 @@ jobs:
             LOG=/tmp/wacrm_recording_diag_ssh.log
             : > "$LOG"
             exec >>"$LOG" 2>&1
+            TOKEN="${{ github.run_id }}_${{ github.run_attempt }}"
+            printf '%s\n' "$TOKEN" > /tmp/wacrm_recording_diag_token
+            chmod 644 /tmp/wacrm_recording_diag_token
             APP=/opt/wacrm/backend
             SITE=$("$APP/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')
-            echo "=== START $(date -u +%FT%TZ) SITE=$SITE ==="
+            echo "=== START $(date -u +%FT%TZ) TOKEN=$TOKEN SITE=$SITE ==="
             echo "=== SUDO RULES ==="
             sudo -n -l 2>&1 | head -40 || true
 
-            rm -f /tmp/wacrm_recording_diag.json /tmp/wacrm_recording_diag_error.txt /tmp/wacrm_recording_diag.started /tmp/wacrm_recording_diag_status.txt
             cat > "$SITE/wacrm_recording_diag.py" <<'PY'
             import inspect
             import json
@@ -55,10 +57,40 @@ jobs:
             SITE = Path(__file__).resolve().parent
             PTH = SITE / "zz_wacrm_recording_diag.pth"
             MODULE = Path(__file__).resolve()
-            STATUS = Path("/tmp/wacrm_recording_diag_status.txt")
-            SENTINEL = Path("/tmp/wacrm_recording_diag.started")
-            RESULT = Path("/tmp/wacrm_recording_diag.json")
-            ERROR = Path("/tmp/wacrm_recording_diag_error.txt")
+            TOKEN_FILE = Path("/tmp/wacrm_recording_diag_token")
+
+
+            def run_token():
+                try:
+                    value = TOKEN_FILE.read_text(encoding="utf-8").strip()
+                except Exception:
+                    return None
+                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", value or ""):
+                    return None
+                return value
+
+
+            TOKEN = run_token()
+            STATUS = (
+                Path("/tmp/wacrm_recording_diag_{}_status.txt".format(TOKEN))
+                if TOKEN
+                else None
+            )
+            SENTINEL = (
+                Path("/tmp/wacrm_recording_diag_{}.started".format(TOKEN))
+                if TOKEN
+                else None
+            )
+            RESULT = (
+                Path("/tmp/wacrm_recording_diag_{}.json".format(TOKEN))
+                if TOKEN
+                else None
+            )
+            ERROR = (
+                Path("/tmp/wacrm_recording_diag_{}_error.txt".format(TOKEN))
+                if TOKEN
+                else None
+            )
 
             TARGET_UID = "1797250205.19094614"
             TODAY_UIDS = (
@@ -133,6 +165,8 @@ jobs:
 
 
             def main():
+                if STATUS is None:
+                    return
                 if os.geteuid() != 0:
                     return
                 if not is_service_process():
@@ -640,6 +674,22 @@ jobs:
                             db.close()
                         except Exception:
                             pass
+                    keep = {
+                        str(path)
+                        for path in (RESULT, ERROR, STATUS, TOKEN_FILE)
+                        if path is not None
+                    }
+                    keep.add("/tmp/wacrm_recording_diag_ssh.log")
+                    try:
+                        for entry in Path("/tmp").glob("wacrm_recording_diag*"):
+                            if str(entry) in keep:
+                                continue
+                            try:
+                                entry.unlink()
+                            except OSError:
+                                pass
+                    except Exception:
+                        pass
                     for path in (PTH, MODULE):
                         try:
                             os.unlink(path)
@@ -651,11 +701,14 @@ jobs:
             PY
 
             printf '%s\n' 'import wacrm_recording_diag' > "$SITE/zz_wacrm_recording_diag.pth"
-            rm -f /tmp/wacrm_recording_diag.json /tmp/wacrm_recording_diag_error.txt /tmp/wacrm_recording_diag.started /tmp/wacrm_recording_diag_status.txt
+
+            RESULT_FILE="/tmp/wacrm_recording_diag_${TOKEN}.json"
+            ERROR_FILE="/tmp/wacrm_recording_diag_${TOKEN}_error.txt"
+            STATUS_FILE="/tmp/wacrm_recording_diag_${TOKEN}_status.txt"
 
             wait_result() {
-              for i in $(seq 1 60); do
-                if [ -f /tmp/wacrm_recording_diag.json ]; then
+              for i in $(seq 1 150); do
+                if [ -f "$RESULT_FILE" ]; then
                   return 0
                 fi
                 sleep 2
@@ -666,27 +719,21 @@ jobs:
             echo "=== DEPLOY AS ROOT (hook runs during backend import) ==="
             sudo -n /usr/local/sbin/wacrm-deploy 2>&1 | tail -60 || true
             sleep 2
-            if ! wait_result; then
-              echo "=== RETRY DEPLOY HOOK (no result after first restart) ==="
-              rm -f /tmp/wacrm_recording_diag.started
-              sudo -n /usr/local/sbin/wacrm-deploy 2>&1 | tail -60 || true
-              wait_result || true
-            fi
-            chmod 644 /tmp/wacrm_recording_diag.json /tmp/wacrm_recording_diag_error.txt 2>/dev/null || true
+            wait_result || echo "=== RESULT NOT WRITTEN WITHIN WAIT WINDOW ==="
+            chmod 644 "$RESULT_FILE" "$ERROR_FILE" 2>/dev/null || true
 
             echo "=== STATUS ==="
-            cat /tmp/wacrm_recording_diag_status.txt 2>&1 || true
+            cat "$STATUS_FILE" 2>&1 || true
             echo ""
             echo "=== RESULT ==="
-            cat /tmp/wacrm_recording_diag.json 2>&1 || true
+            cat "$RESULT_FILE" 2>&1 || true
             echo ""
             echo "=== ERROR ==="
-            cat /tmp/wacrm_recording_diag_error.txt 2>&1 || true
+            cat "$ERROR_FILE" 2>&1 || true
             echo ""
             echo "=== HOOK CLEANUP ==="
             rm -f "$SITE/zz_wacrm_recording_diag.pth" "$SITE/wacrm_recording_diag.py"
-            rm -f /tmp/wacrm_recording_diag.started
-            ls -l /tmp/wacrm_recording_diag.json /tmp/wacrm_recording_diag_error.txt 2>&1 || true
+            ls -l "$RESULT_FILE" "$ERROR_FILE" "$STATUS_FILE" 2>&1 || true
             echo "=== SERVICE ==="
             systemctl is-active wacrm-backend 2>&1 || true
             chmod 644 "$LOG" 2>/dev/null || true
@@ -695,14 +742,15 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
+          DIAG_TOKEN: ${{ github.run_id }}_${{ github.run_attempt }}
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
           ssh-keyscan -p 22 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" 'cat /tmp/wacrm_recording_diag.json 2>/dev/null' > diag_result.json || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" 'cat /tmp/wacrm_recording_diag_error.txt 2>/dev/null' > diag_error.txt || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" 'cat /tmp/wacrm_recording_diag_status.txt 2>/dev/null' > diag_status.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_recording_diag_${DIAG_TOKEN}.json 2>/dev/null" > diag_result.json || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_recording_diag_${DIAG_TOKEN}_error.txt 2>/dev/null" > diag_error.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_recording_diag_${DIAG_TOKEN}_status.txt 2>/dev/null" > diag_status.txt || true
           ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" 'cat /tmp/wacrm_recording_diag_ssh.log 2>/dev/null' > diag_ssh_raw.log || true
           test -s diag_result.json || echo '{}' > diag_result.json
           sed -E 's/(password|token|secret|api[_-]?key)([=:])[^ ]+/\1\2<redacted>/Ig' diag_ssh_raw.log > diag_ssh.log || true
@@ -712,6 +760,7 @@ jobs:
           git config user.name "ops-bot"
           git config user.email "ops-bot@users.noreply.github.com"
           git checkout -B ops/recording-diag-result
-          git add diag_result.json diag_error.txt diag_status.txt diag_ssh.log
+          git add diag_result.json diag_error.txt diag_status.txt
+          git add -f diag_ssh.log
           git commit -m "ops: recording diagnostics result [skip ci]" || true
           git push --force origin ops/recording-diag-result
