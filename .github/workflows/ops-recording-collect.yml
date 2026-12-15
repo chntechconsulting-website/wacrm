@@ -59,3 +59,15 @@ jobs:
             echo '```'
             echo '<!-- WACRM_DIAG_LOG_END -->'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload result artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: recording-diag
+          path: |
+            wacrm_recording_diag.json
+            wacrm_recording_diag_error.txt
+            wacrm_recording_diag_status.txt
+            diag_ssh_sanitized.log
+          if-no-files-found: warn
+
