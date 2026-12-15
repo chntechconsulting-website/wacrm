@@ -1917,9 +1917,14 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
       return;
     }
 
-    // A normal status change only updates the status. The follow-up prompt is
-    // reserved for the explicit Follow-up action, so existing scheduled
-    // follow-ups are neither created, rescheduled nor removed here.
+    // Selecting the Follow-up status is the explicit Follow-up action, so it
+    // opens the scheduler. Every other status updates directly without
+    // touching existing scheduled follow-ups.
+    if (normalizeLeadStatusValue(newStatus) === 'FOLLOW_UP') {
+      openFollowupPrompt(leadId, newStatus);
+      return;
+    }
+
     const data = await submitLeadStatusChange(leadId, newStatus);
 
     // Preserve the existing Proposal Sent workflow: the quotation studio opens
