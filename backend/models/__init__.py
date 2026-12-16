@@ -26,6 +26,16 @@ from models.document_sign import BdDocumentSign, BdDocumentSignEvent
 from models.sales_target import SalesTarget
 from models.office_sim import OfficeSimMapping
 from models.team import Team
+from models.chat import (
+    ChatChannel,
+    ChatChannelMember,
+    ChatMessage,
+    ChatMessageAttachment,
+    ChatMessageMention,
+    ChatNotification,
+    ChatPinnedMessage,
+    ChatReadReceipt,
+)
 from models.brochure_enquiry import BrochureEnquiry
 from models.whatsapp_ad_lead import WhatsAppAdAttribution, WhatsAppWebhookEvent
 from models.whatsapp_coexistence import (
@@ -129,6 +139,14 @@ __all__ = [
     "SalesTarget",
     "OfficeSimMapping",
     "Team",
+    "ChatChannel",
+    "ChatChannelMember",
+    "ChatMessage",
+    "ChatMessageAttachment",
+    "ChatMessageMention",
+    "ChatNotification",
+    "ChatPinnedMessage",
+    "ChatReadReceipt",
     "BrochureEnquiry",
     "WhatsAppAdAttribution",
     "WhatsAppWebhookEvent",

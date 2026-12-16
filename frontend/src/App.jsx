@@ -4,6 +4,7 @@ import { AuthProvider } from './context/AuthContext';
 import { DialerProvider } from './context/DialerContext';
 import { FollowupReminderProvider } from './context/FollowupReminderContext';
 import { PingoPopupProvider } from './context/PingoPopupContext';
+import { InternalChatProvider } from './context/InternalChatContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import Layout from './components/Layout';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -73,6 +74,9 @@ const TeamInsightsPage = lazyPage(() => import('./pages/TeamInsights/TeamInsight
 const EmployeeMonitoringPage = lazyPage(() => import('./pages/EmployeeMonitoring/index'));
 const EmployeeDetailPage = lazyPage(() => import('./pages/EmployeeMonitoring/EmployeeDetailPage'));
 
+// INTERNAL TEAM CHAT
+const InternalChatPage = lazyPage(() => import('./pages/InternalChat/InternalChatPage'));
+
 // WA QUOTES & INVOICES Pages
 const WAQuotesPage = lazyPage(() => import('./pages/WAQuotes/WAQuotesPage'));
 
@@ -141,7 +145,13 @@ function App() {
 
           {/* Protected Main CRM Application Routes */}
           <Route element={<ProtectedRoute />}>
-            <Route element={<Layout />}>
+            <Route
+              element={
+                <InternalChatProvider>
+                  <Layout />
+                </InternalChatProvider>
+              }
+            >
               {/* Root & Index redirect to dashboard */}
               <Route index element={<Navigate to="/dashboard" replace />} />
               <Route path="/" element={<Navigate to="/dashboard" replace />} />
@@ -187,6 +197,9 @@ function App() {
               <Route element={<ProtectedRoute requiredModule="whatsapp" whatsappInboxOnly />}>
                 <Route path="/communication/whatsapp" element={<WhatsAppPage />} />
               </Route>
+
+              {/* INTERNAL TEAM CHAT */}
+              <Route path="/internal-chat" element={<InternalChatPage />} />
 
               {/* TEAM INSIGHTS & EMPLOYEE MONITORING Section Routes */}
               <Route path="/team-insights" element={<TeamInsightsPage />} />

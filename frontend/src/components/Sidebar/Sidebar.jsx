@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { useInternalChat } from '../../context/InternalChatContext';
 import { isBdOnlyUser, homePathForUser, canAccessWhatsAppInbox } from '../../utils/roleHome';
 import SidebarSection from './SidebarSection';
 import SidebarItem from './SidebarItem';
@@ -22,6 +23,7 @@ import {
   CalendarDays, 
   ClipboardList, 
   MessageCircle, 
+  MessageSquare,
   BarChart3, 
   PieChart, 
   Settings as SettingsIcon, 
@@ -269,6 +271,9 @@ const Sidebar = ({
 }) => {
   const location = useLocation();
   const { user: currentUser } = useAuth();
+  const internalChat = useInternalChat();
+  const chatEligible = Boolean(internalChat) && internalChat.eligible !== false;
+  const chatUnread = Number(internalChat?.totalUnread || 0);
   const userRole = (currentUser?.role || 'EMPLOYEE').toUpperCase();
   const isMetaReviewer = userRole === 'META_REVIEWER';
   const bdAccess = Boolean(currentUser?.bd_access);
@@ -345,6 +350,7 @@ const Sidebar = ({
     leads: true,
     websiteEnquiries: true,
     communication: true,
+    teamChat: true,
     sales: true,
     finance: true,
     support: true,
@@ -366,6 +372,8 @@ const Sidebar = ({
       setOpenSections(prev => ({ ...prev, websiteEnquiries: true }));
     } else if (path.startsWith('/communication')) {
       setOpenSections(prev => ({ ...prev, communication: true }));
+    } else if (path.startsWith('/internal-chat')) {
+      setOpenSections(prev => ({ ...prev, teamChat: true }));
     } else if (path.startsWith('/waquotes')) {
       setOpenSections(prev => ({ ...prev, sales: true }));
     } else if (path.startsWith('/finance')) {
@@ -797,6 +805,27 @@ const Sidebar = ({
                   onClick={handleItemClick}
                 />
               )}
+            </SidebarSection>
+          )}
+
+          {/* Section: INTERNAL TEAM CHAT (private department/team workspace) */}
+          {!isMetaReviewer && chatEligible && (
+            <SidebarSection
+              title="TEAM CHAT"
+              isOpen={openSections.teamChat}
+              onToggle={() => toggleSection('teamChat')}
+              isCollapsed={isCollapsed}
+            >
+              <SidebarItem
+                to="/internal-chat"
+                exactMatch={true}
+                icon={MessageSquare}
+                label="Internal Chat"
+                badgeCount={chatUnread}
+                badgeVariant="red"
+                isCollapsed={isCollapsed}
+                onClick={handleItemClick}
+              />
             </SidebarSection>
           )}
 

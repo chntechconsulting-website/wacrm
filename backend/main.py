@@ -60,6 +60,7 @@ from routers import (
     activities,
     notifications,
     notification_ws,
+    internal_chat,
     workflow,
     roles,
     doocti,
@@ -355,6 +356,9 @@ app.include_router(notifications.router, prefix=settings.API_V1_STR)
 # Browser notification sockets live at /ws/notifications (no /api prefix, so
 # existing nginx/Vite /ws proxies work unchanged).
 app.include_router(notification_ws.router)
+# Internal Team Chat: private team conversations, DMs, pins and notifications.
+app.include_router(internal_chat.router, prefix=settings.API_V1_STR)
+app.include_router(internal_chat.ws_router)
 app.include_router(meta_webhook_router, prefix=settings.API_V1_STR)
 app.include_router(website_lead_router, prefix=settings.API_V1_STR)
 app.include_router(whatsapp_webhook_router, prefix=settings.API_V1_STR)
@@ -489,8 +493,10 @@ async def startup_db_client():
     try:
         import asyncio
         from services.notification_ws_manager import notification_ws_manager
+        from services.chat_ws_manager import internal_chat_ws_manager
 
         notification_ws_manager.bind_loop(asyncio.get_running_loop())
+        internal_chat_ws_manager.bind_loop(asyncio.get_running_loop())
     except Exception as ex:
         print(f"Notification WebSocket manager bind skipped: {ex}")
 

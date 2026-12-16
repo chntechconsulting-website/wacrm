@@ -41,6 +41,17 @@ from services.business_development_service import (
 
 router = APIRouter(prefix="/users", tags=["User Management"])
 
+
+def _sync_internal_chat(db: Session) -> None:
+    """Keep chat memberships aligned after team/role/status changes.
+
+    A failure here must never roll back the CRM change that already committed.
+    """
+    from services.chat_service import sync_chat_channels_safe
+
+    sync_chat_channels_safe(db)
+
+
 def build_user_detail(user: User, db: Session) -> UserDetailOut:
     emp = db.query(Employee).filter(Employee.user_id == user.id).first()
     
@@ -300,6 +311,8 @@ def create_user(
     db.commit()
     db.refresh(new_employee)
 
+    _sync_internal_chat(db)
+
     log_audit(
         db=db,
         user_id=current_user.id,
@@ -437,6 +450,8 @@ def update_user(
     db.commit()
     db.refresh(user)
 
+    _sync_internal_chat(db)
+
     log_audit(
         db=db,
         user_id=current_user.id,
@@ -468,6 +483,7 @@ def reassign_user_reports(
     assert_can_manage_bd_user(user, current_user, db)
 
     count = reassign_manager_reports(old_manager_id=user_id, new_manager_id=body.new_manager_id, db=db)
+    _sync_internal_chat(db)
 
     new_mgr = db.query(User).filter(User.id == body.new_manager_id).first()
     new_mgr_name = new_mgr.username if new_mgr else f"#{body.new_manager_id}"
@@ -525,6 +541,8 @@ def toggle_user_status(
         emp.status = "ACTIVE" if user.is_active else "INACTIVE"
 
     db.commit()
+
+    _sync_internal_chat(db)
 
     action_label = "ACTIVATED" if user.is_active else "DEACTIVATED"
     log_audit(
@@ -642,6 +660,7 @@ def delete_user(
             db.delete(emp)
         db.delete(u)
         db.commit()
+        _sync_internal_chat(db)
 
     return handle_entity_deletion(
         db=db,

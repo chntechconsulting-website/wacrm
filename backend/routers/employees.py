@@ -17,6 +17,13 @@ from services.business_development_service import (
 
 router = APIRouter(prefix="/employees", tags=["Employees"])
 
+
+def _sync_internal_chat(db: Session) -> None:
+    from services.chat_service import sync_chat_channels_safe
+
+    sync_chat_channels_safe(db)
+
+
 @router.get("")
 @router.get("/", response_model=List[EmployeeOut])
 def list_employees(
@@ -98,6 +105,8 @@ def create_employee(
     db.commit()
     db.refresh(new_emp)
 
+    _sync_internal_chat(db)
+
     return new_emp
 
 @router.put("/{employee_id}", response_model=EmployeeOut)
@@ -168,6 +177,7 @@ def update_employee(
 
     db.commit()
     db.refresh(emp)
+    _sync_internal_chat(db)
     return emp
 
 @router.delete("/{employee_id}")
@@ -191,6 +201,7 @@ def delete_or_deactivate_employee(
         if emp.user:
             emp.user.is_active = False
         db.commit()
+        _sync_internal_chat(db)
 
     return handle_entity_deletion(
         db=db,

@@ -458,6 +458,13 @@ def create_department_team(
         raise ValueError("Unable to create team: duplicate name or manager.") from exc
     db.refresh(team)
 
+    try:
+        from services.chat_service import sync_chat_channels_safe
+
+        sync_chat_channels_safe(db)
+    except Exception:
+        pass
+
     department_employees = get_department_employees(db, normalized_department)
     employee_ids = {employee.id for employee in department_employees}
     members = [
