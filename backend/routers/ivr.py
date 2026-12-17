@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import ipaddress
 import os
@@ -1253,6 +1254,9 @@ def stream_managed_call_recording(
         Path(safe_name).suffix.lower(),
         "application/octet-stream",
     )
+    # Release the DB connection before Starlette streams the recording; FastAPI
+    # closes request-scoped yield dependencies only after the full body is sent.
+    db.close()
     return FileResponse(
         target,
         media_type=media_type,
@@ -2350,9 +2354,14 @@ async def ivr_webhook_endpoint(
                     pass
 
         headers = dict(request.headers)
-        tenant_id = resolve_tenant_by_ivr_number(db, payload) or settings.LEGACY_TENANT_ID
-        with tenant_scope(db, tenant_id, enforce=True):
-            result = handle_incoming_ivr_webhook(db, payload, headers)
-        return result
+
+        def _process_ivr_webhook():
+            tenant_id = resolve_tenant_by_ivr_number(db, payload) or settings.LEGACY_TENANT_ID
+            with tenant_scope(db, tenant_id, enforce=True):
+                return handle_incoming_ivr_webhook(db, payload, headers)
+
+        # Incoming webhooks perform synchronous DB work; keep it off the event
+        # loop so pool contention cannot stall unrelated requests/WebSockets.
+        return await asyncio.to_thread(_process_ivr_webhook)
     except Exception as e:
         return {"status": "error", "message": str(e)}

@@ -591,6 +591,14 @@ def _check_and_send_for_tenant(
     }
 
 
+def _run_trial_reminder_once() -> None:
+    db = SessionLocal()
+    try:
+        check_and_send_trial_reminders(db)
+    finally:
+        db.close()
+
+
 async def start_trial_reminder_scheduler(interval_seconds: int = 900):
     """Poll the database independently of user activity.
 
@@ -601,11 +609,8 @@ async def start_trial_reminder_scheduler(interval_seconds: int = 900):
     logger.info("Trial Expiry Reminder background scheduler started.")
     while True:
         try:
-            db = SessionLocal()
-            try:
-                check_and_send_trial_reminders(db)
-            finally:
-                db.close()
+            # Keep synchronous SQLAlchemy work off the asyncio event loop.
+            await asyncio.to_thread(_run_trial_reminder_once)
         except Exception as exc:
             logger.error("Error in trial reminder scheduler loop: %s", exc)
         await asyncio.sleep(interval_seconds)

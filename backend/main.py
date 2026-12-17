@@ -1,3 +1,4 @@
+import asyncio
 import mimetypes
 import os
 import logging
@@ -309,6 +310,10 @@ def serve_signed_media(
         return JSONResponse(status_code=404, content={"detail": "Not Found"})
 
     media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    # Return the pooled connection before streaming the file. The request-scoped
+    # yield dependency keeps a session open until the entire response finishes,
+    # so range/aborted media downloads would otherwise pin pool connections.
+    db.close()
     return FileResponse(
         target,
         media_type=media_type,
@@ -407,6 +412,45 @@ def crm_proxy_lead_status(module: Optional[str] = None):
     from routers.doocti import get_lead_statuses
     return get_lead_statuses(module)
 
+def _save_provisional_webphone_call(
+    db: Session,
+    *,
+    station: str,
+    cust_phone: str,
+    lead_id: Any,
+    cli_number: str,
+    provider_call_id: str,
+) -> None:
+    from routers.doocti import get_doocti_config
+    from utils.timezone import get_ist_now
+
+    ensure_tenant_scope(db)
+    try:
+        cfg = get_doocti_config(db)
+        ext_map = cfg.get("extension_mapping") or {}
+        emp_id = None
+        if station and station in ext_map:
+            emp_id = ext_map[station].get("employee_id")
+
+        existing = db.query(CallLog).filter(CallLog.provider_call_id == provider_call_id).first()
+        if not existing:
+            new_log = CallLog(
+                provider_call_id=provider_call_id,
+                from_number=cli_number or station,
+                to_number=cust_phone,
+                call_direction="OUTBOUND",
+                call_status="CONNECTING",
+                provider="DOOCTI",
+                employee_id=emp_id,
+                lead_id=int(lead_id) if lead_id and str(lead_id).isdigit() else None,
+                started_at=get_ist_now()
+            )
+            db.add(new_log)
+            db.commit()
+    except Exception as e:
+        logger.warning(f"[Doocti Proxy] Error saving provisional call log: {e}")
+
+
 @crm_proxy_router.post("/call")
 async def crm_proxy_call(
     request: Request,
@@ -418,13 +462,6 @@ async def crm_proxy_call(
     Returns 200 OK with uid so DooCTI WebPhone successfully starts call session without pausing agent.
     Also creates/updates active CallLog session in CRM DB.
     """
-    from routers.doocti import get_doocti_config
-    from utils.timezone import get_ist_now
-
-    # Public webphone proxy of the legacy DooCTI integration. Bind the session
-    # so a provisional CallLog is stamped for CHN and cannot reuse another
-    # tenant's existing call row.
-    ensure_tenant_scope(db)
     try:
         body = await request.json()
     except Exception:
@@ -439,32 +476,18 @@ async def crm_proxy_call(
     ts = int(datetime.datetime.now().timestamp() * 1000)
     provider_call_id = crm_uid or f"doocti_{station}_{cust_phone}_{ts}"
 
-    # Record provisional CallLog if customer phone is provided
+    # Record provisional CallLog if customer phone is provided. The sync DB
+    # work runs in a worker thread so pool waits cannot freeze the event loop.
     if cust_phone:
-        try:
-            cfg = get_doocti_config(db)
-            ext_map = cfg.get("extension_mapping") or {}
-            emp_id = None
-            if station and station in ext_map:
-                emp_id = ext_map[station].get("employee_id")
-
-            existing = db.query(CallLog).filter(CallLog.provider_call_id == provider_call_id).first()
-            if not existing:
-                new_log = CallLog(
-                    provider_call_id=provider_call_id,
-                    from_number=cli_number or station,
-                    to_number=cust_phone,
-                    call_direction="OUTBOUND",
-                    call_status="CONNECTING",
-                    provider="DOOCTI",
-                    employee_id=emp_id,
-                    lead_id=int(lead_id) if lead_id and str(lead_id).isdigit() else None,
-                    started_at=get_ist_now()
-                )
-                db.add(new_log)
-                db.commit()
-        except Exception as e:
-            logger.warning(f"[Doocti Proxy] Error saving provisional call log: {e}")
+        await asyncio.to_thread(
+            _save_provisional_webphone_call,
+            db,
+            station=station,
+            cust_phone=cust_phone,
+            lead_id=lead_id,
+            cli_number=cli_number,
+            provider_call_id=provider_call_id,
+        )
 
     return {
         "status": 200,

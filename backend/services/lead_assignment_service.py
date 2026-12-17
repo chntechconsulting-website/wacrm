@@ -711,6 +711,14 @@ def _auto_assign_pending_leads_for_tenant(
 
     return assigned_count
 
+def _run_auto_assignment_once() -> int:
+    db = SessionLocal()
+    try:
+        return auto_assign_pending_leads(db)
+    finally:
+        db.close()
+
+
 async def start_auto_assignment_scheduler(interval_seconds: int = 60):
     """
     Async background task running in backend process.
@@ -720,13 +728,11 @@ async def start_auto_assignment_scheduler(interval_seconds: int = 60):
     while True:
         try:
             await asyncio.sleep(interval_seconds)
-            db = SessionLocal()
-            try:
-                assigned = auto_assign_pending_leads(db)
-                if assigned > 0:
-                    logger.info(f"Auto-assignment run complete. Assigned {assigned} leads.")
-            finally:
-                db.close()
+            # Keep the synchronous DB work off the event loop so a saturated
+            # connection pool cannot freeze unrelated requests.
+            assigned = await asyncio.to_thread(_run_auto_assignment_once)
+            if assigned > 0:
+                logger.info(f"Auto-assignment run complete. Assigned {assigned} leads.")
         except asyncio.CancelledError:
             logger.info("Lead Auto-Assignment background task cancelled.")
             break

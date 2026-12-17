@@ -1,3 +1,4 @@
+import asyncio
 import os
 import json
 import re
@@ -898,12 +899,9 @@ async def push_doocti_call_log(
     request: Request,
     db: Session = Depends(get_db)
 ):
-    # DooCTI's CDR/recording callbacks are the legacy global telephony
-    # integration and carry no tenant identity. Bind their writes explicitly so
-    # the webhook can never create or mutate unattributed NULL rows. An already
-    # authenticated tenant session (manual sync) is never overridden.
-    ensure_tenant_scope(db)
-
+    # Input parsing is async (request body); the rest of this handler is run
+    # in a worker thread below to avoid blocking the event loop on sync DB
+    # and provider-storage HTTP calls.
     # 0. Ingest raw data from any format (JSON, Form Data, Query Params, or request.state payload)
     raw_payload = getattr(getattr(request, "state", None), "cdr_payload", None)
     raw_data: Dict[str, Any] = dict(raw_payload) if isinstance(raw_payload, dict) else {}
@@ -944,6 +942,29 @@ async def push_doocti_call_log(
     for k, v in request.query_params.items():
         if k not in raw_data or raw_data[k] is None or raw_data[k] == "":
             raw_data[k] = v
+
+    return await asyncio.to_thread(
+        _process_doocti_call_log,
+        raw_data,
+        content_type,
+        client_ip,
+        request,
+        db,
+    )
+
+
+def _process_doocti_call_log(
+    raw_data: Dict[str, Any],
+    content_type: str,
+    client_ip: str,
+    request: Request,
+    db: Session,
+):
+    # DooCTI's CDR/recording callbacks are the legacy global telephony
+    # integration and carry no tenant identity. Bind their writes explicitly so
+    # the webhook can never create or mutate unattributed NULL rows. An already
+    # authenticated tenant session (manual sync) is never overridden.
+    ensure_tenant_scope(db)
 
     # Retrieve live telephony configuration & active DIDs / extension mapping
     doocti_cfg = get_doocti_config(db)

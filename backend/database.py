@@ -4,12 +4,33 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from config import settings
 
+
+def _positive_int_env(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+# SQLAlchemy's QueuePool defaults (5 + 10 overflow, 30s checkout wait) are too
+# small for concurrent media/API traffic and make exhaustion stall requests.
+# Env-overridable so production capacity can be tuned without a code change.
+DB_POOL_SIZE = _positive_int_env("DB_POOL_SIZE", 10)
+DB_MAX_OVERFLOW = _positive_int_env("DB_MAX_OVERFLOW", 20)
+DB_POOL_TIMEOUT = _positive_int_env("DB_POOL_TIMEOUT", 10)
+DB_POOL_RECYCLE = _positive_int_env("DB_POOL_RECYCLE", 1800)
+
 # Create engine for MySQL
 try:
     engine = create_engine(
         settings.DATABASE_URL,
         pool_pre_ping=True,
-        pool_recycle=3600,
+        pool_recycle=DB_POOL_RECYCLE,
+        pool_size=DB_POOL_SIZE,
+        max_overflow=DB_MAX_OVERFLOW,
+        pool_timeout=DB_POOL_TIMEOUT,
+        pool_use_lifo=True,
         echo=False
     )
 except Exception as e:

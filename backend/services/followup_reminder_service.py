@@ -97,6 +97,14 @@ def _check_and_trigger_for_tenant(db: Session) -> int:
     return triggered_count
 
 
+def _run_followup_reminder_once() -> None:
+    db = SessionLocal()
+    try:
+        check_and_trigger_followup_reminders(db)
+    finally:
+        db.close()
+
+
 async def start_followup_reminder_scheduler(interval_seconds: int = 60):
     """
     Background scheduler loop checking and arming 1-hour follow-up reminders.
@@ -104,11 +112,9 @@ async def start_followup_reminder_scheduler(interval_seconds: int = 60):
     logger.info("Follow-up 1-Hour Reminder background scheduler started.")
     while True:
         try:
-            db = SessionLocal()
-            try:
-                check_and_trigger_followup_reminders(db)
-            finally:
-                db.close()
+            # Synchronous DB work runs in a worker thread so a saturated pool
+            # cannot block the asyncio event loop (and with it every request).
+            await asyncio.to_thread(_run_followup_reminder_once)
         except Exception as e:
             logger.error(f"Error in followup reminder scheduler loop: {e}")
         await asyncio.sleep(interval_seconds)

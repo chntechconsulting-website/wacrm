@@ -685,6 +685,16 @@ class WhatsAppAdLeadService:
         return resolved
 
 
+def _run_attribution_resolution_once() -> int:
+    if not WhatsAppAdConfig.marketing_resolution_configured():
+        return 0
+    db = SessionLocal()
+    try:
+        return WhatsAppAdLeadService.resolve_pending_attributions(db)
+    finally:
+        db.close()
+
+
 async def start_attribution_resolver(interval_seconds: int = 300):
     """Background retry loop for campaign/ad name resolution."""
     logger.info(
@@ -695,17 +705,14 @@ async def start_attribution_resolver(interval_seconds: int = 300):
     await asyncio.sleep(min(30, max(5, interval_seconds)))
     while True:
         try:
-            if WhatsAppAdConfig.marketing_resolution_configured():
-                db = SessionLocal()
-                try:
-                    resolved = WhatsAppAdLeadService.resolve_pending_attributions(db)
-                    if resolved:
-                        logger.info(
-                            "Resolved attribution for %s WhatsApp Ad lead(s).",
-                            resolved,
-                        )
-                finally:
-                    db.close()
+            # Resolution performs synchronous DB and Marketing API work; keep it
+            # in a worker thread so pool/network waits do not freeze the loop.
+            resolved = await asyncio.to_thread(_run_attribution_resolution_once)
+            if resolved:
+                logger.info(
+                    "Resolved attribution for %s WhatsApp Ad lead(s).",
+                    resolved,
+                )
             await asyncio.sleep(interval_seconds)
         except asyncio.CancelledError:
             logger.info("WhatsApp Ad attribution resolver cancelled.")

@@ -14,6 +14,7 @@ Security model
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import mimetypes
@@ -660,6 +661,9 @@ def internal_chat_download_attachment(
         "Cache-Control": "private, max-age=300",
         "X-Content-Type-Options": "nosniff",
     }
+    # Release the DB connection before returning the file response; otherwise
+    # the request-scoped session stays checked out until the stream finishes.
+    db.close()
     return FileResponse(target, media_type=mime_type, headers=headers)
 
 
@@ -778,6 +782,44 @@ def _broadcast_presence(tenant_id: str, employee_id: int, online: bool) -> None:
         db.close()
 
 
+def _resolve_typing_event(
+    tenant_id: str,
+    user_id: int,
+    channel_id: int,
+    is_typing: bool,
+):
+    """Validate a typing hint and resolve recipients off the event loop."""
+    event_db = SessionLocal()
+    try:
+        set_session_tenant(event_db, tenant_id, enforce=True)
+        fresh_user = (
+            event_db.query(User)
+            .filter(User.id == user_id, User.is_active.is_(True))
+            .first()
+        )
+        if not fresh_user:
+            return None
+        channel, fresh_employee, _member = assert_channel_access(
+            event_db, fresh_user, channel_id
+        )
+        recipients = channel_recipient_user_ids(
+            event_db,
+            channel,
+            exclude_employee_id=fresh_employee.id,
+        )
+        if not recipients:
+            return None
+        return recipients, {
+            "type": "typing",
+            "channel_id": int(channel.id),
+            "employee_id": int(fresh_employee.id),
+            "employee_name": fresh_employee.name,
+            "is_typing": bool(is_typing),
+        }
+    finally:
+        event_db.close()
+
+
 @ws_router.websocket("/ws/internal-chat")
 async def internal_chat_websocket(websocket: WebSocket) -> None:
     token = _ws_token(websocket)
@@ -841,41 +883,23 @@ async def internal_chat_websocket(websocket: WebSocket) -> None:
                     channel_id = int(channel_id)
                 except (TypeError, ValueError):
                     continue
-                event_db = SessionLocal()
                 try:
-                    set_session_tenant(event_db, tenant_id, enforce=True)
-                    fresh_user = (
-                        event_db.query(User)
-                        .filter(User.id == user_id, User.is_active.is_(True))
-                        .first()
+                    event = await asyncio.to_thread(
+                        _resolve_typing_event,
+                        tenant_id,
+                        user_id,
+                        channel_id,
+                        bool(data.get("is_typing")),
                     )
-                    if not fresh_user:
-                        continue
-                    channel, fresh_employee, _member = assert_channel_access(
-                        event_db, fresh_user, channel_id
-                    )
-                    recipients = channel_recipient_user_ids(
-                        event_db,
-                        channel,
-                        exclude_employee_id=fresh_employee.id,
-                    )
-                    if recipients:
+                    if event:
+                        recipients, payload = event
                         await internal_chat_ws_manager.send_to_users(
-                            recipients,
-                            {
-                                "type": "typing",
-                                "channel_id": int(channel.id),
-                                "employee_id": int(fresh_employee.id),
-                                "employee_name": fresh_employee.name,
-                                "is_typing": bool(data.get("is_typing")),
-                            },
+                            recipients, payload
                         )
                 except HTTPException:
                     continue
                 except Exception as exc:  # pragma: no cover - transport race
                     logger.debug("Typing event failed: %s", exc)
-                finally:
-                    event_db.close()
     except WebSocketDisconnect:
         pass
     except Exception as exc:  # pragma: no cover - transport race
