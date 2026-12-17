@@ -27,7 +27,6 @@ jobs:
             set -u
             python3 - <<'PY'
             import collections
-            import importlib.metadata
             import re
             import subprocess
 
@@ -42,7 +41,7 @@ jobs:
                 "import importlib.metadata as m\n"
                 "for p in %r:\n"
                 "    try: print(p, m.version(p))\n"
-                "    except Exception as e: print(p, 'MISSING')\n"
+                "    except Exception: print(p, 'MISSING')\n"
             ) % (pkgs,)
             try:
                 print(subprocess.check_output([py, "-c", code], stderr=subprocess.STDOUT, text=True).strip())
@@ -51,7 +50,6 @@ jobs:
 
             ts_re = re.compile(r'^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:\+\d{2}:\d{2}|Z)? \S+ ([^:]+): ?(.*)$')
             req_re = re.compile(r'"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) ([^ ]+) HTTP/[\d.]+" (\d{3})')
-            frame_re = re.compile(r'File "(/opt/wacrm/backend/(?!venv/)[^"]+)", line (\d+), in (\S+)')
 
             def norm_msg(msg):
                 m = req_re.search(msg)
@@ -60,11 +58,10 @@ jobs:
                     short = path.split("?", 1)[0]
                     return f'REQ {method} {short} {code}'
                 s = msg
-                # Hide long signature tokens
                 s = re.sub(r'sig=[A-Za-z0-9_\-.~%]+', 'sig=***', s)
                 s = re.sub(r'token=[A-Za-z0-9_\-.~%]+', 'token=***', s)
                 if len(s) > 220:
-                    s = s[:220] + "…"
+                    s = s[:220] + "..."
                 return s
 
             windows = [
@@ -80,38 +77,14 @@ jobs:
                         return name
                 return None
 
-            timeline = collections.defaultdict(list)  # name -> list of str
-            qp_events = []  # (day, hms, msg)
+            timeline = collections.defaultdict(list)
+            qp_events = []
             qp_by_min = collections.Counter()
             media_by_min = collections.defaultdict(collections.Counter)
             media_by_hour = collections.defaultdict(collections.Counter)
             media_total = collections.Counter()
             media_500_samples = []
             startup_lines = []
-            first_tb_by_window = collections.defaultdict(list)
-            cur_tb_frames = []
-            in_tb = False
-            tb_count = 0
-            last_pre_tb = ""
-
-            def flush_tb():
-                nonlocal in_tb, cur_tb_frames, tb_count
-                if in_tb and cur_tb_frames:
-                    # find last application frames (closest to the error)
-                    app = []
-                    for p, ln, fn in cur_tb_frames:
-                        app.append(f"{p.replace('/opt/wacrm/backend/', '')}:{ln}:{fn}")
-                    tb_count += 1
-                    # collect first 25 tracebacks overall for burst stacks
-                    if len(all_tb_stacks) < 80:
-                        all_tb_stacks.append((last_pre_tb, app[-6:]))
-                in_tb = False
-                cur_tb_frames = []
-
-            all_tb_stacks = []
-
-            def day_hms(day, hh, mm, ss):
-                return f"{hh}:{mm}:{ss}"
 
             with open(F, "r", encoding="utf-8", errors="replace") as fh:
                 for raw in fh:
@@ -121,24 +94,6 @@ jobs:
                         continue
                     day, hh, mm, ss, proc, msg = m.groups()
                     hms = f"{hh}:{mm}:{ss}"
-                    # traceback assembly
-                    if "Traceback (most recent call last)" in msg:
-                        flush_tb()
-                        in_tb = True
-                        last_pre_tb = f"{day} {hms} {msg[:180]}"
-                        cur_tb_frames = []
-                    elif in_tb:
-                        fm = frame_re.search(msg)
-                        if fm:
-                            cur_tb_frames.append(fm.groups())
-                        elif re.match(r'^[A-Za-z_][\w.]*(Error|Exception|TimeoutError)\b', msg) or "sqlalchemy.exc.TimeoutError" in msg or "QueuePool limit" in msg:
-                            cur_tb_frames.append(("__ERR__", 0, msg[:160]))
-                            flush_tb()
-                        elif msg.startswith('    ') or msg.startswith('  File ') or msg.startswith('    ~'):
-                            pass
-                        elif 'Traceback' not in msg and not msg.startswith(' ') and len(msg) > 0 and not msg.startswith('During handling') and not msg.startswith('The above exception'):
-                            # application log line belongs to next event; close tb
-                            flush_tb()
 
                     if "Started server process" in msg or "Uvicorn running" in msg or "Waiting for application" in msg or "Application startup complete" in msg:
                         startup_lines.append(f"{day}T{hms} {norm_msg(msg)}")
@@ -156,30 +111,25 @@ jobs:
                             media_by_min[f"{day} {hh}:{mm}"][f"{code[0]}xx {kind}"] += 1
                             media_by_hour[f"{day} {hh}"][f"{code[0]}xx {kind}"] += 1
                             media_total[f"{code} {method} {kind}"] += 1
-                            if code.startswith("5") and len(media_500_samples) < 30:
+                            if code.startswith("5") and len(media_500_samples) < 40:
                                 media_500_samples.append(f"{day}T{hms} {code} {method} {short}")
 
                     w = window_for(day, hms)
                     if w:
-                        if "QueuePool limit" in msg:
-                            timeline[w].append(f"{day}T{hms} QP_TRACEBACK_LINE")
-                        elif "Traceback (most recent call last)" in msg:
+                        if "Traceback (most recent call last)" in msg:
                             timeline[w].append(f"{day}T{hms} TB_START")
                         elif req_re.search(msg):
                             timeline[w].append(f"{day}T{hms} {norm_msg(msg)}")
                         elif "WebSocket" in msg or "connection open" in msg or "connection closed" in msg or "connection rejected" in msg:
                             timeline[w].append(f"{day}T{hms} {norm_msg(msg)}")
-                        elif re.search(r'\[(ERROR|WARNING|CRITICAL)\]|Scheduler|scheduler|Failed|failed|Exception|Error', msg):
+                        elif re.search(r'\[(ERROR|WARNING|CRITICAL)\]|Scheduler|scheduler|Failed|failed|Exception|Error|QueuePool', msg):
                             timeline[w].append(f"{day}T{hms} {norm_msg(msg)}")
-                    # limit memory: only keep app log lines not file tracebacks in timeline already filtered
-
-            flush_tb()
 
             print("\n=== STARTUP COMPLETE LINES IN 7D LOG (last 20) ===")
             for s in startup_lines[-20:]:
                 print(s)
 
-            print("\n=== QUEPOOL ERROR COUNTS BY MINUTE (all occurrences) ===")
+            print("\n=== QUEUEPOOL ERROR COUNTS BY MINUTE (all occurrences) ===")
             for k in sorted(qp_by_min):
                 print(k, qp_by_min[k])
             print("total QueuePool lines:", len(qp_events))
@@ -208,34 +158,24 @@ jobs:
             for name, d, s, e in windows:
                 arr = timeline.get(name, [])
                 print(f"-- {name} {d} {s}..{e} lines={len(arr)} --")
-                # collapse consecutive TB_START bursts but show first 15 + counts by second
-                count_by_sec = collections.Counter()
+                tb_by_sec = collections.Counter()
                 shown = 0
                 for ln in arr:
                     if ln.endswith(" TB_START"):
                         sec = ln[:19]
-                        count_by_sec[sec] += 1
-                        if count_by_sec[sec] <= 1 and shown < 130:
+                        tb_by_sec[sec] += 1
+                        if tb_by_sec[sec] == 1 and shown < 200:
                             print(ln)
                             shown += 1
-                    elif ln.endswith(" QP_TRACEBACK_LINE"):
-                        continue
-                    elif shown < 160:
+                    elif shown < 240:
                         print(ln)
                         shown += 1
-                if count_by_sec:
-                    print("TB_START counts by second:", dict(count_by_sec))
-
-            print("\n=== TRACEBACK STACKS (first 50 assembled) ===")
-            for pre, app in all_tb_stacks[:50]:
-                print("TB:", pre)
-                for a in app:
-                    print("   ", a)
+                if tb_by_sec:
+                    print("TB_START counts by second:", dict(tb_by_sec))
 
             print("\n=== CADDY/MYSQL ERRORS IN WINDOWS ===")
             caddy_by_min = collections.defaultdict(collections.Counter)
             caddy_samples = []
-            access_log_lines = 0
             with open(F2, "r", encoding="utf-8", errors="replace") as fh:
                 for raw in fh:
                     line = raw.rstrip("\n")
@@ -244,15 +184,12 @@ jobs:
                         continue
                     day, hh, mm, ss, proc, msg = m.groups()
                     hms = f"{hh}:{mm}:{ss}"
-                    if "http.log.access" in msg:
-                        access_log_lines += 1
                     w = window_for(day, hms)
                     if w and ('"level":"error"' in line or '"level":"warn"' in line):
                         sample = norm_msg(msg)
                         caddy_by_min[f"{day} {hh}:{mm}"][sample[:180]] += 1
-                        if len(caddy_samples) < 60:
+                        if len(caddy_samples) < 40:
                             caddy_samples.append(f"{day}T{hms} {sample[:240]}")
-            print("caddy access log lines:", access_log_lines)
             for k in sorted(caddy_by_min):
                 print(k, sum(caddy_by_min[k].values()), caddy_by_min[k].most_common(4))
             print("samples:")
