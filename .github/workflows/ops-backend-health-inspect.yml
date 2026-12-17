@@ -1,0 +1,76 @@
+name: Ops - Inspect backend runtime health
+
+# Temporary read-only operator workflow. Runs only on this dedicated ops branch
+# so the production deploy workflow (main only) is not triggered.
+on:
+  push:
+    branches:
+      - ops/backend-health-inspect
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    name: Read-only backend runtime inspection
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect backend runtime, resources, timers and log access
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 10m
+          script: |
+            set -u
+            echo "=== time / uptime ==="
+            date -u
+            uptime
+            uptime -s
+            echo "=== wacrm-backend state ==="
+            systemctl show wacrm-backend \
+              -p ActiveState -p SubState -p UnitFileState -p ExecMainPID \
+              -p ExecMainStartTimestamp -p ActiveEnterTimestamp -p NRestarts \
+              -p ExecMainStatus -p Result -p Restart -p RestartUSec \
+              -p MemoryCurrent -p MemoryPeak -p MemoryHigh -p MemoryMax -p OOMPolicy \
+              -p TasksCurrent -p TasksMax -p LimitNOFILE -p CPUUsageNSec \
+              2>&1 || true
+            echo "=== status ==="
+            systemctl status wacrm-backend --no-pager -l 2>&1 | head -40 || true
+            echo "=== local health ==="
+            curl -sS -m 15 -w '\nhttp=%{http_code} time=%{time_total}\n' http://127.0.0.1:8000/api/health 2>&1 || true
+            echo "=== process stats ==="
+            PID=$(systemctl show -p MainPID --value wacrm-backend 2>/dev/null || echo 0)
+            echo "MainPID=$PID"
+            if [ "$PID" != "0" ] && [ -n "$PID" ]; then
+              ps -p "$PID" -o pid,ppid,user,lstart,etimes,rss,vsz,pcpu,pmem,nlwp,stat,args 2>&1 || true
+              echo "--- open fds: $(ls /proc/$PID/fd 2>/dev/null | wc -l) ---"
+              echo "--- threads: $(ls /proc/$PID/task 2>/dev/null | wc -l) ---"
+              grep -E 'VmRSS|VmSize|Threads|FDSize' /proc/$PID/status 2>&1 || true
+            fi
+            echo "=== top memory processes ==="
+            ps -eo pid,ppid,user,etimes,pcpu,pmem,rss,args --sort=-rss 2>&1 | head -18 || true
+            echo "=== memory / disk / swap ==="
+            free -m 2>&1 || true
+            df -h / /opt /tmp 2>&1 || true
+            swapon --show 2>&1 || true
+            echo "=== systemd timers ==="
+            systemctl list-timers --all --no-pager 2>&1 | head -40 || true
+            echo "=== enabled unit files ==="
+            systemctl list-unit-files --state=enabled --no-pager 2>&1 | head -80 || true
+            echo "=== log files ==="
+            ls -la /var/log 2>&1 | head -80 || true
+            find /var/log -maxdepth 2 -type f \( -iname '*wacrm*' -o -iname '*uvicorn*' -o -iname '*backend*' \) -ls 2>&1 | head -30 || true
+            ls -la /opt/wacrm/backend/*.log /opt/wacrm/backend/logs 2>&1 | head -40 || true
+            echo "=== journal access tests ==="
+            journalctl -u wacrm-backend --no-pager -n 20 2>&1 | head -25 || true
+            dmesg 2>&1 | tail -20 || true
+            echo "=== caddy and ws state ==="
+            systemctl is-active caddy mysql 2>&1 || true
+            curl -sk -o /dev/null -w 'ws_plain_http=%{http_code}\n' -m 15 --resolve www.wapluscrm.in:443:127.0.0.1 https://www.wapluscrm.in/ws/internal-chat 2>&1 || true
+            curl -sS -o /dev/null -w 'health_via_caddy=%{http_code}\n' -m 15 --resolve www.wapluscrm.in:443:127.0.0.1 https://www.wapluscrm.in/api/health 2>&1 || true
+            echo "=== recent high-priority kernel/journal lines (if readable) ==="
+            journalctl -b -p warning --no-pager -n 40 2>&1 | head -60 || true
