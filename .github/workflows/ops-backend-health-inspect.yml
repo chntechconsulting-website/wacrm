@@ -1,4 +1,4 @@
-name: Ops - Analyze backend media burst and pool exhaustion
+name: Ops - Analyze backend pool exhaustion onset windows
 
 # Temporary read-only workflow on the dedicated ops branch.
 on:
@@ -12,10 +12,10 @@ permissions:
 
 jobs:
   analyze:
-    name: Inspect media wave timing and installed framework versions
+    name: Inspect raw onset windows and Caddy request metadata
     runs-on: ubuntu-latest
     steps:
-      - name: Run read-only inspection on server
+      - name: Run read-only onset inspection on server
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -27,49 +27,30 @@ jobs:
             set -u
             python3 - <<'PY'
             import collections
+            import datetime
+            import json
             import re
-            import subprocess
 
             BASE = "/opt/wacrm/backend/ops_boot_diag"
             F = BASE + "/wacrm_backend_7d.log"
             F2 = BASE + "/wacrm_caddy_mysql_7d.log"
 
-            print("=== INSTALLED VERSIONS (read-only importlib.metadata) ===")
-            pkgs = ["fastapi", "starlette", "sqlalchemy", "uvicorn", "anyio", "pymysql", "pydantic", "httpx", "h11", "httptools", "uvloop"]
-            py = "/opt/wacrm/backend/venv/bin/python"
-            code = (
-                "import importlib.metadata as m\n"
-                "for p in %r:\n"
-                "    try: print(p, m.version(p))\n"
-                "    except Exception: print(p, 'MISSING')\n"
-            ) % (pkgs,)
-            try:
-                print(subprocess.check_output([py, "-c", code], stderr=subprocess.STDOUT, text=True).strip())
-            except Exception as e:
-                print("version check failed:", e)
-
-            ts_re = re.compile(r'^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:\+\d{2}:\d{2}|Z)? \S+ ([^:]+): ?(.*)$')
-            req_re = re.compile(r'"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) ([^ ]+) HTTP/[\d.]+" (\d{3})')
-
-            def norm_msg(msg):
-                m = req_re.search(msg)
-                if m:
-                    method, path, code = m.groups()
-                    short = path.split("?", 1)[0]
-                    return f'REQ {method} {short} {code}'
-                s = msg
-                s = re.sub(r'sig=[A-Za-z0-9_\-.~%]+', 'sig=***', s)
-                s = re.sub(r'token=[A-Za-z0-9_\-.~%]+', 'token=***', s)
-                if len(s) > 220:
-                    s = s[:220] + "..."
-                return s
+            ts_re = re.compile(
+                r'^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:\+\d{2}:\d{2}|Z)? \S+ ([^:]+): ?(.*)$'
+            )
+            frame_re = re.compile(r'File "(/opt/wacrm/backend/[^"]+)", line (\d+), in (\S+)')
+            req_re = re.compile(
+                r'"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) ([^ ]+) HTTP/[\d.]+" (\d{3})'
+            )
 
             windows = [
-                ("D16-MEDIA", "2026-12-16", "10:05:15", "10:07:00"),
-                ("D16-STALL", "2026-12-16", "10:47:00", "10:50:00"),
-                ("D17-MEDIA", "2026-12-17", "05:25:00", "05:27:30"),
-                ("D17-STALL", "2026-12-17", "06:02:30", "06:05:30"),
+                ("D11-STALL", "2026-12-11", "10:10:00", "10:14:00"),
+                ("D16-MEDIA", "2026-12-16", "10:05:30", "10:08:30"),
+                ("D16-STALL2", "2026-12-16", "10:47:30", "10:49:30"),
+                ("D17-MEDIA", "2026-12-17", "05:26:00", "05:27:40"),
+                ("D17-STALL", "2026-12-17", "06:03:00", "06:09:00"),
             ]
+
 
             def window_for(day, hms):
                 for name, d, s, e in windows:
@@ -77,14 +58,66 @@ jobs:
                         return name
                 return None
 
-            timeline = collections.defaultdict(list)
-            qp_events = []
-            qp_by_min = collections.Counter()
-            media_by_min = collections.defaultdict(collections.Counter)
-            media_by_hour = collections.defaultdict(collections.Counter)
-            media_total = collections.Counter()
-            media_500_samples = []
-            startup_lines = []
+
+            def sanitize(text, limit=300):
+                s = str(text)
+                s = re.sub(r'(sig|token|access_token)=([^&\s"]+)', r'\1=***', s, flags=re.I)
+                if len(s) > limit:
+                    s = s[:limit] + "..."
+                return s
+
+
+            def short_frame(path, line, fn):
+                return "%s:%s:%s" % (path.replace("/opt/wacrm/backend/", ""), line, fn)
+
+
+            def iso_epoch(ts):
+                try:
+                    return (
+                        datetime.datetime.fromtimestamp(float(ts), tz=datetime.timezone.utc)
+                        .strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+                        + "Z"
+                    )
+                except Exception:
+                    return str(ts)
+
+
+            stats = {}
+            for name, d, s, e in windows:
+                stats[name] = {
+                    "tb": 0,
+                    "lines": [],
+                    "tb_lines": [],
+                    "req_counts": collections.Counter(),
+                    "tb_sig_counts": collections.Counter(),
+                }
+
+            cur_tb = None
+            last_normal = ""
+
+
+            def flush_tb():
+                global cur_tb
+                if cur_tb is None:
+                    return
+                tb = cur_tb
+                cur_tb = None
+                w = tb.get("window")
+                if not w:
+                    return
+                app = tb.get("app") or []
+                sig = " <- ".join(app[-5:]) if app else "(no app frames)"
+                err = tb.get("err") or "(no final error line captured)"
+                err = sanitize(err, 220)
+                st = stats[w]
+                st["tb"] += 1
+                st["tb_sig_counts"][sig] += 1
+                if len(st["tb_lines"]) < 600:
+                    st["tb_lines"].append(
+                        "%s TB#%d err=[%s] app_last=[%s] pre=[%s]"
+                        % (tb["ts"], st["tb"], err, " <- ".join(app[-7:]), sanitize(tb.get("pre", ""), 160))
+                    )
+
 
             with open(F, "r", encoding="utf-8", errors="replace") as fh:
                 for raw in fh:
@@ -93,89 +126,98 @@ jobs:
                     if not m:
                         continue
                     day, hh, mm, ss, proc, msg = m.groups()
-                    hms = f"{hh}:{mm}:{ss}"
+                    hms = "%s:%s:%s" % (hh, mm, ss)
+                    ts_full = "%sT%s" % (day, hms)
+                    w = window_for(day, hms)
 
-                    if "Started server process" in msg or "Uvicorn running" in msg or "Waiting for application" in msg or "Application startup complete" in msg:
-                        startup_lines.append(f"{day}T{hms} {norm_msg(msg)}")
+                    if "Traceback (most recent call last)" in msg:
+                        flush_tb()
+                        cur_tb = {
+                            "ts": ts_full,
+                            "window": w,
+                            "app": [],
+                            "err": "",
+                            "pre": last_normal,
+                        }
+                        continue
 
-                    if "QueuePool limit" in msg:
-                        qp_events.append((day, hms, norm_msg(msg)))
-                        qp_by_min[f"{day} {hh}:{mm}"] += 1
+                    if cur_tb is not None:
+                        fm = frame_re.search(msg)
+                        if fm:
+                            path, ln, fn = fm.groups()
+                            if "/venv/" not in path:
+                                cur_tb["app"].append(short_frame(path, ln, fn))
+                            continue
+                        stripped = msg.strip()
+                        if not stripped:
+                            continue
+                        if stripped.startswith("|"):
+                            if re.search(r'(Error|Exception|Exit)\b', stripped):
+                                cur_tb["err"] = stripped.lstrip("| ").strip()
+                            continue
+                        if (
+                            stripped.startswith("~")
+                            or stripped.startswith("^")
+                            or stripped.startswith("File ")
+                            or stripped.startswith("During handling of the above exception")
+                            or stripped.startswith("The above exception was the direct cause")
+                            or msg.startswith(" ")
+                            or msg.startswith("\t")
+                        ):
+                            if re.match(r'^[\s~^|]*[A-Za-z_][\w.]*(?:Error|Exception|Exit)\b', stripped) and not stripped.startswith("File "):
+                                cur_tb["err"] = stripped[:300]
+                            continue
+                        if re.match(r'^[A-Za-z_][\w.]*(?:Error|Exception|Exit)\b', stripped):
+                            cur_tb["err"] = stripped[:300]
+                            flush_tb()
+                            last_normal = "%s %s" % (ts_full, stripped)
+                            continue
+                        flush_tb()
 
+                    # Normal non-traceback log line
+                    last_normal = "%s %s" % (ts_full, sanitize(msg, 260))
+                    if not w:
+                        continue
+                    st = stats[w]
+                    if len(st["lines"]) < 1800:
+                        proc_name = proc.split("[", 1)[0]
+                        st["lines"].append("%s %s: %s" % (ts_full, proc_name, sanitize(msg, 320)))
                     rm = req_re.search(msg)
                     if rm:
                         method, path, code = rm.groups()
-                        short = path.split("?", 1)[0]
-                        if "/api/ivr/media/" in short:
-                            kind = "managed" if "/media/recordings/" in short else "external" if "/media/external/" in short else "other"
-                            media_by_min[f"{day} {hh}:{mm}"][f"{code[0]}xx {kind}"] += 1
-                            media_by_hour[f"{day} {hh}"][f"{code[0]}xx {kind}"] += 1
-                            media_total[f"{code} {method} {kind}"] += 1
-                            if code.startswith("5") and len(media_500_samples) < 40:
-                                media_500_samples.append(f"{day}T{hms} {code} {method} {short}")
+                        st["req_counts"]["%s %s %s" % (method, path.split("?", 1)[0], code)] += 1
 
-                    w = window_for(day, hms)
-                    if w:
-                        if "Traceback (most recent call last)" in msg:
-                            timeline[w].append(f"{day}T{hms} TB_START")
-                        elif req_re.search(msg):
-                            timeline[w].append(f"{day}T{hms} {norm_msg(msg)}")
-                        elif "WebSocket" in msg or "connection open" in msg or "connection closed" in msg or "connection rejected" in msg:
-                            timeline[w].append(f"{day}T{hms} {norm_msg(msg)}")
-                        elif re.search(r'\[(ERROR|WARNING|CRITICAL)\]|Scheduler|scheduler|Failed|failed|Exception|Error|QueuePool', msg):
-                            timeline[w].append(f"{day}T{hms} {norm_msg(msg)}")
+            flush_tb()
 
-            print("\n=== STARTUP COMPLETE LINES IN 7D LOG (last 20) ===")
-            for s in startup_lines[-20:]:
-                print(s)
-
-            print("\n=== QUEUEPOOL ERROR COUNTS BY MINUTE (all occurrences) ===")
-            for k in sorted(qp_by_min):
-                print(k, qp_by_min[k])
-            print("total QueuePool lines:", len(qp_events))
-            print("first 15 QueuePool line timestamps/messages:")
-            for e in qp_events[:15]:
-                print(e[0], e[1], e[2][:200])
-            print("last 10 QueuePool line timestamps:")
-            for e in qp_events[-10:]:
-                print(e[0], e[1], e[2][:120])
-
-            print("\n=== MEDIA REQUEST STATUS BY HOUR (all 7d) ===")
-            for k in sorted(media_by_hour):
-                print(k, sum(media_by_hour[k].values()), dict(media_by_hour[k]))
-            print("\n=== MEDIA REQUEST TOTALS ===")
-            for k, v in sorted(media_total.items()):
-                print(v, k)
-            print("\n=== MEDIA 5XX SAMPLES ===")
-            for s in media_500_samples:
-                print(s)
-            print("\n=== MEDIA REQUESTS PER MINUTE IN WINDOWS ===")
-            for k in sorted(media_by_min):
-                if (k.startswith("2026-12-16 10:0") or k.startswith("2026-12-17 05:2") or k.startswith("2026-12-17 06:0")):
-                    print(k, sum(media_by_min[k].values()), dict(media_by_min[k]))
-
-            print("\n=== TIMELINES ===")
             for name, d, s, e in windows:
-                arr = timeline.get(name, [])
-                print(f"-- {name} {d} {s}..{e} lines={len(arr)} --")
-                tb_by_sec = collections.Counter()
-                shown = 0
-                for ln in arr:
-                    if ln.endswith(" TB_START"):
-                        sec = ln[:19]
-                        tb_by_sec[sec] += 1
-                        if tb_by_sec[sec] == 1 and shown < 200:
-                            print(ln)
-                            shown += 1
-                    elif shown < 240:
-                        print(ln)
-                        shown += 1
-                if tb_by_sec:
-                    print("TB_START counts by second:", dict(tb_by_sec))
+                st = stats[name]
+                print("\n================ APP WINDOW %s %s %s..%s ================" % (name, d, s, e))
+                print("tracebacks=%d normal_lines=%d request_lines=%d" % (
+                    st["tb"], len(st["lines"]), sum(st["req_counts"].values())
+                ))
+                print("-- request counts --")
+                for k, v in st["req_counts"].most_common(40):
+                    print("%5d %s" % (v, k))
+                print("-- traceback signature counts (last app frames) --")
+                for k, v in st["tb_sig_counts"].most_common(40):
+                    print("%5d %s" % (v, k))
+                print("-- traceback compact lines --")
+                for ln in st["tb_lines"]:
+                    print(ln)
+                print("-- all non-traceback app lines --")
+                for ln in st["lines"]:
+                    print(ln)
 
-            print("\n=== CADDY/MYSQL ERRORS IN WINDOWS ===")
-            caddy_by_min = collections.defaultdict(collections.Counter)
-            caddy_samples = []
+
+            print("\n================ CADDY / MYSQL WINDOWS ================")
+            caddy_errors = collections.defaultdict(list)
+            caddy_err_counts = collections.defaultdict(collections.Counter)
+            access_events = collections.defaultdict(list)
+            access_counts = collections.Counter()
+            access_filtered_counts = collections.Counter()
+            mysql_lines = collections.defaultdict(list)
+            non_caddy_errors = collections.defaultdict(list)
+
             with open(F2, "r", encoding="utf-8", errors="replace") as fh:
                 for raw in fh:
                     line = raw.rstrip("\n")
@@ -183,16 +225,119 @@ jobs:
                     if not m:
                         continue
                     day, hh, mm, ss, proc, msg = m.groups()
-                    hms = f"{hh}:{mm}:{ss}"
+                    hms = "%s:%s:%s" % (hh, mm, ss)
                     w = window_for(day, hms)
-                    if w and ('"level":"error"' in line or '"level":"warn"' in line):
-                        sample = norm_msg(msg)
-                        caddy_by_min[f"{day} {hh}:{mm}"][sample[:180]] += 1
-                        if len(caddy_samples) < 40:
-                            caddy_samples.append(f"{day}T{hms} {sample[:240]}")
-            for k in sorted(caddy_by_min):
-                print(k, sum(caddy_by_min[k].values()), caddy_by_min[k].most_common(4))
-            print("samples:")
-            for s in caddy_samples:
-                print(s)
+                    if not w:
+                        continue
+                    proc_name = proc.split("[", 1)[0]
+                    if proc_name != "caddy":
+                        if len(mysql_lines[w]) < 120:
+                            mysql_lines[w].append("%sT%s %s: %s" % (day, hms, proc_name, sanitize(msg, 320)))
+                        continue
+                    j = None
+                    if msg.startswith("{"):
+                        try:
+                            j = json.loads(msg)
+                        except Exception:
+                            j = None
+                    if j is None:
+                        if len(caddy_errors[w]) < 80:
+                            caddy_errors[w].append("%sT%s RAW %s" % (day, hms, sanitize(msg, 400)))
+                        continue
+
+                    logger = str(j.get("logger") or "")
+                    level = str(j.get("level") or "")
+                    req = j.get("request") if isinstance(j.get("request"), dict) else {}
+                    uri = str(req.get("uri") or "")
+                    uri_path = uri.split("?", 1)[0]
+                    req_summary = {
+                        "method": req.get("method"),
+                        "uri_path": uri_path,
+                        "proto": req.get("proto"),
+                        "remote_ip": req.get("remote_ip"),
+                        "host": req.get("host"),
+                    }
+                    ts_out = iso_epoch(j.get("ts")) if j.get("ts") is not None else ("%sT%s" % (day, hms))
+
+                    if logger == "http.log.access" or ".access" in logger:
+                        access_counts[w] += 1
+                        duration = j.get("duration")
+                        try:
+                            dur_val = float(duration) if duration is not None else -1.0
+                        except Exception:
+                            dur_val = -1.0
+                        status_val = j.get("status")
+                        try:
+                            status_int = int(status_val) if status_val is not None else 0
+                        except Exception:
+                            status_int = 0
+                        is_interesting = (
+                            dur_val >= 1.0
+                            or status_int >= 400
+                            or status_int == 0
+                            or uri_path.startswith("/api/ivr/")
+                            or uri_path.startswith("/ws/")
+                        )
+                        if is_interesting:
+                            access_filtered_counts[w] += 1
+                            if len(access_events[w]) < 350:
+                                access_events[w].append(
+                                    "%s status=%s dur=%s size=%s %s %s proto=%s ip=%s"
+                                    % (
+                                        ts_out,
+                                        status_val,
+                                        duration,
+                                        j.get("size"),
+                                        req.get("method"),
+                                        uri_path,
+                                        req.get("proto"),
+                                        req.get("remote_ip"),
+                                    )
+                                )
+                        continue
+
+                    if level in ("error", "warn", "warning") or level == "ERROR":
+                        key = "%s | %s | %s" % (j.get("logger"), j.get("msg"), j.get("error"))
+                        caddy_err_counts[w][sanitize(key, 180)] += 1
+                        if len(caddy_errors[w]) < 220:
+                            extra = {}
+                            for k, v in j.items():
+                                if k in ("level", "ts", "logger", "msg", "error", "request", "resp_headers", "headers", "user_id", "stacktrace"):
+                                    continue
+                                try:
+                                    sv = json.dumps(v, ensure_ascii=False)
+                                except Exception:
+                                    sv = str(v)
+                                extra[k] = sanitize(sv, 160)
+                            out = {
+                                "ts": ts_out,
+                                "level": level,
+                                "logger": logger,
+                                "msg": j.get("msg"),
+                                "error": sanitize(j.get("error"), 300) if j.get("error") is not None else None,
+                                "request": req_summary,
+                            }
+                            if extra:
+                                out["extra"] = extra
+                            caddy_errors[w].append(json.dumps(out, ensure_ascii=False))
+
+
+            for name, d, s, e in windows:
+                print("\n------------- CADDY/MYSQL WINDOW %s %s %s..%s -------------" % (name, d, s, e))
+                print("caddy_access_total=%d caddy_access_interesting=%d" % (
+                    access_counts[name], access_filtered_counts[name]
+                ))
+                print("-- caddy error counts --")
+                for k, v in caddy_err_counts[name].most_common(25):
+                    print("%5d %s" % (v, k))
+                print("-- caddy error entries (selected fields) --")
+                for ln in caddy_errors[name]:
+                    print(ln)
+                print("-- caddy access entries (interesting) --")
+                for ln in access_events[name]:
+                    print(ln)
+                print("-- non-caddy lines (mysql/others) --")
+                for ln in mysql_lines[name]:
+                    print(ln)
+
             PY
