@@ -12,10 +12,10 @@ permissions:
 
 jobs:
   read:
-    name: Read backend diagnostics collected on the server
+    name: Analyze backend diagnostics collected on the server
     runs-on: ubuntu-latest
     steps:
-      - name: Print backend journal diagnostics (read-only)
+      - name: Print backend journal analysis (read-only)
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -26,27 +26,33 @@ jobs:
           script: |
             set -u
             DIAG=/opt/wacrm/backend/ops_boot_diag
+            F="$DIAG/wacrm_backend_7d.log"
             echo "=== STATUS ==="
             cat "$DIAG/status.txt" 2>&1 || true
-            echo "=== FILES ==="
-            ls -la "$DIAG" 2>&1 || true
-            echo "=== LINE COUNTS ==="
-            wc -l "$DIAG"/* 2>&1 || true
-            echo "=== BOOTS ==="
-            cat "$DIAG/boots.txt" 2>&1 || true
-            echo "=== SERVICE NOW ==="
+            echo "=== BACKEND CURRENT ==="
             systemctl is-active wacrm-backend 2>&1 || true
-            systemctl show wacrm-backend -p ExecMainPID -p ExecMainStartTimestamp -p ActiveEnterTimestamp -p NRestarts -p Result 2>&1 || true
-            curl -sS -m 10 -w '\nlocal_health_http=%{http_code}\n' http://127.0.0.1:8000/api/health 2>&1 || true
-            echo "=== SHUTDOWN/BOOT EVENTS ==="
-            cat "$DIAG/shutdown_boot_events.txt" 2>/dev/null | tail -n 260 || true
-            echo "=== ERRORS (last 200 lines of errors_7d.log) ==="
-            tail -n 200 "$DIAG/errors_7d.log" 2>/dev/null || true
-            echo "=== KERNEL FILTERED (last 120 lines) ==="
-            tail -n 120 "$DIAG/kernel_filtered_7d.log" 2>/dev/null || true
-            echo "=== WACRM LOG: lifecycle/failure lines ==="
-            grep -nEi 'Started|Stopping|Stopped|Shutting|Finished server|Deactivated|Failed|Traceback|Exception|Killed|OOM|Out of memory|SIGTERM|SIGKILL|SIGSEGV|Restarting|Scheduled restart|Application startup|Uvicorn running' "$DIAG/wacrm_backend_7d.log" 2>/dev/null | tail -n 320 || true
-            echo "=== WACRM LOG: last 30 lines ==="
-            tail -n 30 "$DIAG/wacrm_backend_7d.log" 2>/dev/null || true
-            echo "=== CADDY/MYSQL/BACKEND: non-2xx/errors/gaps ==="
-            grep -nEi 'Stopping|Started|Stopped|Failed|Traceback|Exception|Killed|OOM|SIGTERM|SIGKILL|SIGSEGV|error|critical|panic' "$DIAG/wacrm_caddy_mysql_7d.log" 2>/dev/null | tail -n 200 || true
+            systemctl show wacrm-backend -p ExecMainPID -p ExecMainStartTimestamp -p NRestarts -p Result 2>&1 || true
+            curl -sS -m 10 -w '\nhealth_http=%{http_code}\n' http://127.0.0.1:8000/api/health 2>&1 || true
+            echo "=== LIFECYCLE TIMELINE ==="
+            grep -nE 'Started server process|Application startup complete|Uvicorn running on|Shutting down|Application shutdown complete|Finished server process|Started wacrm-backend|Stopping wacrm-backend|Scheduled restart|Failed with result|Killed process|Main process exited' "$F" 2>/dev/null | cut -c1-260 | tail -n 180 || true
+            echo "=== ERROR-LIKE COUNT BY HOUR ==="
+            grep -E 'ERROR:    Exception in ASGI application|Traceback \(most recent call last\)|QueuePool limit|Scheduler iteration failed|CRITICAL|FATAL' "$F" 2>/dev/null | cut -c1-13 | sort | uniq -c | tail -n 120 || true
+            echo "=== QUEUEPOOL TIMESTAMPS (first/last 25) ==="
+            grep -n 'QueuePool limit' "$F" 2>/dev/null | cut -c1-260 | head -n 25 || true
+            grep -n 'QueuePool limit' "$F" 2>/dev/null | cut -c1-260 | tail -n 25 || true
+            echo "=== SCHEDULER FAILURE TIMESTAMPS (last 40) ==="
+            grep -n 'Scheduler iteration failed' "$F" 2>/dev/null | cut -c1-320 | tail -n 40 || true
+            echo "=== ASGI EXCEPTION LINES (last 40) ==="
+            grep -nE 'ERROR:    Exception in ASGI application|Exception Group Traceback|unhandled errors in a TaskGroup' "$F" 2>/dev/null | cut -c1-240 | tail -n 40 || true
+            echo "=== FIRST ASGI EXCEPTION CONTEXT ==="
+            L1=$(grep -n 'ERROR:    Exception in ASGI application' "$F" 2>/dev/null | head -1 | cut -d: -f1)
+            echo "first_asgi_line=$L1"
+            if [ -n "$L1" ]; then sed -n "$((L1-25)),$((L1+95))p" "$F" | cut -c1-320; fi
+            echo "=== LAST ASGI EXCEPTION CONTEXT ==="
+            L2=$(grep -n 'ERROR:    Exception in ASGI application' "$F" 2>/dev/null | tail -1 | cut -d: -f1)
+            echo "last_asgi_line=$L2"
+            if [ -n "$L2" ]; then sed -n "$((L2-35)),$((L2+100))p" "$F" | cut -c1-320; fi
+            echo "=== ERRORS_7D: NON-SSH ENTRIES (last 150) ==="
+            grep -vE 'sshd-session|sshd\\[' "$DIAG/errors_7d.log" 2>/dev/null | tail -n 150 | cut -c1-300 || true
+            echo "=== KERNEL FILTERED (last 80) ==="
+            grep -vE 'Command line:|Linux version' "$DIAG/kernel_filtered_7d.log" 2>/dev/null | tail -n 80 | cut -c1-300 || true
