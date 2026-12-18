@@ -264,35 +264,41 @@ def extract_string_val(val: Any) -> str:
         return str(val.get("value") or val.get("name") or val.get("identity") or val.get("id") or "").strip()
     return str(val).strip()
 
-def resolve_employee_for_call(
+def _resolve_employee_for_call_with_source(
     db: Session,
     station: Optional[str] = None,
     agent_name: Optional[str] = None,
     agent_email: Optional[str] = None,
     explicit_emp_id: Optional[Any] = None,
-    extension_map: Optional[Dict[str, Any]] = None
-) -> Optional[int]:
+    extension_map: Optional[Dict[str, Any]] = None,
+    did_number: Optional[str] = None,
+) -> tuple[Optional[int], Optional[str]]:
     """
-    Accurately maps a call event to a WA!CRM Employee ID.
+    Accurately maps a call event to a WA!CRM Employee ID and its source.
 
     Ownership priority is deliberate and narrow:
     1. The receiving station/extension is authoritative. A WebPhone event can
        carry a stale explicit employee_id or a lead-owner fallback, but the
        extension that actually rang/placed the call owns it.
     2. Explicit employee_id from a CRM-originated event.
-    3. Employee email.
-    4. Employee username/phone matching the station.
-    5. Agent name only when exactly one employee matches.
+    3. Configured DID ownership. A DID assigned to exactly one mapped employee
+       identifies that employee even when the provider reports a shared login
+       email or an unmapped internal station.
+    4. Employee email.
+    5. Employee username/phone matching the station.
+    6. Agent name only when exactly one employee matches.
 
     The lead owner is never consulted here: seeing a lead does not mean its
     owner received or placed the call.
     """
-    if explicit_emp_id and str(explicit_emp_id).isdigit():
-        explicit_id = int(explicit_emp_id)
+    if explicit_emp_id is not None and str(explicit_emp_id).strip().isdigit():
+        explicit_id = int(str(explicit_emp_id).strip())
     else:
         explicit_id = None
 
     ext_mapping = extension_map if extension_map is not None else get_doocti_config(db).get("extension_mapping", {})
+    if not isinstance(ext_mapping, dict):
+        ext_mapping = {}
     st_clean = str(station).strip() if station else ""
     st_digits = "".join(filter(str.isdigit, st_clean))
 
@@ -300,26 +306,53 @@ def resolve_employee_for_call(
     #    the device that actually received/placed the call.
     target_ext = st_clean if st_clean in ext_mapping else (st_digits if st_digits in ext_mapping else None)
     if target_ext:
-        mapped_emp_id = ext_mapping[target_ext].get("employee_id")
-        if mapped_emp_id:
-            emp = db.query(Employee).filter(Employee.id == mapped_emp_id).first()
+        target_meta = ext_mapping.get(target_ext)
+        mapped_emp_id = target_meta.get("employee_id") if isinstance(target_meta, dict) else None
+        if mapped_emp_id is not None and str(mapped_emp_id).strip().isdigit():
+            emp = db.query(Employee).filter(Employee.id == int(str(mapped_emp_id).strip())).first()
             if emp:
-                return emp.id
+                return emp.id, "extension_mapping"
 
     # 2. Explicit employee_id from a CRM-originated event.
     if explicit_id is not None:
         emp = db.query(Employee).filter(Employee.id == explicit_id).first()
         if emp:
-            return emp.id
+            return emp.id, "explicit_employee_id"
 
-    # 3. Match from agent_email
+    # 3. Configured DID ownership. DooCTI provider CDRs may report a shared
+    #    agent login email or an internal station that is not a CRM extension;
+    #    the DID assigned to that extension mapping still identifies the real
+    #    owner. Require a single unambiguous employee before trusting it.
+    normalized_did = clean_phone(did_number)
+    if normalized_did:
+        did_emp_ids = set()
+        for mapped in ext_mapping.values():
+            if not isinstance(mapped, dict):
+                continue
+            if clean_phone(mapped.get("did_number")) != normalized_did:
+                continue
+            mapped_emp_id = mapped.get("employee_id")
+            if mapped_emp_id is not None and str(mapped_emp_id).strip().isdigit():
+                did_emp_ids.add(int(str(mapped_emp_id).strip()))
+        if len(did_emp_ids) == 1:
+            emp = db.query(Employee).filter(Employee.id == next(iter(did_emp_ids))).first()
+            if emp:
+                return emp.id, "did_mapping"
+        elif len(did_emp_ids) > 1:
+            logger.warning(
+                f"⚠️ [DOOCTI] Ambiguous DID mapping for '{did_number}' matches "
+                f"Employee IDs {sorted(did_emp_ids)}; leaving owner unresolved."
+            )
+            return None, None
+
+    # 4. Match from agent_email
     if agent_email:
         clean_email = agent_email.strip().lower()
         emp = db.query(Employee).filter(Employee.email.ilike(clean_email)).first()
         if emp:
-            return emp.id
+            return emp.id, "agent_email"
 
-    # 4. Match from station / extension in Employee table (phone or username)
+    # 5. Match from station / extension in Employee table (phone or username)
     if st_clean:
         clean_st = clean_phone(st_clean)
         emp = db.query(Employee).filter(
@@ -330,9 +363,9 @@ def resolve_employee_for_call(
             )
         ).first()
         if emp:
-            return emp.id
+            return emp.id, "station_employee_field"
 
-    # 5. Match from agent_name only when unambiguous. A partial name such as
+    # 6. Match from agent_name only when unambiguous. A partial name such as
     #    "Shalini" must never pick one of several employees arbitrarily.
     if agent_name:
         name_clean = agent_name.strip()
@@ -351,14 +384,36 @@ def resolve_employee_for_call(
                     )
                 ).all()
             if len(matches) == 1:
-                return matches[0].id
+                return matches[0].id, "agent_name"
             if len(matches) > 1:
                 logger.warning(
                     f"⚠️ [DOOCTI] Ambiguous agent name '{name_clean}' matches "
                     f"Employee IDs {[m.id for m in matches]}; leaving owner unresolved."
                 )
 
-    return None
+    return None, None
+
+
+def resolve_employee_for_call(
+    db: Session,
+    station: Optional[str] = None,
+    agent_name: Optional[str] = None,
+    agent_email: Optional[str] = None,
+    explicit_emp_id: Optional[Any] = None,
+    extension_map: Optional[Dict[str, Any]] = None,
+    did_number: Optional[str] = None,
+) -> Optional[int]:
+    """Backward-compatible owner-only wrapper used by call ingestion."""
+    emp_id, _source = _resolve_employee_for_call_with_source(
+        db=db,
+        station=station,
+        agent_name=agent_name,
+        agent_email=agent_email,
+        explicit_emp_id=explicit_emp_id,
+        extension_map=extension_map,
+        did_number=did_number,
+    )
+    return emp_id
 
 # -------------------------------------------------------------
 # Helpers
@@ -1424,13 +1479,14 @@ def _process_doocti_call_log(
 
     # 10. Resolve Employee (Agent) - Determine calling/answering agent early
     explicit_emp_id = raw_data.get("employee_id")
-    resolved_emp_id = resolve_employee_for_call(
+    resolved_emp_id, resolved_emp_source = _resolve_employee_for_call_with_source(
         db=db,
         station=station_str,
         agent_name=agent_name,
         agent_email=agent_email,
         explicit_emp_id=explicit_emp_id,
-        extension_map=ext_mapping
+        extension_map=ext_mapping,
+        did_number=matched_did or did_val or None,
     )
 
     # 11. Resolve the exact Point of Contact and the parent Lead.
@@ -1822,10 +1878,27 @@ def _process_doocti_call_log(
         if resolved_emp_id:
             # A non-answered event (RINGING / FAILED / MISSED / BUSY) must never
             # steal an owner from an earlier authoritative event. Only a real
-            # answer (or a transfer that was actually answered) may reassign.
-            incoming_identity_verified = bool(station_str or agent_email or explicit_emp_id)
-            incoming_proves_answer = (
-                status_str in ["ANSWERED", "CONNECTED"]
+            # answer (or a transfer that was actually answered) may reassign,
+            # and only when the new identity came from a trusted mapped
+            # station, explicit CRM employee_id, or configured DID ownership.
+            incoming_identity_verified = resolved_emp_source in {
+                "extension_mapping",
+                "explicit_employee_id",
+                "did_mapping",
+            }
+            provider_status_upper = explicit_status_raw.upper()
+            provider_reports_unanswered = any(
+                marker in provider_status_upper
+                for marker in (
+                    "RINGING", "RING", "INCOMING",
+                    "CONNECTING", "DIALING", "INITIATED", "INITIATING",
+                    "NO ANSWER", "NO_ANSWER", "NOT ANSWER", "NOT ANSWERED", "NOANSWER",
+                    "MISSED", "UNANSWERED", "DECLINED", "REJECTED", "ABANDON", "ABANDONED",
+                    "BUSY", "ENGAGED", "FAIL", "ERROR",
+                )
+            )
+            incoming_proves_answer = not provider_reports_unanswered and (
+                any(marker in provider_status_upper for marker in ("ANSWERED", "CONNECTED"))
                 or dur_sec > 0
                 or payload_answer is not None
                 or (status_str == "COMPLETED" and bool(rec_url))
@@ -1840,7 +1913,8 @@ def _process_doocti_call_log(
                 logger.info(
                     f"🔀 [DOOCTI CDR] Reassigning CallLog ID={existing_log.id} from "
                     f"Employee ID={existing_log.employee_id} to {resolved_emp_id} "
-                    f"on answered transfer (station='{station_str}', agent='{agent_name}')"
+                    f"on answered transfer (station='{station_str}', agent='{agent_name}', "
+                    f"source='{resolved_emp_source}')"
                 )
                 existing_log.employee_id = resolved_emp_id
         db.commit()

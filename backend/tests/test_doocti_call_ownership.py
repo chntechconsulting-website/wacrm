@@ -16,9 +16,11 @@ from models.employee import Employee
 from models.integration import IntegrationConfig
 from models.lead import Lead
 from models.user import User
-from routers.doocti import push_doocti_call_log
+from routers.doocti import push_doocti_call_log, resolve_employee_for_call
 
 DID = "07969659985"
+DHARSHINI_DID = "07969671856"
+SHALINI_DID = "07969671857"
 
 
 class MockRequest:
@@ -56,9 +58,11 @@ class DooctiCallOwnershipTest(unittest.TestCase):
                  department="ADMINISTRATION", is_active=True),
             User(id=4, username="chnm030", hashed_password="x", role="SALES_MANAGER",
                  department="SALES", is_active=True),
-            User(id=5, username="chnm031", hashed_password="x", role="SALES_EXECUTIVE",
+            User(id=5, username="itsales@chnindia.com", hashed_password="x", role="SALES_EXECUTIVE",
                  department="SALES", is_active=True),
             User(id=6, username="chnm023", hashed_password="x", role="SALES_EXECUTIVE",
+                 department="SALES", is_active=True),
+            User(id=19, username="dharshini@wahrms.com", hashed_password="x", role="SALES_EXECUTIVE",
                  department="SALES", is_active=True),
         ])
         db.add_all([
@@ -67,11 +71,16 @@ class DooctiCallOwnershipTest(unittest.TestCase):
             Employee(id=4, user_id=4, name="Gowtham R", email="gowtham@test.local",
                      username="chnm030", role="SALES_MANAGER", department="SALES",
                      status="ACTIVE", manager_id=1),
-            Employee(id=5, user_id=5, name="Ketziah kanagaraj", email="ketziah@test.local",
-                     username="chnm031", role="SALES_EXECUTIVE", department="SALES",
+            Employee(id=5, user_id=5, name="Ketziah kanagaraj", email="itsales@chnindia.com",
+                     username="itsales@chnindia.com", phone="9943985063",
+                     role="SALES_EXECUTIVE", department="SALES",
                      status="ACTIVE", manager_id=4),
             Employee(id=6, user_id=6, name="Shalini Arjunan", email="shalini@test.local",
                      username="chnm023", role="SALES_EXECUTIVE", department="SALES",
+                     status="ACTIVE", manager_id=4),
+            Employee(id=19, user_id=19, name="Dharshini", email="dharshini@wahrms.com",
+                     username="dharshini@wahrms.com", phone="9789670255",
+                     role="SALES_EXECUTIVE", department="SALES",
                      status="ACTIVE", manager_id=4),
             # Second employee with a similar name, used to prove that an
             # ambiguous agent-name match must stay unassigned.
@@ -81,9 +90,18 @@ class DooctiCallOwnershipTest(unittest.TestCase):
         ])
 
         extension_mapping = {
-            "1282": {"employee_id": 1, "username": "admin", "name": "System Administrator"},
-            "1283": {"employee_id": 5, "username": "chnm031", "name": "Ketziah kanagaraj"},
-            "1286": {"employee_id": 6, "username": "chnm023", "name": "Shalini Arjunan"},
+            "1282": {
+                "employee_id": 1, "username": "admin", "name": "System Administrator",
+                "did_number": "07969671855",
+            },
+            "1283": {
+                "employee_id": 19, "username": "dharshini@wahrms.com", "name": "Dharshini",
+                "did_number": DHARSHINI_DID,
+            },
+            "1286": {
+                "employee_id": 6, "username": "chnm023", "name": "Shalini Arjunan",
+                "did_number": SHALINI_DID,
+            },
         }
         db.add(IntegrationConfig(
             integration_type="IVR",
@@ -263,6 +281,114 @@ class DooctiCallOwnershipTest(unittest.TestCase):
         self.assertEqual(log.call_direction, "OUTBOUND")
         self.assertEqual(log.employee_id, 4)
         self.assertEqual(log.lead_id, lead.id)
+
+    def test_configured_did_precedes_shared_login_fallback(self):
+        self.assertEqual(
+            resolve_employee_for_call(
+                self.db,
+                station="113",
+                agent_name="itsales@chnindia.com",
+                did_number="7969671856",
+            ),
+            19,
+        )
+        self.assertEqual(
+            resolve_employee_for_call(
+                self.db,
+                station="114",
+                agent_name="sales@chnindia.com",
+                did_number="7969671857",
+            ),
+            6,
+        )
+
+    def test_ambiguous_configured_did_stays_unresolved(self):
+        ambiguous_map = {
+            "1282": {"employee_id": 1, "did_number": "07969671855"},
+            "1286": {"employee_id": 6, "did_number": "7969671855"},
+        }
+        self.assertIsNone(
+            resolve_employee_for_call(
+                self.db,
+                station="113",
+                agent_name="itsales@chnindia.com",
+                did_number="7969671855",
+                extension_map=ambiguous_map,
+            )
+        )
+
+    def test_provider_cdr_did_update_keeps_dharshini_ownership(self):
+        call_id = "test_owner_provider_cdr_dharshini"
+        phone = "9500438058"
+        self._push({
+            "uniqueid": call_id,
+            "phone_number": phone,
+            "station": "1283",
+            "agent": "Dharshini",
+            "status": "RINGING",
+        })
+        self.assertEqual(self._log(call_id).employee_id, 19)
+
+        self._push({
+            "uniqueid": call_id,
+            "phone_number": phone,
+            "agent": {"identity": "user", "value": "itsales@chnindia.com"},
+            "station": "113",
+            "did_number": "7969671856",
+            "status": "Answered",
+            "duration": 15,
+            "call_direction": "OUTBOUND",
+        })
+
+        log = self._log(call_id)
+        self.assertEqual(log.employee_id, 19)
+        self.assertIn("Station: 113", log.notes)
+
+    def test_unmapped_shared_identity_cannot_steal_existing_owner(self):
+        call_id = "test_owner_unmapped_shared_identity"
+        phone = "9500438059"
+        self._push({
+            "uniqueid": call_id,
+            "phone_number": phone,
+            "station": "1283",
+            "status": "RINGING",
+        })
+        self.assertEqual(self._log(call_id).employee_id, 19)
+
+        self._push({
+            "uniqueid": call_id,
+            "phone_number": phone,
+            "agent": {"identity": "user", "value": "itsales@chnindia.com"},
+            "station": "113",
+            "status": "Answered",
+            "duration": 25,
+            "call_direction": "OUTBOUND",
+        })
+
+        self.assertEqual(self._log(call_id).employee_id, 19)
+
+    def test_failed_provider_cdr_ring_duration_cannot_steal_owner(self):
+        call_id = "test_owner_failed_ring_duration"
+        phone = "9500438060"
+        self._push({
+            "uniqueid": call_id,
+            "phone_number": phone,
+            "station": "1283",
+            "status": "RINGING",
+        })
+        self.assertEqual(self._log(call_id).employee_id, 19)
+
+        self._push({
+            "uniqueid": call_id,
+            "phone_number": phone,
+            "station": "1282",
+            "did_number": "7969671855",
+            "status": "Failed",
+            "duration": 22,
+            "call_direction": "OUTBOUND",
+        })
+
+        self.assertEqual(self._log(call_id).employee_id, 19)
 
 
 if __name__ == "__main__":
