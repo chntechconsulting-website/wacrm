@@ -46,8 +46,13 @@ jobs:
             import os
             import re
             import subprocess
+            import sys
             import traceback
             from pathlib import Path
+
+            BASE = Path("/opt/wacrm/backend")
+            if str(BASE) not in sys.path:
+                sys.path.insert(0, str(BASE))
 
             STATUS = Path("/tmp/wacrm_dharshini_inspect_status.txt")
             SENTINEL = Path("/tmp/wacrm_dharshini_inspect.started")
