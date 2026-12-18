@@ -152,7 +152,8 @@ jobs:
                     from models.call_log import CallLog
                     from models.employee import Employee
                     from models.integration import IntegrationConfig
-                    from models.lead import Lead, LeadActivity, LeadAssignment
+                    from models.lead import Lead, LeadAssignment
+                    from models import LeadActivity
                     from routers.doocti import resolve_employee_for_call
                     from utils.timezone import get_ist_now
                     from sqlalchemy import desc, func, or_
