@@ -1,4 +1,4 @@
-name: Ops - Inspect Dharshini Call Logs
+name: Ops - Inspect Dharshini Call Logs Detail
 
 # Temporary operator workflow. Read-only. Runs only on the dedicated ops branch
 # so the production deploy workflow (main only) is not triggered.
@@ -13,13 +13,13 @@ permissions:
 
 jobs:
   inspect:
-    name: Read-only production call-log inspection for Dharshini
+    name: Read-only detailed call-log ownership inspection
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Run read-only inspection as root through the deploy hook
+      - name: Run read-only detail inspection as root through the deploy hook
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -29,18 +29,19 @@ jobs:
           command_timeout: 15m
           script: |
             set -u
-            LOG=/tmp/wacrm_dharshini_inspect_v2_ssh.log
+            LOG=/tmp/wacrm_dharshini_detail_v3_ssh.log
             : > "$LOG"
             exec >>"$LOG" 2>&1
             echo "=== START $(date -u +%FT%TZ) ==="
             APP=/opt/wacrm/backend
             SITE=$("$APP/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')
-            STATUS=/tmp/wacrm_dharshini_inspect_v2_status.txt
-            RESULT=/tmp/wacrm_dharshini_inspect_v2.json
-            ERROR=/tmp/wacrm_dharshini_inspect_v2_error.txt
-            rm -f "$STATUS" "$RESULT" "$ERROR" /tmp/wacrm_dharshini_inspect_v2.started
+            STATUS=/tmp/wacrm_dharshini_detail_v3_status.txt
+            RESULT=/tmp/wacrm_dharshini_detail_v3.json
+            ERROR=/tmp/wacrm_dharshini_detail_v3_error.txt
+            rm -f "$STATUS" "$RESULT" "$ERROR" /tmp/wacrm_dharshini_detail_v3.started
 
-            cat > "$SITE/wacrm_dharshini_inspect.py" <<'PY'
+            cat > "$SITE/wacrm_dharshini_detail.py" <<'PY'
+            import collections
             import datetime
             import json
             import os
@@ -54,12 +55,12 @@ jobs:
             if str(BASE) not in sys.path:
                 sys.path.insert(0, str(BASE))
 
-            STATUS = Path("/tmp/wacrm_dharshini_inspect_v2_status.txt")
-            SENTINEL = Path("/tmp/wacrm_dharshini_inspect_v2.started")
-            RESULT = Path("/tmp/wacrm_dharshini_inspect_v2.json")
-            ERROR = Path("/tmp/wacrm_dharshini_inspect_v2_error.txt")
+            STATUS = Path("/tmp/wacrm_dharshini_detail_v3_status.txt")
+            SENTINEL = Path("/tmp/wacrm_dharshini_detail_v3.started")
+            RESULT = Path("/tmp/wacrm_dharshini_detail_v3.json")
+            ERROR = Path("/tmp/wacrm_dharshini_detail_v3_error.txt")
             MODULE = Path(__file__).resolve()
-            PTH = MODULE.parent / "zz_wacrm_dharshini_inspect.pth"
+            PTH = MODULE.parent / "zz_wacrm_dharshini_detail.pth"
 
 
             def write_status(value):
@@ -100,21 +101,36 @@ jobs:
                 return text
 
 
-            def sanitize_config(data):
-                if not isinstance(data, dict):
-                    return data
-                out = {}
-                for key, value in data.items():
-                    lower = str(key).lower()
-                    if any(part in lower for part in ("password", "secret", "token", "api_key", "api_secret", "authorization")):
-                        out[key] = "***REDACTED***" if value not in (None, "") else value
-                    elif key == "extension_mapping" and isinstance(value, dict):
-                        out[key] = value
-                    elif isinstance(value, dict):
-                        out[key] = sanitize_config(value)
-                    else:
-                        out[key] = value
-                return out
+            def emp_row(e):
+                return {
+                    "id": e.id,
+                    "user_id": e.user_id,
+                    "name": e.name,
+                    "email": e.email,
+                    "username": e.username,
+                    "phone": e.phone,
+                    "role": e.role,
+                    "department": e.department,
+                    "status": e.status,
+                    "manager_id": e.manager_id,
+                    "reporting_manager_id": e.reporting_manager_id,
+                    "created_at": serialize(e.created_at),
+                    "updated_at": serialize(e.updated_at),
+                    "tenant_id": getattr(e, "tenant_id", None),
+                }
+
+
+            def user_row(u):
+                return {
+                    "id": u.id,
+                    "username": u.username,
+                    "role": u.role,
+                    "department": u.department,
+                    "is_active": u.is_active,
+                    "last_login": serialize(u.last_login),
+                    "created_at": serialize(u.created_at),
+                    "tenant_id": getattr(u, "tenant_id", None),
+                }
 
 
             def call_row(c):
@@ -124,22 +140,15 @@ jobs:
                     "provider_call_id": c.provider_call_id,
                     "employee_id": c.employee_id,
                     "lead_id": c.lead_id,
-                    "customer_poc_id": getattr(c, "customer_poc_id", None),
                     "from_number": c.from_number,
                     "to_number": c.to_number,
                     "call_status": c.call_status,
                     "call_direction": c.call_direction,
                     "duration_seconds": c.duration_seconds,
                     "started_at": serialize(c.started_at),
-                    "answered_at": serialize(c.answered_at),
                     "ended_at": serialize(c.ended_at),
                     "created_at": serialize(c.created_at),
-                    "recording_url_present": bool(c.recording_url),
-                    "recording_id": c.recording_id,
-                    "recording_source": c.recording_source,
-                    "recording_status": c.recording_status,
-                    "notes": serialize(c.notes, 800),
-                    "tenant_id": getattr(c, "tenant_id", None),
+                    "notes": serialize(c.notes, 1000),
                 }
 
 
@@ -164,16 +173,15 @@ jobs:
                     from models.employee import Employee
                     from models.integration import IntegrationConfig
                     from models.user import User
-                    from utils.timezone import get_ist_now
+                    from routers.doocti import resolve_employee_for_call
                     from services.doocti_recording_service import DooctiRecordingService
+                    from utils.timezone import get_ist_now
+                    from sqlalchemy import or_
 
                     db = SessionLocal()
                     now_ist = get_ist_now()
                     today = now_ist.date()
                     today_start = datetime.datetime.combine(today, datetime.time.min)
-                    tomorrow_start = today_start + datetime.timedelta(days=1)
-                    two_days_ago = today_start - datetime.timedelta(days=2)
-
                     result = {
                         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         "now_ist": now_ist.isoformat(sep=" "),
@@ -181,152 +189,53 @@ jobs:
                         "host": os.uname().nodename,
                     }
 
-                    # All employees matching Dharshini spelling variants
-                    term_rows = (
-                        db.query(Employee)
-                        .filter(
-                            (Employee.name.ilike("%dharsh%"))
-                            | (Employee.email.ilike("%dharsh%"))
-                            | (Employee.username.ilike("%dharsh%"))
-                            | (Employee.name.ilike("%darsh%"))
-                            | (Employee.email.ilike("%darsh%"))
-                            | (Employee.username.ilike("%darsh%"))
-                        )
-                        .all()
+                    # Employee / user identity for shared DooCTI accounts and Ketziah.
+                    emp_filter = or_(
+                        Employee.id.in_([5, 6, 19]),
+                        Employee.username.ilike("%itsales%"),
+                        Employee.email.ilike("%itsales%"),
+                        Employee.username.ilike("%sales@chnindia%"),
+                        Employee.email.ilike("%sales@chnindia%"),
+                        Employee.name.ilike("%ketziah%"),
                     )
-                    users_matching = (
-                        db.query(User)
-                        .filter(User.username.ilike("%dharsh%") | User.username.ilike("%darsh%"))
-                        .all()
-                    )
-
-                    # IVR integration configs (sanitized)
-                    configs = db.query(IntegrationConfig).filter(
-                        IntegrationConfig.integration_type == "IVR"
+                    employees = db.query(Employee).filter(emp_filter).order_by(Employee.id).all()
+                    extra_phone = db.query(Employee).filter(
+                        or_(Employee.phone.like("%113%"), Employee.phone.like("%114%"))
                     ).all()
-                    ivr_configs = []
-                    all_ext_mapping = {}
-                    for cfg in configs:
-                        parsed = {}
+                    emp_map = {e.id: e for e in employees}
+                    for e in extra_phone:
+                        emp_map.setdefault(e.id, e)
+                    employees = [emp_map[k] for k in sorted(emp_map)]
+                    user_ids = {e.user_id for e in employees if e.user_id} | {5, 6, 19}
+                    users = db.query(User).filter(User.id.in_(sorted(user_ids))).order_by(User.id).all()
+                    result["employees"] = [emp_row(e) for e in employees]
+                    result["users"] = [user_row(u) for u in users]
+
+                    # Direct proof of what the live resolver returns for these payloads.
+                    resolve_cases = [
+                        {"label": "provider_cdr_itsales_station_113", "station": "113", "agent_name": "itsales@chnindia.com", "agent_email": None},
+                        {"label": "provider_cdr_itsales_station_1283", "station": "1283", "agent_name": "itsales@chnindia.com", "agent_email": None},
+                        {"label": "provider_cdr_sales_station_114", "station": "114", "agent_name": "sales@chnindia.com", "agent_email": None},
+                        {"label": "provider_cdr_sales_station_1286", "station": "1286", "agent_name": "sales@chnindia.com", "agent_email": None},
+                        {"label": "webphone_dharshini_station_1283", "station": "1283", "agent_name": "Dharshini", "agent_email": "dharshini@wahrms.com"},
+                        {"label": "station_113_no_agent", "station": "113", "agent_name": None, "agent_email": None},
+                    ]
+                    resolved_cases = []
+                    for case in resolve_cases:
                         try:
-                            parsed = json.loads(cfg.config_data or "{}")
+                            emp_id = resolve_employee_for_call(
+                                db,
+                                station=case["station"],
+                                agent_name=case["agent_name"],
+                                agent_email=case["agent_email"],
+                                explicit_emp_id=None,
+                            )
                         except Exception as exc:
-                            parsed = {"parse_error": repr(exc)}
-                        if isinstance(parsed.get("extension_mapping"), dict):
-                            all_ext_mapping.update(parsed["extension_mapping"])
-                        ivr_configs.append({
-                            "id": cfg.id,
-                            "tenant_id": getattr(cfg, "tenant_id", None),
-                            "status": cfg.status,
-                            "updated_at": serialize(cfg.updated_at),
-                            "config": sanitize_config(parsed),
-                        })
-                    result["ivr_configs"] = ivr_configs
+                            emp_id = "ERROR {!r}".format(exc)
+                        resolved_cases.append({**case, "resolved_employee_id": emp_id})
+                    result["resolve_cases"] = resolved_cases
 
-                    # Employee extensions mapped to the matching employees
-                    target_emp_ids = {e.id for e in term_rows}
-                    ext_for_targets = {}
-                    for ext, info in all_ext_mapping.items():
-                        if not isinstance(info, dict):
-                            continue
-                        try:
-                            info_emp = int(info.get("employee_id")) if info.get("employee_id") is not None else None
-                        except Exception:
-                            info_emp = None
-                        blob = json.dumps(info, default=str).lower()
-                        if info_emp in target_emp_ids or "dharsh" in blob or "darsh" in blob:
-                            ext_for_targets[str(ext)] = info
-                            if info_emp is not None:
-                                target_emp_ids.add(info_emp)
-
-                    # Add every mapped employee to context output
-                    context_emp_ids = set(target_emp_ids)
-                    for info in all_ext_mapping.values():
-                        if isinstance(info, dict):
-                            try:
-                                if info.get("employee_id") is not None:
-                                    context_emp_ids.add(int(info["employee_id"]))
-                            except Exception:
-                                pass
-                    employees_ctx = (
-                        db.query(Employee).filter(Employee.id.in_(context_emp_ids)).order_by(Employee.id).all()
-                        if context_emp_ids
-                        else []
-                    )
-                    user_ids_ctx = {e.user_id for e in employees_ctx if e.user_id}
-                    user_ids_ctx.update(u.id for u in users_matching)
-                    users_ctx = (
-                        db.query(User).filter(User.id.in_(user_ids_ctx)).order_by(User.id).all()
-                        if user_ids_ctx
-                        else []
-                    )
-
-                    result["matching_employees"] = [
-                        {
-                            "id": e.id,
-                            "user_id": e.user_id,
-                            "name": e.name,
-                            "email": e.email,
-                            "username": e.username,
-                            "role": e.role,
-                            "department": e.department,
-                            "status": e.status,
-                            "phone": e.phone,
-                            "manager_id": e.manager_id,
-                            "reporting_manager_id": e.reporting_manager_id,
-                            "created_at": serialize(e.created_at),
-                            "updated_at": serialize(e.updated_at),
-                            "tenant_id": getattr(e, "tenant_id", None),
-                        }
-                        for e in term_rows
-                    ]
-                    result["matching_users"] = [
-                        {
-                            "id": u.id,
-                            "username": u.username,
-                            "role": u.role,
-                            "department": u.department,
-                            "is_active": u.is_active,
-                            "reporting_manager_id": u.reporting_manager_id,
-                            "last_login": serialize(u.last_login),
-                            "created_at": serialize(u.created_at),
-                            "tenant_id": getattr(u, "tenant_id", None),
-                        }
-                        for u in users_matching
-                    ]
-                    result["target_employee_ids"] = sorted(target_emp_ids)
-                    result["target_extensions"] = ext_for_targets
-                    result["context_employees"] = [
-                        {
-                            "id": e.id,
-                            "user_id": e.user_id,
-                            "name": e.name,
-                            "email": e.email,
-                            "username": e.username,
-                            "role": e.role,
-                            "department": e.department,
-                            "status": e.status,
-                            "manager_id": e.manager_id,
-                            "reporting_manager_id": e.reporting_manager_id,
-                            "created_at": serialize(e.created_at),
-                            "tenant_id": getattr(e, "tenant_id", None),
-                        }
-                        for e in employees_ctx
-                    ]
-                    result["context_users"] = [
-                        {
-                            "id": u.id,
-                            "username": u.username,
-                            "role": u.role,
-                            "department": u.department,
-                            "is_active": u.is_active,
-                            "last_login": serialize(u.last_login),
-                            "tenant_id": getattr(u, "tenant_id", None),
-                        }
-                        for u in users_ctx
-                    ]
-
-                    # Today's CRM call logs summary by employee
+                    # All today's calls belonging to Dharshini's station/extensions.
                     today_rows = (
                         db.query(CallLog)
                         .filter(
@@ -334,190 +243,103 @@ jobs:
                             | ((CallLog.started_at.is_(None)) & (CallLog.created_at >= today_start))
                         )
                         .order_by(CallLog.id.desc())
-                        .limit(1000)
                         .all()
                     )
-                    emp_name_map = {
-                        e.id: e.name
-                        for e in db.query(Employee.id, Employee.name).all()
-                    }
-                    by_emp = {}
-                    by_provider = {}
-                    by_status = {}
-                    for c in today_rows:
-                        by_emp[c.employee_id] = by_emp.get(c.employee_id, 0) + 1
-                        by_provider[c.provider] = by_provider.get(c.provider, 0) + 1
-                        by_status[c.call_status] = by_status.get(c.call_status, 0) + 1
-                    result["crm_today_total_fetched"] = len(today_rows)
-                    result["crm_today_by_employee"] = [
-                        {"employee_id": k, "employee_name": emp_name_map.get(k), "count": v}
-                        for k, v in sorted(by_emp.items(), key=lambda kv: (-kv[1], str(kv[0])))
+                    station_1283_rows = [
+                        c for c in today_rows
+                        if str(c.from_number or "").strip() == "1283"
+                        or "Station: 1283" in (c.notes or "")
                     ]
-                    result["crm_today_by_provider"] = by_provider
-                    result["crm_today_by_status"] = by_status
-                    result["crm_today_all_rows"] = [
-                        {**call_row(c), "employee_name": emp_name_map.get(c.employee_id)}
-                        for c in today_rows
+                    result["today_total_rows"] = len(today_rows)
+                    result["station_1283_row_count"] = len(station_1283_rows)
+                    result["station_1283_by_employee"] = [
+                        {"employee_id": k, "count": v}
+                        for k, v in collections.Counter(c.employee_id for c in station_1283_rows).most_common()
                     ]
-
-                    # Target calls last 3 days by owner or notes/agent markers
-                    target_filters = []
-                    if target_emp_ids:
-                        target_filters.append(CallLog.employee_id.in_(sorted(target_emp_ids)))
-                    for ext, info in ext_for_targets.items():
-                        target_filters.append(CallLog.notes.ilike(f"%{ext}%"))
-                        for key in ("name", "username", "email", "agent_email"):
-                            val = info.get(key) if isinstance(info, dict) else None
-                            if val:
-                                target_filters.append(CallLog.notes.ilike(f"%{val}%"))
-                    target_filters.append(CallLog.notes.ilike("%dharsh%"))
-                    target_filters.append(CallLog.notes.ilike("%darsh%"))
-                    from sqlalchemy import or_
-                    target_calls = (
-                        db.query(CallLog)
-                        .filter(
-                            or_(*target_filters) if target_filters else False,
-                            (CallLog.created_at >= two_days_ago)
-                            | (CallLog.started_at >= two_days_ago),
+                    result["station_1283_by_employee_status"] = [
+                        {"employee_id": k[0], "call_status": k[1], "count": v}
+                        for k, v in sorted(
+                            collections.Counter((c.employee_id, c.call_status) for c in station_1283_rows).items(),
+                            key=lambda kv: (-kv[1], str(kv[0])),
                         )
-                        .order_by(CallLog.id.desc())
-                        .limit(500)
-                        .all()
-                    )
-                    result["crm_target_rows_last_3_days"] = [
-                        {**call_row(c), "employee_name": emp_name_map.get(c.employee_id)}
-                        for c in target_calls
                     ]
+                    result["station_1283_rows"] = [call_row(c) for c in station_1283_rows]
 
-                    # Today's all calls with target extension in from/to/notes (even if unassigned)
-                    ext_terms = list(ext_for_targets.keys())
-                    ext_filtered = []
-                    for c in today_rows:
-                        blob = " ".join(
-                            str(x or "")
-                            for x in (c.from_number, c.to_number, c.notes, c.provider_call_id)
-                        ).lower()
-                        if any(ext.lower() in blob for ext in ext_terms) or "dharsh" in blob or "darsh" in blob:
-                            ext_filtered.append(c)
-                    result["crm_today_extension_or_name_matches"] = [
-                        {**call_row(c), "employee_name": emp_name_map.get(c.employee_id)}
-                        for c in ext_filtered
-                    ]
-
-                    # Doocti provider comparison
-                    provider = {"available": False}
+                    # Provider CDR summary and mapping to Dharshini's station rows.
+                    provider = {}
                     try:
                         cfg = DooctiRecordingService._get_provider_api_config(db)
                         token, claims = DooctiRecordingService._provider_access_token(cfg)
                         provider["login_ok"] = bool(token)
-                        provider["credentials"] = DooctiRecordingService.provider_credentials_status(db)
-                        provider["extension_mapping_keys"] = list((cfg.get("extension_mapping") or {}).keys())
-                        provider["portal_url"] = cfg.get("portal_url")
-                        provider["dialer_url"] = cfg.get("dialer_url")
-
                         cdr = DooctiRecordingService.fetch_authoritative_call_log(
                             db, days_back=1, page_size=200, max_pages_per_day=10
                         )
-                        provider["available"] = bool(cdr)
-                        provider["cdr_today_count"] = len(cdr)
-                        crm_all_provider_ids = {}
-                        # Map CRM today provider_call_id
-                        for c in today_rows:
-                            if c.provider_call_id:
-                                crm_all_provider_ids[str(c.provider_call_id).strip()] = c
-
-                        identifiers = []
-                        for ext, info in ext_for_targets.items():
-                            identifiers.append(str(ext))
-                            if isinstance(info, dict):
-                                for key in ("username", "email", "agent_email", "name"):
-                                    val = info.get(key)
-                                    if val:
-                                        identifiers.append(str(val))
-                        for e in employees_ctx:
-                            if e.id in target_emp_ids:
-                                for val in (e.email, e.username, e.name):
-                                    if val:
-                                        identifiers.append(str(val))
-                        identifiers = list(dict.fromkeys([i for i in identifiers if i]))
-                        provider["agent_identifiers_tried"] = identifiers
-                        lower_terms = ["1283", "dharsh", "darsh"] + [i.lower() for i in identifiers if "@" in i]
-
-                        def provider_blob(row):
-                            return json.dumps(row, default=str, ensure_ascii=False).lower()
-
-                        provider_rows = []
-                        provider_missing_from_crm = []
-                        provider_matched_ids = set()
+                        provider["cdr_count"] = len(cdr)
+                        combos = collections.Counter()
+                        for row in cdr.values():
+                            combos[(str(row.get("agent")), str(row.get("station")), str(row.get("agent_name")))] += 1
+                        provider["cdr_agent_station_counts"] = [
+                            {"agent": k[0], "station": k[1], "agent_name": k[2], "count": v}
+                            for k, v in combos.most_common()
+                        ]
+                        crm_uids = {
+                            str(c.provider_call_id).strip(): c
+                            for c in station_1283_rows
+                            if c.provider_call_id
+                        }
+                        matched = []
                         for uid, row in cdr.items():
-                            blob = provider_blob(row)
-                            if any(term in blob for term in lower_terms):
-                                row_out = {k: (serialize(v, 800) if isinstance(v, (str, dict, list)) else v) for k, v in row.items()}
-                                crm_row = crm_all_provider_ids.get(str(uid))
-                                row_out["_crm_match"] = call_row(crm_row) if crm_row else None
-                                if not crm_row:
-                                    # Look for same provider id anywhere in CRM (not only today)
-                                    any_crm = db.query(CallLog).filter(CallLog.provider_call_id == str(uid)).first()
-                                    row_out["_crm_match_any_date"] = call_row(any_crm) if any_crm else None
-                                    if not any_crm:
-                                        provider_missing_from_crm.append(row_out)
-                                provider_rows.append(row_out)
-                                provider_matched_ids.add(str(uid))
-                        provider["cdr_matching_rows"] = provider_rows
-                        provider["cdr_missing_from_crm"] = provider_missing_from_crm
-                        provider["cdr_missing_from_crm_count"] = len(provider_missing_from_crm)
-                        provider["cdr_today_uid_sample"] = list(cdr.keys())[:10]
-                        if cdr:
-                            sample_uid, sample_row = next(iter(cdr.items()))
-                            provider["cdr_sample_row_keys"] = sorted(sample_row.keys())
-                            provider["cdr_sample_row"] = {
-                                k: (serialize(v, 400) if isinstance(v, (str, dict, list)) else v)
-                                for k, v in sample_row.items()
+                            c = crm_uids.get(str(uid).strip())
+                            if c is None:
+                                continue
+                            matched.append({
+                                "uid": str(uid),
+                                "crm_call_log_id": c.id,
+                                "crm_employee_id": c.employee_id,
+                                "crm_status": c.call_status,
+                                "provider_station": row.get("station"),
+                                "provider_agent": row.get("agent"),
+                                "provider_status": row.get("status"),
+                                "provider_billsec": row.get("billsec"),
+                                "calldate": row.get("calldate"),
+                            })
+                        provider["station_1283_cdr_match_count"] = len(matched)
+                        provider["station_1283_cdr_match_summary"] = [
+                            {
+                                "crm_employee_id": k[0],
+                                "provider_station": k[1],
+                                "provider_agent": k[2],
+                                "provider_status": k[3],
+                                "count": v,
                             }
-
-                        # Dialer agent call log (what the DooCTI iframe/UI shows)
-                        try:
-                            dialer_rows, dialer_host = DooctiRecordingService._fetch_calllog_rows(
-                                None,
-                                token,
-                                cfg,
-                                claims,
-                                db,
-                                take=200,
-                                identifiers=identifiers,
-                                max_identifiers=6,
-                                stop_after_first_nonempty=True,
+                            for k, v in sorted(
+                                collections.Counter(
+                                    (m["crm_employee_id"], m["provider_station"], m["provider_agent"], m["provider_status"])
+                                    for m in matched
+                                ).items(),
+                                key=lambda kv: (-kv[1], str(kv[0])),
                             )
-                            provider["dialer_host"] = dialer_host
-                            provider["dialer_row_count"] = len(dialer_rows)
-                            dialer_out = []
-                            for row in dialer_rows:
-                                dt_val = DooctiRecordingService._provider_row_datetime(row)
-                                if dt_val is not None and dt_val < two_days_ago:
-                                    continue
-                                uid = str(
-                                    row.get("uniqueid")
-                                    or row.get("id")
-                                    or row.get("call_id")
-                                    or row.get("callid")
-                                    or ""
-                                ).strip()
-                                crm_row = (
-                                    db.query(CallLog).filter(CallLog.provider_call_id == uid).first()
-                                    if uid
-                                    else None
-                                )
-                                row_out = {
-                                    k: (serialize(v, 800) if isinstance(v, (str, dict, list)) else v)
-                                    for k, v in row.items()
-                                }
-                                row_out["_parsed_datetime"] = serialize(dt_val)
-                                row_out["_crm_match"] = call_row(crm_row) if crm_row else None
-                                dialer_out.append(row_out)
-                            provider["dialer_recent_rows"] = dialer_out[:100]
-                            provider["dialer_recent_count"] = len(dialer_out)
-                        except Exception as exc:
-                            provider["dialer_error"] = repr(exc)
+                        ]
+                        provider["station_1283_cdr_employee_station"] = [
+                            {"crm_employee_id": k[0], "provider_station": k[1], "count": v}
+                            for k, v in sorted(
+                                collections.Counter(
+                                    (m["crm_employee_id"], m["provider_station"]) for m in matched
+                                ).items(),
+                                key=lambda kv: (-kv[1], str(kv[0])),
+                            )
+                        ]
+                        provider["station_1283_cdr_sample"] = matched[:10]
+                        provider["station_1283_cdr_missing_uid_rows"] = [
+                            {
+                                "id": c.id,
+                                "provider_call_id": c.provider_call_id,
+                                "employee_id": c.employee_id,
+                                "started_at": serialize(c.started_at),
+                            }
+                            for c in station_1283_rows
+                            if str(c.provider_call_id or "").strip() not in cdr
+                        ][:20]
                     except Exception as exc:
                         provider["error"] = repr(exc)
                         provider["traceback"] = traceback.format_exc()
@@ -527,7 +349,7 @@ jobs:
                             pass
                     result["provider"] = provider
 
-                    # Backend journal for today
+                    # Journal evidence for reassignment today.
                     journal = {"available": False}
                     try:
                         proc = subprocess.run(
@@ -546,36 +368,34 @@ jobs:
                             timeout=30,
                         )
                         lines = (proc.stdout or "").splitlines()
+                        reassign_lines = [line for line in lines if "Reassigning CallLog" in line]
+                        reassign_tuples = collections.Counter()
+                        for line in reassign_lines:
+                            m = re.search(
+                                r"Reassigning CallLog ID=(\d+) from Employee ID=(\d+) to (\d+)",
+                                line,
+                            )
+                            if m:
+                                reassign_tuples[(int(m.group(2)), int(m.group(3)))] += 1
                         journal["available"] = proc.returncode == 0
                         journal["total_lines"] = len(lines)
-                        patterns = {
-                            "event_ingested": "[DOOCTI CALL EVENT INGESTED]",
-                            "cdr_created": "[DOOCTI CDR] Created",
-                            "cdr_updated": "[DOOCTI CDR] Updated",
-                            "agent_unresolved": "Agent identity could not be resolved",
-                            "ghost_ignored": "Ignored ghost/invalid",
-                            "http_ivr_calls": "/api/ivr/calls",
-                            "doocti_call_post": "/api/doocti/call",
-                        }
-                        journal["counts"] = {
-                            name: sum(1 for line in lines if token_str in line)
-                            for name, token_str in patterns.items()
-                        }
-                        lower_terms = ["1283", "dharsh", "darsh"]
-                        journal["matching_lines"] = [
-                            line[:1000]
-                            for line in lines
-                            if any(term in line.lower() for term in lower_terms)
-                        ][-300:]
-                        journal["doocti_error_lines"] = [
-                            line[:1000]
-                            for line in lines
-                            if "doocti" in line.lower()
-                            and any(tok in line for tok in ("ERROR", "Exception", "Traceback", "Failed", "WARNING", "CRITICAL"))
-                        ][-200:]
-                        journal["last_20_doocti_lines"] = [
-                            line[:1000] for line in lines if "doocti" in line.lower()
-                        ][-20:]
+                        journal["reassign_count"] = len(reassign_lines)
+                        journal["reassign_from_to_counts"] = [
+                            {"from_employee_id": k[0], "to_employee_id": k[1], "count": v}
+                            for k, v in reassign_tuples.most_common()
+                        ]
+                        journal["first_reassign_line"] = reassign_lines[0][:1200] if reassign_lines else None
+                        journal["last_reassign_line"] = reassign_lines[-1][:1200] if reassign_lines else None
+                        journal["reassign_lines"] = [line[:1200] for line in reassign_lines]
+                        journal["station_113_payload_lines"] = sum(
+                            1 for line in lines if "'station': '113'" in line
+                        )
+                        journal["station_1283_payload_lines"] = sum(
+                            1 for line in lines if "'station': '1283'" in line
+                        )
+                        journal["itsales_lines"] = sum(
+                            1 for line in lines if "itsales@chnindia.com" in line
+                        )
                     except Exception as exc:
                         journal["error"] = repr(exc)
                     result["journal"] = journal
@@ -614,7 +434,7 @@ jobs:
             main()
             PY
 
-            printf '%s\n' 'import wacrm_dharshini_inspect' > "$SITE/zz_wacrm_dharshini_inspect.pth"
+            printf '%s\n' 'import wacrm_dharshini_detail' > "$SITE/zz_wacrm_dharshini_detail.pth"
 
             echo "=== DEPLOY AS ROOT (hook runs during backend import) ==="
             sudo -n /usr/local/sbin/wacrm-deploy 2>&1 | tail -60 || true
@@ -625,8 +445,8 @@ jobs:
               fi
               sleep 2
             done
-            chmod 644 "$RESULT" "$ERROR" "$STATUS" 2>/dev/null || true
-            rm -f "$SITE/zz_wacrm_dharshini_inspect.pth" "$SITE/wacrm_dharshini_inspect.py"
+            chmod 644 "$RESULT" "$ERROR" "$STATUS" "/tmp/wacrm_dharshini_detail_v3_ssh.log" 2>/dev/null || true
+            rm -f "$SITE/zz_wacrm_dharshini_detail.pth" "$SITE/wacrm_dharshini_detail.py"
             echo "=== STATUS ==="
             cat "$STATUS" 2>&1 || true
             echo ""
@@ -637,7 +457,6 @@ jobs:
             wc -c "$RESULT" 2>&1 || true
             echo "=== SERVICE ==="
             systemctl is-active wacrm-backend 2>&1 || true
-            chmod 644 "$LOG" 2>/dev/null || true
 
       - name: Download result
         env:
@@ -648,10 +467,10 @@ jobs:
           printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
           ssh-keyscan -p 22 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_v2.json 2>/dev/null" > dharshini_result.json || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_v2_error.txt 2>/dev/null" > dharshini_error.txt || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_v2_status.txt 2>/dev/null" > dharshini_status.txt || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_v2_ssh.log 2>/dev/null" > dharshini_ssh_raw.log || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_detail_v3.json 2>/dev/null" > dharshini_result.json || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_detail_v3_error.txt 2>/dev/null" > dharshini_error.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_detail_v3_status.txt 2>/dev/null" > dharshini_status.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_detail_v3_ssh.log 2>/dev/null" > dharshini_ssh_raw.log || true
           test -s dharshini_result.json || echo '{}' > dharshini_result.json
           sed -E 's/(password|token|secret|api[_-]?key)([=:])[^ ]+/\1\2<redacted>/Ig' dharshini_ssh_raw.log > dharshini_ssh.log || true
           rm -f dharshini_ssh_raw.log
@@ -663,5 +482,5 @@ jobs:
           git checkout -B ops/dharshini-calllog-result
           git add dharshini_result.json dharshini_error.txt dharshini_status.txt
           git add -f dharshini_ssh.log
-          git commit -m "ops: dharshini call log inspection result [skip ci]" || true
+          git commit -m "ops: dharshini call log detail inspection result [skip ci]" || true
           git push --force origin ops/dharshini-calllog-result
