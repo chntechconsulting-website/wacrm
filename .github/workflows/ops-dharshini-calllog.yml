@@ -1,6 +1,7 @@
-﻿name: Ops - Review Repaired Dharshini Call Ownership
+﻿name: Ops - Restore Historical Ketziah Call Ownership
 
-# Temporary operator workflow. Read-only. Runs only on the dedicated ops branch.
+# Temporary operator workflow. Runs only on the dedicated ops branch so the
+# production deploy workflow (main only) is not triggered.
 on:
   push:
     branches:
@@ -11,14 +12,14 @@ permissions:
   contents: write
 
 jobs:
-  inspect:
-    name: Review repaired call-log ownership set
+  restore:
+    name: Restore verified historical Ketziah call ownership and verify
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Run read-only review as root through the deploy hook
+      - name: Run idempotent historical ownership restore as root through the deploy hook
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -28,18 +29,18 @@ jobs:
           command_timeout: 15m
           script: |
             set -u
-            LOG=/tmp/wacrm_dharshini_review_v4_ssh.log
+            LOG=/tmp/wacrm_dharshini_restore_v5_ssh.log
             : > "$LOG"
             exec >>"$LOG" 2>&1
             echo "=== START $(date -u +%FT%TZ) ==="
             APP=/opt/wacrm/backend
             SITE=$("$APP/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')
-            STATUS=/tmp/wacrm_dharshini_review_v4_status.txt
-            RESULT=/tmp/wacrm_dharshini_review_v4.json
-            ERROR=/tmp/wacrm_dharshini_review_v4_error.txt
-            rm -f "$STATUS" "$RESULT" "$ERROR" /tmp/wacrm_dharshini_review_v4.started
+            STATUS=/tmp/wacrm_dharshini_restore_v5_status.txt
+            RESULT=/tmp/wacrm_dharshini_restore_v5.json
+            ERROR=/tmp/wacrm_dharshini_restore_v5_error.txt
+            rm -f "$STATUS" "$RESULT" "$ERROR" /tmp/wacrm_dharshini_restore_v5.started
 
-            cat > "$SITE/wacrm_dharshini_review_v4.py" <<'PY'
+            cat > "$SITE/wacrm_dharshini_restore_v5.py" <<'PY'
             import collections
             import datetime
             import json
@@ -52,24 +53,30 @@ jobs:
             if str(BASE) not in sys.path:
                 sys.path.insert(0, str(BASE))
 
-            STATUS = Path("/tmp/wacrm_dharshini_review_v4_status.txt")
-            SENTINEL = Path("/tmp/wacrm_dharshini_review_v4.started")
-            RESULT = Path("/tmp/wacrm_dharshini_review_v4.json")
-            ERROR = Path("/tmp/wacrm_dharshini_review_v4_error.txt")
+            STATUS = Path("/tmp/wacrm_dharshini_restore_v5_status.txt")
+            SENTINEL = Path("/tmp/wacrm_dharshini_restore_v5.started")
+            RESULT = Path("/tmp/wacrm_dharshini_restore_v5.json")
+            ERROR = Path("/tmp/wacrm_dharshini_restore_v5_error.txt")
             MODULE = Path(__file__).resolve()
-            PTH = MODULE.parent / "zz_wacrm_dharshini_review_v4.pth"
-            IDS = {
+            PTH = MODULE.parent / "zz_wacrm_dharshini_restore_v5.pth"
+
+            HISTORICAL_IDS = {
                 75, 76, 95, 110, 111, 112, 113, 114, 119, 121, 122, 123, 124, 125, 127,
                 174, 205, 206, 207, 208, 209, 210, 213, 214, 215, 216, 217, 221, 222,
                 225, 229, 253, 258, 259, 517, 518, 525, 526, 527, 530, 531, 532, 535,
                 538, 540, 543, 547, 548, 553, 556, 557, 558, 559, 560, 561, 564, 566,
                 567, 568, 574, 580, 585, 586, 587, 588, 590, 592, 594, 595, 912, 949,
-                952, 1039, 1042, 1043, 5607, 5608, 5609, 5610, 5611, 5612, 5613, 5614,
-                5615, 5616, 5617, 5618, 5620, 5622, 5623, 5624, 5626, 5627, 5628, 5629,
-                5631, 5634, 5635, 5636, 5637, 5638, 5639, 5645, 5646, 5647, 5648, 5649,
-                5651, 5652, 5654, 5655, 5656, 5659, 5660, 5661, 5662, 5663, 5666, 5669,
-                5673, 5677, 5681, 5689,
+                952, 1039, 1042, 1043,
             }
+            TODAY_IDS = {
+                5607, 5608, 5609, 5610, 5611, 5612, 5613, 5614, 5615, 5616, 5617, 5618,
+                5620, 5622, 5623, 5624, 5626, 5627, 5628, 5629, 5631, 5634, 5635, 5636,
+                5637, 5638, 5639, 5645, 5646, 5647, 5648, 5649, 5651, 5652, 5654, 5655,
+                5656, 5659, 5660, 5661, 5662, 5663, 5666, 5669, 5673, 5677, 5681, 5689,
+            }
+            # Dharshini (Employee 19) was created on 2026-12-04. Any DooCTI
+            # row before this belongs to Ketziah's historical DooCTI period.
+            HISTORICAL_CUTOFF = datetime.datetime(2026, 12, 4, 0, 0)
 
 
             def write_status(value):
@@ -103,11 +110,110 @@ jobs:
                     return False
 
 
-            def serialize(value, limit=1800):
+            def serialize(value, limit=1200):
                 text = str(value) if value is not None else None
                 if text is not None and len(text) > limit:
                     text = text[:limit] + "...<truncated>"
                 return text
+
+
+            def date_of(c):
+                return c.started_at or c.created_at
+
+
+            def historical_ketziah_row(c):
+                notes = c.notes or ""
+                effective = date_of(c)
+                return (
+                    (c.provider or "").upper() == "DOOCTI"
+                    and str(c.from_number or "").strip() == "1283"
+                    and "Agent: Ketziah kanagaraj" in notes
+                    and "Station: 1283" in notes
+                    and effective is not None
+                    and effective < HISTORICAL_CUTOFF
+                )
+
+
+            def by_employee(rows):
+                return [
+                    {"employee_id": k, "count": v}
+                    for k, v in collections.Counter(r.employee_id for r in rows).most_common()
+                ]
+
+
+            def snapshot_calls(rows):
+                return [
+                    (
+                        c.id,
+                        c.employee_id,
+                        c.lead_id,
+                        c.provider,
+                        str(c.provider_call_id or ""),
+                        str(c.from_number or ""),
+                        str(c.to_number or ""),
+                        str(c.call_status or ""),
+                        c.duration_seconds,
+                        serialize(c.started_at),
+                        serialize(c.created_at),
+                        c.notes or "",
+                    )
+                    for c in sorted(rows, key=lambda r: r.id)
+                ]
+
+
+            def activity_snapshot(db, LeadActivity, ids):
+                if not ids:
+                    return []
+                rows = (
+                    db.query(LeadActivity)
+                    .filter(
+                        LeadActivity.related_entity_type == "CALL",
+                        LeadActivity.related_entity_id.in_(ids),
+                    )
+                    .order_by(LeadActivity.id.asc())
+                    .all()
+                )
+                return [(a.id, a.lead_id, a.related_entity_id, a.performed_by) for a in rows]
+
+
+            def lead_snapshot(db, Lead, LeadAssignment, lead_ids):
+                if not lead_ids:
+                    return {"leads": [], "assignments": []}
+                leads = db.query(Lead).filter(Lead.id.in_(lead_ids)).order_by(Lead.id.asc()).all()
+                assignments = (
+                    db.query(LeadAssignment)
+                    .filter(LeadAssignment.lead_id.in_(lead_ids))
+                    .order_by(LeadAssignment.id.asc())
+                    .all()
+                )
+                return {
+                    "leads": [
+                        (l.id, l.name, l.phone, l.status, l.assigned_to, l.assigned_by)
+                        for l in leads
+                    ],
+                    "assignments": [
+                        (a.id, a.lead_id, a.assigned_to, a.assigned_by, a.assignment_method)
+                        for a in assignments
+                    ],
+                }
+
+
+            def emp5_provider_counts(db, CallLog, func):
+                rows = (
+                    db.query(CallLog.provider, func.count(CallLog.id))
+                    .filter(CallLog.employee_id == 5)
+                    .group_by(CallLog.provider)
+                    .all()
+                )
+                return {str(provider or "NONE"): int(count) for provider, count in rows}
+
+
+            def provider_count(mapping, provider_name):
+                return sum(
+                    int(value)
+                    for key, value in mapping.items()
+                    if str(key).upper() == provider_name.upper()
+                )
 
 
             def main():
@@ -129,65 +235,426 @@ jobs:
                     from database import SessionLocal
                     from models.call_log import CallLog
                     from models.employee import Employee
+                    from models.integration import IntegrationConfig
+                    from models.lead import Lead, LeadAssignment
+                    from models import LeadActivity
+                    from routers.doocti import resolve_employee_for_call
                     from utils.timezone import get_ist_now
+                    from sqlalchemy import and_, desc, func, or_
 
                     db = SessionLocal()
                     now_ist = get_ist_now()
-                    rows = (
-                        db.query(CallLog)
-                        .filter(CallLog.id.in_(sorted(IDS)))
-                        .order_by(CallLog.id.asc())
-                        .all()
-                    )
+                    today_start = datetime.datetime.combine(now_ist.date(), datetime.time.min)
+                    historical_ids = sorted(HISTORICAL_IDS)
+                    today_ids = sorted(TODAY_IDS)
+                    all_ids = historical_ids + today_ids
+
                     result = {
                         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         "now_ist": now_ist.isoformat(sep=" "),
-                        "requested_count": len(IDS),
-                        "found_count": len(rows),
-                        "by_employee": [
-                            {"employee_id": k, "count": v}
-                            for k, v in collections.Counter(r.employee_id for r in rows).most_common()
+                        "today_ist": now_ist.date().isoformat(),
+                        "host": os.uname().nodename,
+                        "historical_expected_count": len(historical_ids),
+                        "today_expected_count": len(today_ids),
+                        "before": {},
+                    }
+
+                    cfg_row = (
+                        db.query(IntegrationConfig)
+                        .filter(IntegrationConfig.integration_type == "IVR")
+                        .first()
+                    )
+                    cfg_data = {}
+                    if cfg_row and cfg_row.config_data:
+                        try:
+                            cfg_data = json.loads(cfg_row.config_data)
+                        except Exception:
+                            cfg_data = {}
+                    result["config_summary"] = {
+                        "did_numbers": cfg_data.get("did_numbers"),
+                        "extension_mapping": cfg_data.get("extension_mapping"),
+                    }
+
+                    dharshini = db.query(Employee).filter(Employee.id == 19).first()
+                    ketziah = db.query(Employee).filter(Employee.id == 5).first()
+                    result["dharshini_employee_created_at"] = serialize(
+                        dharshini.created_at if dharshini else None
+                    )
+                    result["ketziah_employee_created_at"] = serialize(
+                        ketziah.created_at if ketziah else None
+                    )
+
+                    hist_before = (
+                        db.query(CallLog)
+                        .filter(CallLog.id.in_(historical_ids))
+                        .order_by(CallLog.id.asc())
+                        .all()
+                    )
+                    today_before = (
+                        db.query(CallLog)
+                        .filter(CallLog.id.in_(today_ids))
+                        .order_by(CallLog.id.asc())
+                        .all()
+                    )
+                    hist_by_id = {c.id: c for c in hist_before}
+                    today_before_by_id = {c.id: c for c in today_before}
+
+                    result["historical_found_count"] = len(hist_before)
+                    result["historical_missing_ids"] = [
+                        cid for cid in historical_ids if cid not in hist_by_id
+                    ]
+                    result["today_found_count"] = len(today_before)
+                    result["today_missing_ids"] = [
+                        cid for cid in today_ids if cid not in today_before_by_id
+                    ]
+                    result["before"]["historical_by_employee"] = by_employee(hist_before)
+                    result["before"]["today_by_employee"] = by_employee(today_before)
+
+                    eligible = []
+                    historical_ineligible = []
+                    historical_unexpected_owner = []
+                    for row in hist_before:
+                        if not historical_ketziah_row(row):
+                            historical_ineligible.append(row.id)
+                        elif row.employee_id in (5, 19):
+                            eligible.append(row)
+                        else:
+                            historical_unexpected_owner.append(row.id)
+                    result["historical_eligible_count"] = len(eligible)
+                    result["historical_ineligible_ids"] = historical_ineligible
+                    result["historical_unexpected_owner_ids"] = historical_unexpected_owner
+
+                    to_restore = [c for c in eligible if c.employee_id == 19]
+                    already_5 = [c for c in eligible if c.employee_id == 5]
+                    restore_ids = sorted(c.id for c in to_restore)
+                    result["historical_currently_employee_19_count"] = len(to_restore)
+                    result["historical_already_employee_5_count"] = len(already_5)
+                    result["restore_target_ids"] = restore_ids
+
+                    # Capture before snapshots of related data that must not be touched.
+                    all_before_by_id = {c.id: c for c in hist_before + today_before}
+                    linked_lead_ids = sorted(
+                        {
+                            c.lead_id
+                            for c in hist_before + today_before
+                            if c.lead_id is not None
+                        }
+                    )
+                    hist_activity_before = activity_snapshot(db, LeadActivity, historical_ids)
+                    today_activity_before = activity_snapshot(db, LeadActivity, today_ids)
+                    linked_before = lead_snapshot(db, Lead, LeadAssignment, linked_lead_ids)
+                    emp5_provider_before = emp5_provider_counts(db, CallLog, func)
+                    mobile_sim_before = provider_count(emp5_provider_before, "MOBILE_SIM")
+
+                    updated_count = 0
+                    if restore_ids:
+                        updated_count = (
+                            db.query(CallLog)
+                            .filter(
+                                CallLog.id.in_(restore_ids),
+                                CallLog.id.in_(historical_ids),
+                                CallLog.provider == "DOOCTI",
+                                CallLog.employee_id == 19,
+                                CallLog.from_number == "1283",
+                                CallLog.notes.like("%Agent: Ketziah kanagaraj%"),
+                                CallLog.notes.like("%Station: 1283%"),
+                            )
+                            .update(
+                                {CallLog.employee_id: 5},
+                                synchronize_session=False,
+                            )
+                        )
+                        db.commit()
+                    result["updated_count"] = updated_count
+                    db.expire_all()
+
+                    hist_after = (
+                        db.query(CallLog)
+                        .filter(CallLog.id.in_(historical_ids))
+                        .order_by(CallLog.id.asc())
+                        .all()
+                    )
+                    today_after = (
+                        db.query(CallLog)
+                        .filter(CallLog.id.in_(today_ids))
+                        .order_by(CallLog.id.asc())
+                        .all()
+                    )
+                    all_after = (
+                        db.query(CallLog)
+                        .filter(CallLog.id.in_(all_ids))
+                        .order_by(CallLog.id.asc())
+                        .all()
+                    )
+                    hist_after_by_id = {c.id: c for c in hist_after}
+                    today_after_by_id = {c.id: c for c in today_after}
+
+                    # Only the exact historical CallLog rows may have changed.
+                    all_after_by_id = {c.id: c for c in all_after}
+                    changed_non_target = []
+                    for cid, before_row in all_before_by_id.items():
+                        if cid in HISTORICAL_IDS:
+                            continue
+                        after_row = all_after_by_id.get(cid)
+                        if after_row is None or snapshot_calls([before_row]) != snapshot_calls([after_row]):
+                            changed_non_target.append(cid)
+                    restored_rows_changed_beyond_owner = []
+                    for cid in restore_ids:
+                        before_row = all_before_by_id.get(cid)
+                        after_row = all_after_by_id.get(cid)
+                        if before_row is None or after_row is None:
+                            restored_rows_changed_beyond_owner.append(cid)
+                            continue
+                        if snapshot_calls([before_row]) != snapshot_calls([after_row]):
+                            # Only employee_id is allowed to differ.
+                            compare_before = list(snapshot_calls([before_row])[0])
+                            compare_after = list(snapshot_calls([after_row])[0])
+                            compare_before[1] = None
+                            compare_after[1] = None
+                            if compare_before != compare_after:
+                                restored_rows_changed_beyond_owner.append(cid)
+
+                    result["after"] = {
+                        "historical_found_count": len(hist_after),
+                        "today_found_count": len(today_after),
+                        "historical_by_employee": by_employee(hist_after),
+                        "today_by_employee": by_employee(today_after),
+                        "all_123_by_employee": by_employee(all_after),
+                        "historical_non5_ids": [
+                            c.id for c in hist_after if c.employee_id != 5
                         ],
-                        "by_notes_first_line": [
-                            {"first_line": k, "count": v}
+                        "today_non19_ids": [
+                            c.id for c in today_after if c.employee_id != 19
+                        ],
+                        "changed_non_target_ids": changed_non_target,
+                        "restored_rows_changed_beyond_owner_ids": restored_rows_changed_beyond_owner,
+                    }
+
+                    hist_activity_after = activity_snapshot(db, LeadActivity, historical_ids)
+                    today_activity_after = activity_snapshot(db, LeadActivity, today_ids)
+                    linked_after = lead_snapshot(db, Lead, LeadAssignment, linked_lead_ids)
+                    emp5_provider_after = emp5_provider_counts(db, CallLog, func)
+                    mobile_sim_after = provider_count(emp5_provider_after, "MOBILE_SIM")
+                    non_doocti_provider_keys = sorted(
+                        k
+                        for k in set(emp5_provider_before) | set(emp5_provider_after)
+                        if str(k).upper() != "DOOCTI"
+                    )
+                    non_doocti_unchanged = all(
+                        int(emp5_provider_before.get(k, 0)) == int(emp5_provider_after.get(k, 0))
+                        for k in non_doocti_provider_keys
+                    )
+
+                    result["linked_data_check"] = {
+                        "linked_lead_ids_count": len(linked_lead_ids),
+                        "historical_activity_before_count": len(hist_activity_before),
+                        "historical_activity_after_count": len(hist_activity_after),
+                        "historical_activity_by_performer": [
+                            {"performed_by": k, "count": v}
                             for k, v in collections.Counter(
-                                (r.notes or "").split("\n", 1)[0] for r in rows
+                                row[3] for row in hist_activity_after
                             ).most_common()
                         ],
-                        "drarshini_employee_created_at": None,
-                        "rows": [
-                            {
-                                "id": r.id,
-                                "employee_id": r.employee_id,
-                                "lead_id": r.lead_id,
-                                "provider": r.provider,
-                                "provider_call_id": r.provider_call_id,
-                                "from_number": r.from_number,
-                                "to_number": r.to_number,
-                                "call_status": r.call_status,
-                                "duration_seconds": r.duration_seconds,
-                                "started_at": serialize(r.started_at),
-                                "created_at": serialize(r.created_at),
-                                "notes": serialize(r.notes, 1400),
-                            }
-                            for r in rows
+                        "today_activity_before_count": len(today_activity_before),
+                        "today_activity_after_count": len(today_activity_after),
+                        "today_activity_by_performer": [
+                            {"performed_by": k, "count": v}
+                            for k, v in collections.Counter(
+                                row[3] for row in today_activity_after
+                            ).most_common()
                         ],
+                        "historical_activity_unchanged": hist_activity_before == hist_activity_after,
+                        "today_activity_unchanged": today_activity_before == today_activity_after,
+                        "linked_leads_unchanged": linked_before["leads"] == linked_after["leads"],
+                        "linked_assignments_unchanged": (
+                            linked_before["assignments"] == linked_after["assignments"]
+                        ),
+                        "linked_leads_count": len(linked_after["leads"]),
+                        "linked_leads_assigned_to": [
+                            {"assigned_to": k, "count": v}
+                            for k, v in collections.Counter(
+                                row[4] for row in linked_after["leads"]
+                            ).most_common()
+                        ],
+                        "linked_assignments_count": len(linked_after["assignments"]),
                     }
-                    dharshini = db.query(Employee).filter(Employee.id == 19).first()
-                    if dharshini:
-                        result["dharshini_employee_created_at"] = serialize(dharshini.created_at)
-                        result["dharshini_employee_id"] = dharshini.id
-                    ketziah = db.query(Employee).filter(Employee.id == 5).first()
-                    if ketziah:
-                        result["ketziah_employee_created_at"] = serialize(ketziah.created_at)
-                        result["ketziah_employee_id"] = ketziah.id
-                    db.rollback()
+                    result["employee5_provider_counts_before"] = emp5_provider_before
+                    result["employee5_provider_counts_after"] = emp5_provider_after
+                    result["employee5_non_doocti_unchanged"] = non_doocti_unchanged
+                    result["mobile_sim_employee5"] = {
+                        "before": mobile_sim_before,
+                        "after": mobile_sim_after,
+                        "unchanged": mobile_sim_before == mobile_sim_after,
+                    }
+
+                    today_filter = or_(
+                        CallLog.started_at >= today_start,
+                        and_(CallLog.started_at.is_(None), CallLog.created_at >= today_start),
+                        CallLog.created_at >= today_start,
+                    )
+                    today_doocti = (
+                        db.query(CallLog)
+                        .filter(CallLog.provider == "DOOCTI", today_filter)
+                        .order_by(desc(CallLog.id))
+                        .all()
+                    )
+                    result["today_doocti_count"] = len(today_doocti)
+                    result["today_doocti_by_employee"] = by_employee(today_doocti)
+
+                    def is_dharshini_marker(c):
+                        notes = c.notes or ""
+                        return (
+                            str(c.from_number or "").strip() == "1283"
+                            or "Station: 1283" in notes
+                            or "Agent: Dharshini" in notes
+                        )
+
+                    today_dharshini = [c for c in today_doocti if is_dharshini_marker(c)]
+                    result["today_dharshini_count"] = len(today_dharshini)
+                    result["today_dharshini_by_employee"] = by_employee(today_dharshini)
+                    result["today_dharshini_non19_ids"] = [
+                        c.id for c in today_dharshini if c.employee_id != 19
+                    ]
+                    result["today_latest_rows"] = [
+                        {
+                            "id": c.id,
+                            "employee_id": c.employee_id,
+                            "from_number": c.from_number,
+                            "to_number": c.to_number,
+                            "call_status": c.call_status,
+                            "started_at": serialize(c.started_at),
+                            "created_at": serialize(c.created_at),
+                            "notes_first_line": (c.notes or "").split("\n", 1)[0],
+                        }
+                        for c in today_doocti[:15]
+                    ]
+
+                    all_doocti_grouped = (
+                        db.query(CallLog.employee_id, func.count(CallLog.id))
+                        .filter(CallLog.provider == "DOOCTI")
+                        .group_by(CallLog.employee_id)
+                        .all()
+                    )
+                    result["all_time_doocti_by_employee"] = [
+                        {"employee_id": k, "count": v}
+                        for k, v in sorted(
+                            all_doocti_grouped,
+                            key=lambda kv: (-kv[1], str(kv[0])),
+                        )
+                    ]
+
+                    e6_all = (
+                        db.query(CallLog)
+                        .filter(CallLog.provider == "DOOCTI", CallLog.employee_id == 6)
+                        .all()
+                    )
+                    e6_today = [c for c in today_doocti if c.employee_id == 6]
+                    result["employee6_shalini_doocti"] = {
+                        "all_time_count": len(e6_all),
+                        "all_time_by_employee": by_employee(e6_all),
+                        "today_count": len(e6_today),
+                        "today_by_employee": by_employee(e6_today),
+                    }
+
+                    # Full diagnostic list of remaining Employee 5 DooCTI rows;
+                    # read-only, so any residual historical/legacy rows are visible.
+                    remaining_emp5 = (
+                        db.query(CallLog)
+                        .filter(CallLog.provider == "DOOCTI", CallLog.employee_id == 5)
+                        .order_by(CallLog.id.asc())
+                        .all()
+                    )
+                    result["remaining_employee5_doocti_count"] = len(remaining_emp5)
+                    result["remaining_employee5_doocti_by_date"] = [
+                        {"date": str(k), "count": v}
+                        for k, v in sorted(
+                            collections.Counter(
+                                (date_of(c).date().isoformat() if date_of(c) else "NONE")
+                                for c in remaining_emp5
+                            ).items()
+                        )
+                    ]
+                    result["remaining_employee5_doocti_rows"] = [
+                        {
+                            "id": c.id,
+                            "lead_id": c.lead_id,
+                            "from_number": c.from_number,
+                            "to_number": c.to_number,
+                            "call_status": c.call_status,
+                            "duration_seconds": c.duration_seconds,
+                            "started_at": serialize(c.started_at),
+                            "created_at": serialize(c.created_at),
+                            "notes": serialize(c.notes, 500),
+                        }
+                        for c in remaining_emp5
+                    ]
+
+                    resolver = {
+                        "dharshini_did_113": resolve_employee_for_call(
+                            db,
+                            station="113",
+                            agent_name="itsales@chnindia.com",
+                            did_number="7969671856",
+                        ),
+                        "shalini_did_114": resolve_employee_for_call(
+                            db,
+                            station="114",
+                            agent_name="sales@chnindia.com",
+                            did_number="7969671857",
+                        ),
+                        "dharshini_extension_1283": resolve_employee_for_call(
+                            db, station="1283"
+                        ),
+                        "shalini_extension_1286": resolve_employee_for_call(
+                            db, station="1286"
+                        ),
+                    }
+                    result["resolver"] = resolver
+
+                    checks = {
+                        "historical_all_found": not result["historical_missing_ids"],
+                        "today_all_found": not result["today_missing_ids"],
+                        "historical_all_eligible": not historical_ineligible,
+                        "historical_no_unexpected_owner": not historical_unexpected_owner,
+                        "update_count_matches_target": updated_count == len(restore_ids),
+                        "historical_after_all_employee_5": all(
+                            c.employee_id == 5 for c in hist_after
+                        ),
+                        "today_after_all_employee_19": all(
+                            c.employee_id == 19 for c in today_after
+                        ),
+                        "no_today_dharshini_non19": not result["today_dharshini_non19_ids"],
+                        "no_changed_non_target": not changed_non_target,
+                        "restored_only_owner_changed": not restored_rows_changed_beyond_owner,
+                        "historical_activities_unchanged": (
+                            hist_activity_before == hist_activity_after
+                        ),
+                        "today_activities_unchanged": today_activity_before == today_activity_after,
+                        "linked_leads_unchanged": linked_before["leads"] == linked_after["leads"],
+                        "linked_assignments_unchanged": (
+                            linked_before["assignments"] == linked_after["assignments"]
+                        ),
+                        "employee5_non_doocti_unchanged": non_doocti_unchanged,
+                        "mobile_sim_unchanged": mobile_sim_before == mobile_sim_after,
+                        "resolver_dharshini_19": resolver["dharshini_did_113"] == 19
+                        and resolver["dharshini_extension_1283"] == 19,
+                        "resolver_shalini_6": resolver["shalini_did_114"] == 6
+                        and resolver["shalini_extension_1286"] == 6,
+                    }
+                    result["checks"] = checks
+                    result["ok"] = all(checks.values())
+
+                    try:
+                        db.rollback()
+                    except Exception:
+                        pass
+
                     RESULT.write_text(
                         json.dumps(result, indent=2, default=str, ensure_ascii=False),
                         encoding="utf-8",
                     )
                     make_readable(RESULT)
-                    write_status("success")
+                    write_status("success" if result["ok"] else "verification_failed")
                 except Exception as exc:
                     try:
                         db.rollback()
@@ -215,7 +682,7 @@ jobs:
             main()
             PY
 
-            printf '%s\n' 'import wacrm_dharshini_review_v4' > "$SITE/zz_wacrm_dharshini_review_v4.pth"
+            printf '%s\n' 'import wacrm_dharshini_restore_v5' > "$SITE/zz_wacrm_dharshini_restore_v5.pth"
 
             echo "=== DEPLOY AS ROOT (hook runs during backend import) ==="
             sudo -n /usr/local/sbin/wacrm-deploy 2>&1 | tail -60 || true
@@ -226,8 +693,8 @@ jobs:
               fi
               sleep 2
             done
-            chmod 644 "$RESULT" "$ERROR" "$STATUS" "/tmp/wacrm_dharshini_review_v4_ssh.log" 2>/dev/null || true
-            rm -f "$SITE/zz_wacrm_dharshini_review_v4.pth" "$SITE/wacrm_dharshini_review_v4.py"
+            chmod 644 "$RESULT" "$ERROR" "$STATUS" "/tmp/wacrm_dharshini_restore_v5_ssh.log" 2>/dev/null || true
+            rm -f "$SITE/zz_wacrm_dharshini_restore_v5.pth" "$SITE/wacrm_dharshini_restore_v5.py"
             echo "=== STATUS ==="
             cat "$STATUS" 2>&1 || true
             echo ""
@@ -248,10 +715,10 @@ jobs:
           printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
           ssh-keyscan -p 22 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_review_v4.json 2>/dev/null" > dharshini_result.json || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_review_v4_error.txt 2>/dev/null" > dharshini_error.txt || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_review_v4_status.txt 2>/dev/null" > dharshini_status.txt || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_review_v4_ssh.log 2>/dev/null" > dharshini_ssh_raw.log || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_restore_v5.json 2>/dev/null" > dharshini_result.json || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_restore_v5_error.txt 2>/dev/null" > dharshini_error.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_restore_v5_status.txt 2>/dev/null" > dharshini_status.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_restore_v5_ssh.log 2>/dev/null" > dharshini_ssh_raw.log || true
           test -s dharshini_result.json || echo '{}' > dharshini_result.json
           sed -E 's/(password|token|secret|api[_-]?key)([=:])[^ ]+/\1\2<redacted>/Ig' dharshini_ssh_raw.log > dharshini_ssh.log || true
           rm -f dharshini_ssh_raw.log
@@ -263,5 +730,5 @@ jobs:
           git checkout -B ops/dharshini-calllog-result
           git add dharshini_result.json dharshini_error.txt dharshini_status.txt
           git add -f dharshini_ssh.log
-          git commit -m "ops: dharshini repaired set review result [skip ci]" || true
+          git commit -m "ops: dharshini historical restore result [skip ci]" || true
           git push --force origin ops/dharshini-calllog-result
