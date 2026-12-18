@@ -1,0 +1,72 @@
+=== START 2026-12-18T09:21:06Z ===
+=== DEPLOY AS ROOT (hook runs during backend import) ===
+dist/assets/WhatsAppChatPanel-C8d91mCO.js               10.73 kB │ gzip:     3.61 kB
+dist/assets/PartnerDetailPage-DMtEk8RI.js               11.41 kB │ gzip:     3.18 kB
+dist/assets/CustomerPurchasesPage-DN-gXgUH.js           11.48 kB │ gzip:     2.97 kB
+dist/assets/LeadsPage-CjsCYXGO.js                       11.74 kB │ gzip:     3.85 kB
+dist/assets/NotificationsPage-Cu4V7_ei.js               12.87 kB │ gzip:     3.76 kB
+dist/assets/Login-1KsIBNzm.js                           13.06 kB │ gzip:     3.81 kB
+dist/assets/CompaniesPage-BUYtBw9e.js                   13.21 kB │ gzip:     3.48 kB
+dist/assets/SupportInteractionTimeline-CfRZzMRW.js      14.46 kB │ gzip:     3.98 kB
+dist/assets/RefundsPage-gKUHnaUI.js                     14.51 kB │ gzip:     3.65 kB
+dist/assets/Customers-DWOAR60T.js                       15.97 kB │ gzip:     4.36 kB
+dist/assets/BdDocumentSignPage-CQjr9NPo.js              16.82 kB │ gzip:     4.37 kB
+dist/assets/IntegrationSettingsPage-BzMqrwJZ.js         17.88 kB │ gzip:     5.15 kB
+dist/assets/SubscriptionsPage-D-Rwq1cD.js               18.18 kB │ gzip:     4.12 kB
+dist/assets/EmployeeDetailPage-DFLl1Chl.js              18.91 kB │ gzip:     4.15 kB
+dist/assets/FollowupsPage-CS0fZWPN.js                   19.39 kB │ gzip:     4.99 kB
+dist/assets/SupportManagerPage-D5U9X3Ap.js              20.52 kB │ gzip:     4.68 kB
+dist/assets/MetaIntegrationPage-dCCrgHp_.js             21.20 kB │ gzip:     5.08 kB
+dist/assets/WhatsAppAdLeadsPage-DdUtPJFk.js             23.07 kB │ gzip:     5.74 kB
+dist/assets/PaymentsPage-DUJ_1Onz.js                    23.14 kB │ gzip:     4.53 kB
+dist/assets/BrochureDownloadPeoplePage-C7Myitmy.js      23.29 kB │ gzip:     5.74 kB
+dist/assets/WhatsAppConnectionPage-Cy1XUN6I.js          24.16 kB │ gzip:     6.78 kB
+dist/assets/IVRCallModal-CH2bRejO.js                    25.12 kB │ gzip:     6.06 kB
+dist/assets/SupportQueuePage-CleyOHqR.js                28.13 kB │ gzip:     6.76 kB
+dist/assets/SettingsPage-CgTPtqKf.js                    28.46 kB │ gzip:     6.02 kB
+dist/assets/InvoicesPage-D1m8pMPO.js                    31.52 kB │ gzip:     6.35 kB
+dist/assets/OnboardingPage-U5IGZXIz.js                  33.08 kB │ gzip:     8.89 kB
+dist/assets/FinanceQueuePage-Ch0hN9hD.js                35.55 kB │ gzip:     8.58 kB
+dist/assets/EmployeeMonitoring-C8boGYAP.js              36.38 kB │ gzip:     7.33 kB
+dist/assets/AdminPanelPage-BokmJfh2.js                  36.90 kB │ gzip:     8.82 kB
+dist/assets/CreateLeadPage-T80Swdii.js                  40.05 kB │ gzip:     9.43 kB
+dist/assets/WAQuotesPage-D4hSji_a.js                    41.87 kB │ gzip:    10.06 kB
+dist/assets/ProfilePage-B7Py2YjB.js                     45.68 kB │ gzip:    13.55 kB
+dist/assets/CallLogsPage-BRc3RHCA.js                    47.00 kB │ gzip:    13.12 kB
+dist/assets/SupportAssignedLeadsPage-WJAoHC1-.js        47.05 kB │ gzip:    10.62 kB
+dist/assets/TeamInsightsPage-C63hL5c8.js                51.75 kB │ gzip:    11.04 kB
+dist/assets/InternalChatPage-6tv9aXJd.js                52.82 kB │ gzip:    13.94 kB
+dist/assets/IntegrationsPage-Cce0FofG.js                53.28 kB │ gzip:    10.90 kB
+dist/assets/QuotationModal-_SAEbzdT.js                  65.17 kB │ gzip:    17.41 kB
+dist/assets/UsersRolesPage-BUDJYwqe.js                  68.54 kB │ gzip:    13.05 kB
+dist/assets/ReportsPage-BbmICWNO.js                     82.80 kB │ gzip:    16.91 kB
+dist/assets/DashboardPage-BhIuONcn.js                   97.39 kB │ gzip:    19.20 kB
+dist/assets/Leads-BqgtnR0l.js                          210.16 kB │ gzip:    44.78 kB
+dist/assets/main-CmPaYpIv.js                           249.41 kB │ gzip:    66.62 kB
+dist/assets/admin-DvU7-OU8.js                          269.29 kB │ gzip:    54.58 kB
+dist/assets/x-BZyqfMjC.js                              321.03 kB │ gzip:   104.94 kB
+dist/assets/quotationTerms-DF7-QWes.js                 325.90 kB │ gzip:   242.99 kB
+dist/assets/quotationPdf-6Z_7CPoS.js                 4,449.79 kB │ gzip: 2,657.42 kB
+
+[plugin builtin:vite-reporter] 
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 778ms
+[4/5] Checking backend...
+Backend import OK
+[5/5] Restarting backend...
+==================================
+WaCRM deployment successful!
+==================================
+=== STATUS ===
+2026-12-18T09:21:13.336030+00:00 success
+
+=== ERROR ===
+cat: /tmp/wacrm_dharshini_finalcheck_v6_error.txt: No such file or directory
+
+=== RESULT SIZE ===
+25462 /tmp/wacrm_dharshini_finalcheck_v6.json
+=== SERVICE ===
+active

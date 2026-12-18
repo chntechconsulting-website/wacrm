@@ -1,0 +1,828 @@
+{
+  "generated_at_utc": "2026-12-18T09:21:13.088697+00:00",
+  "now_ist": "2026-12-18 14:51:13.088677",
+  "today_ist": "2026-12-18",
+  "host": "server.wapluscrm.com",
+  "restored_historical_count": 75,
+  "restored_historical_by_employee": [
+    {
+      "employee_id": 5,
+      "count": 75
+    }
+  ],
+  "restored_historical_wrong_ids": [],
+  "original_today_48_by_employee": [
+    {
+      "employee_id": 19,
+      "count": 48
+    }
+  ],
+  "original_today_48_wrong_ids": [],
+  "today_doocti_count": 89,
+  "today_doocti_by_employee": [
+    {
+      "employee_id": 19,
+      "count": 60
+    },
+    {
+      "employee_id": 6,
+      "count": 29
+    }
+  ],
+  "today_dharshini_count": 60,
+  "today_dharshini_by_employee": [
+    {
+      "employee_id": 19,
+      "count": 60
+    }
+  ],
+  "today_dharshini_non19_ids": [],
+  "today_latest_rows": [
+    {
+      "id": 5700,
+      "employee_id": 19,
+      "from_number": "1283",
+      "to_number": "9840318478",
+      "call_status": "COMPLETED",
+      "started_at": "2026-12-18 14:31:27",
+      "created_at": "2026-12-18 14:31:41",
+      "notes_first_line": "Agent: Dharshini | Station: 1283 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5699,
+      "employee_id": 19,
+      "from_number": "1283",
+      "to_number": "9751261302",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 14:31:05",
+      "created_at": "2026-12-18 14:31:17",
+      "notes_first_line": "Agent: Dharshini | Station: 1283 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5698,
+      "employee_id": 19,
+      "from_number": "1283",
+      "to_number": "9941048844",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 14:29:47",
+      "created_at": "2026-12-18 14:30:03",
+      "notes_first_line": "Agent: Dharshini | Station: 1283 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5697,
+      "employee_id": 19,
+      "from_number": "1283",
+      "to_number": "9043660221",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 14:27:17",
+      "created_at": "2026-12-18 14:27:19",
+      "notes_first_line": "Agent: Dharshini | Station: 1283 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5696,
+      "employee_id": 19,
+      "from_number": "1283",
+      "to_number": "9965797838",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 14:27:03",
+      "created_at": "2026-12-18 14:27:09",
+      "notes_first_line": "Agent: Dharshini | Station: 1283 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5694,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "9363390289",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 12:48:35",
+      "created_at": "2026-12-18 12:48:44",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5693,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "9363390289",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 12:47:41",
+      "created_at": "2026-12-18 12:48:00",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5692,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "9363390289",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 12:47:02",
+      "created_at": "2026-12-18 12:47:23",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5691,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "9363390289",
+      "call_status": "COMPLETED",
+      "started_at": "2026-12-18 12:46:23",
+      "created_at": "2026-12-18 12:46:43",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5690,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "9363390289",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 12:45:19",
+      "created_at": "2026-12-18 12:45:59",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5689,
+      "employee_id": 19,
+      "from_number": "1283",
+      "to_number": "8940141295",
+      "call_status": "COMPLETED",
+      "started_at": "2026-12-18 12:44:40",
+      "created_at": "2026-12-18 12:45:03",
+      "notes_first_line": "Agent: Dharshini | Station: 1283 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5688,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "9342501185",
+      "call_status": "COMPLETED",
+      "started_at": "2026-12-18 12:42:09",
+      "created_at": "2026-12-18 12:43:20",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5687,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "9835118634",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 12:41:27",
+      "created_at": "2026-12-18 12:41:54",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5686,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "9159555299",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 12:40:42",
+      "created_at": "2026-12-18 12:41:08",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5685,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "7373735219",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 12:35:14",
+      "created_at": "2026-12-18 12:35:40",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5684,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "9962113677",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 12:34:23",
+      "created_at": "2026-12-18 12:34:55",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5683,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "8438970374",
+      "call_status": "COMPLETED",
+      "started_at": "2026-12-18 12:30:12",
+      "created_at": "2026-12-18 12:30:45",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5682,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "8903607146",
+      "call_status": "NO_ANSWER",
+      "started_at": "2026-12-18 12:26:38",
+      "created_at": "2026-12-18 12:27:14",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5681,
+      "employee_id": 19,
+      "from_number": "1283",
+      "to_number": "9500438058",
+      "call_status": "COMPLETED",
+      "started_at": "2026-12-18 12:26:08",
+      "created_at": "2026-12-18 12:26:25",
+      "notes_first_line": "Agent: Dharshini | Station: 1283 | DooCTI Status: ENDED"
+    },
+    {
+      "id": 5680,
+      "employee_id": 6,
+      "from_number": "1286",
+      "to_number": "7708755634",
+      "call_status": "COMPLETED",
+      "started_at": "2026-12-18 12:25:18",
+      "created_at": "2026-12-18 12:25:49",
+      "notes_first_line": "Agent: Shalini Arjunan | Station: 1286 | DooCTI Status: ENDED"
+    }
+  ],
+  "resolver": {
+    "dharshini_did_113": 19,
+    "shalini_did_114": 6,
+    "dharshini_extension_1283": 19,
+    "shalini_extension_1286": 6
+  },
+  "employee6_shalini_doocti": {
+    "all_time_count": 1475,
+    "today_count": 29,
+    "today_by_employee": [
+      {
+        "employee_id": 6,
+        "count": 29
+      }
+    ]
+  },
+  "employee5_non_doocti_counts": {
+    "MOBILE_SIM": 1475
+  },
+  "post_dec4_emp5_doocti_count": 14,
+  "post_dec4_emp5_rows": [
+    {
+      "call": {
+        "id": 2745,
+        "lead_id": 8440,
+        "from_number": "9787979757",
+        "to_number": "7969659985",
+        "call_status": "MISSED",
+        "duration_seconds": 0,
+        "started_at": "2026-12-08 15:17:52",
+        "created_at": "2026-12-08 15:18:01",
+        "notes": "Agent: itsales@chnindia.com | DID: 7969659985 | DooCTI Status: Failed"
+      },
+      "lead": {
+        "id": 8440,
+        "name": "Call Lead (9787979757)",
+        "phone": "9787979757",
+        "source": "DOOCTI",
+        "status": "NEW LEAD",
+        "assigned_to": 5,
+        "assigned_by": 5,
+        "created_at": "2026-12-08 15:18:01"
+      },
+      "lead_assignments": [],
+      "call_activities": [
+        {
+          "id": 13716,
+          "lead_id": 8440,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-08 09:48:01",
+          "description": "DooCTI call logged: Status=Failed (MISSED), Duration=0s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 3238,
+        "lead_id": 7468,
+        "from_number": "8056648732",
+        "to_number": "7969659985",
+        "call_status": "MISSED",
+        "duration_seconds": 0,
+        "started_at": "2026-12-09 18:29:26",
+        "created_at": "2026-12-09 18:31:04",
+        "notes": "Agent: itsales@chnindia.com | DID: 7969659985 | DooCTI Status: Failed"
+      },
+      "lead": {
+        "id": 7468,
+        "name": "HARI PRASTH",
+        "phone": "80566 48732",
+        "source": "EXCEL",
+        "status": "ASSIGNED",
+        "assigned_to": 4,
+        "assigned_by": 4,
+        "created_at": "2026-11-26 12:27:22"
+      },
+      "lead_assignments": [
+        {
+          "id": 3243,
+          "assigned_to": 4,
+          "assigned_by": 4,
+          "assigned_at": "2026-11-26 12:27:20",
+          "assignment_method": "EXCEL_IMPORT",
+          "notes": "Assigned to the importing employee during Excel import"
+        }
+      ],
+      "call_activities": [
+        {
+          "id": 14350,
+          "lead_id": 7468,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-09 13:01:04",
+          "description": "DooCTI call logged: Status=Failed (MISSED), Duration=0s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 3631,
+        "lead_id": 7770,
+        "from_number": "9585064040",
+        "to_number": "7969659985",
+        "call_status": "MISSED",
+        "duration_seconds": 0,
+        "started_at": "2026-12-11 13:04:52",
+        "created_at": "2026-12-11 13:05:15",
+        "notes": "Agent: itsales@chnindia.com | DID: 7969659985 | DooCTI Status: Failed"
+      },
+      "lead": {
+        "id": 7770,
+        "name": "attend ai",
+        "phone": "95850 64040",
+        "source": "EXCEL",
+        "status": "ASSIGNED",
+        "assigned_to": 4,
+        "assigned_by": 4,
+        "created_at": "2026-11-26 12:27:23"
+      },
+      "lead_assignments": [
+        {
+          "id": 3545,
+          "assigned_to": 4,
+          "assigned_by": 4,
+          "assigned_at": "2026-11-26 12:27:20",
+          "assignment_method": "EXCEL_IMPORT",
+          "notes": "Assigned to the importing employee during Excel import"
+        }
+      ],
+      "call_activities": [
+        {
+          "id": 14871,
+          "lead_id": 7770,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-11 07:35:15",
+          "description": "DooCTI call logged: Status=Failed (MISSED), Duration=0s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 4234,
+        "lead_id": 7667,
+        "from_number": "8056636309",
+        "to_number": "7969659985",
+        "call_status": "MISSED",
+        "duration_seconds": 0,
+        "started_at": "2026-12-14 15:58:21",
+        "created_at": "2026-12-14 15:58:26",
+        "notes": "Agent: itsales@chnindia.com | DID: 7969659985 | DooCTI Status: Failed"
+      },
+      "lead": {
+        "id": 7667,
+        "name": "BIO -METRIC OWN SOFTWARE STUDENT MANAGAEMNT - NAMAKAL",
+        "phone": "80566 36309",
+        "source": "EXCEL",
+        "status": "ASSIGNED",
+        "assigned_to": 4,
+        "assigned_by": 4,
+        "created_at": "2026-11-26 12:27:22"
+      },
+      "lead_assignments": [
+        {
+          "id": 3442,
+          "assigned_to": 4,
+          "assigned_by": 4,
+          "assigned_at": "2026-11-26 12:27:20",
+          "assignment_method": "EXCEL_IMPORT",
+          "notes": "Assigned to the importing employee during Excel import"
+        }
+      ],
+      "call_activities": [
+        {
+          "id": 15647,
+          "lead_id": 7667,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-14 10:28:26",
+          "description": "DooCTI call logged: Status=Failed (MISSED), Duration=0s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 4281,
+        "lead_id": 7752,
+        "from_number": "8220299530",
+        "to_number": "7969659985",
+        "call_status": "MISSED",
+        "duration_seconds": 0,
+        "started_at": "2026-12-14 16:56:04",
+        "created_at": "2026-12-14 16:56:06",
+        "notes": "Agent: itsales@chnindia.com | DID: 7969659985 | DooCTI Status: Failed"
+      },
+      "lead": {
+        "id": 7752,
+        "name": "kannagaraj",
+        "phone": "82202 99530",
+        "source": "EXCEL",
+        "status": "ASSIGNED",
+        "assigned_to": 4,
+        "assigned_by": 4,
+        "created_at": "2026-11-26 12:27:22"
+      },
+      "lead_assignments": [
+        {
+          "id": 3527,
+          "assigned_to": 4,
+          "assigned_by": 4,
+          "assigned_at": "2026-11-26 12:27:20",
+          "assignment_method": "EXCEL_IMPORT",
+          "notes": "Assigned to the importing employee during Excel import"
+        }
+      ],
+      "call_activities": [
+        {
+          "id": 15707,
+          "lead_id": 7752,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-14 11:26:06",
+          "description": "DooCTI call logged: Status=Failed (MISSED), Duration=0s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 4468,
+        "lead_id": 7573,
+        "from_number": "9352793012",
+        "to_number": "7969659985",
+        "call_status": "MISSED",
+        "duration_seconds": 0,
+        "started_at": "2026-12-15 11:44:47",
+        "created_at": "2026-12-15 11:44:53",
+        "notes": "Agent: itsales@chnindia.com | DID: 7969659985 | DooCTI Status: Failed"
+      },
+      "lead": {
+        "id": 7573,
+        "name": "HINDI",
+        "phone": "93527 93012",
+        "source": "EXCEL",
+        "status": "ASSIGNED",
+        "assigned_to": 4,
+        "assigned_by": 4,
+        "created_at": "2026-11-26 12:27:22"
+      },
+      "lead_assignments": [
+        {
+          "id": 3348,
+          "assigned_to": 4,
+          "assigned_by": 4,
+          "assigned_at": "2026-11-26 12:27:20",
+          "assignment_method": "EXCEL_IMPORT",
+          "notes": "Assigned to the importing employee during Excel import"
+        }
+      ],
+      "call_activities": [
+        {
+          "id": 15955,
+          "lead_id": 7573,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-15 06:14:53",
+          "description": "DooCTI call logged: Status=Failed (MISSED), Duration=0s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 5563,
+        "lead_id": 8362,
+        "from_number": "7969671856",
+        "to_number": "7530071145",
+        "call_status": "COMPLETED",
+        "duration_seconds": 12,
+        "started_at": "2026-12-17 20:26:47",
+        "created_at": "2026-12-17 20:27:02",
+        "notes": "Agent: itsales@chnindia.com | Station: 113 | DID: 7969671856 | DooCTI Status: Answered"
+      },
+      "lead": {
+        "id": 8362,
+        "name": "Call Lead (07530071145)",
+        "phone": "07530071145",
+        "source": "DOOCTI",
+        "status": "NEW LEAD",
+        "assigned_to": 6,
+        "assigned_by": 6,
+        "created_at": "2026-12-02 11:28:10"
+      },
+      "lead_assignments": [],
+      "call_activities": [
+        {
+          "id": 16955,
+          "lead_id": 8362,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-17 14:57:02",
+          "description": "DooCTI call logged: Status=Answered (COMPLETED), Duration=12s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 5564,
+        "lead_id": 8362,
+        "from_number": "7530071145",
+        "to_number": "7969659985",
+        "call_status": "COMPLETED",
+        "duration_seconds": 2,
+        "started_at": "2026-12-17 20:27:11",
+        "created_at": "2026-12-17 20:27:17",
+        "notes": "Agent: itsales@chnindia.com | Station: 113 | DID: 7969659985 | DooCTI Status: Answered"
+      },
+      "lead": {
+        "id": 8362,
+        "name": "Call Lead (07530071145)",
+        "phone": "07530071145",
+        "source": "DOOCTI",
+        "status": "NEW LEAD",
+        "assigned_to": 6,
+        "assigned_by": 6,
+        "created_at": "2026-12-02 11:28:10"
+      },
+      "lead_assignments": [],
+      "call_activities": [
+        {
+          "id": 16956,
+          "lead_id": 8362,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-17 14:57:17",
+          "description": "DooCTI call logged: Status=Answered (COMPLETED), Duration=2s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 5565,
+        "lead_id": 8362,
+        "from_number": "7530071145",
+        "to_number": "7969659985",
+        "call_status": "MISSED",
+        "duration_seconds": 0,
+        "started_at": "2026-12-17 20:32:49",
+        "created_at": "2026-12-17 20:32:57",
+        "notes": "Agent: itsales@chnindia.com | DID: 7969659985 | DooCTI Status: Failed"
+      },
+      "lead": {
+        "id": 8362,
+        "name": "Call Lead (07530071145)",
+        "phone": "07530071145",
+        "source": "DOOCTI",
+        "status": "NEW LEAD",
+        "assigned_to": 6,
+        "assigned_by": 6,
+        "created_at": "2026-12-02 11:28:10"
+      },
+      "lead_assignments": [],
+      "call_activities": [
+        {
+          "id": 16957,
+          "lead_id": 8362,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-17 15:02:57",
+          "description": "DooCTI call logged: Status=Failed (MISSED), Duration=0s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 5566,
+        "lead_id": 8362,
+        "from_number": "7530071145",
+        "to_number": "7969659985",
+        "call_status": "COMPLETED",
+        "duration_seconds": 3,
+        "started_at": "2026-12-17 20:34:07",
+        "created_at": "2026-12-17 20:34:18",
+        "notes": "Agent: itsales@chnindia.com | Station: 113 | DID: 7969659985 | DooCTI Status: Answered"
+      },
+      "lead": {
+        "id": 8362,
+        "name": "Call Lead (07530071145)",
+        "phone": "07530071145",
+        "source": "DOOCTI",
+        "status": "NEW LEAD",
+        "assigned_to": 6,
+        "assigned_by": 6,
+        "created_at": "2026-12-02 11:28:10"
+      },
+      "lead_assignments": [],
+      "call_activities": [
+        {
+          "id": 16958,
+          "lead_id": 8362,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-17 15:04:18",
+          "description": "DooCTI call logged: Status=Answered (COMPLETED), Duration=3s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 5567,
+        "lead_id": 8362,
+        "from_number": "7530071145",
+        "to_number": "7969659985",
+        "call_status": "MISSED",
+        "duration_seconds": 0,
+        "started_at": "2026-12-17 20:35:55",
+        "created_at": "2026-12-17 20:36:06",
+        "notes": "Agent: itsales@chnindia.com | DID: 7969659985 | DooCTI Status: Failed"
+      },
+      "lead": {
+        "id": 8362,
+        "name": "Call Lead (07530071145)",
+        "phone": "07530071145",
+        "source": "DOOCTI",
+        "status": "NEW LEAD",
+        "assigned_to": 6,
+        "assigned_by": 6,
+        "created_at": "2026-12-02 11:28:10"
+      },
+      "lead_assignments": [],
+      "call_activities": [
+        {
+          "id": 16959,
+          "lead_id": 8362,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-17 15:06:06",
+          "description": "DooCTI call logged: Status=Failed (MISSED), Duration=0s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 5568,
+        "lead_id": 8362,
+        "from_number": "7530071145",
+        "to_number": "7969659985",
+        "call_status": "COMPLETED",
+        "duration_seconds": 2,
+        "started_at": "2026-12-17 20:37:03",
+        "created_at": "2026-12-17 20:37:13",
+        "notes": "Agent: itsales@chnindia.com | Station: 113 | DID: 7969659985 | DooCTI Status: Answered"
+      },
+      "lead": {
+        "id": 8362,
+        "name": "Call Lead (07530071145)",
+        "phone": "07530071145",
+        "source": "DOOCTI",
+        "status": "NEW LEAD",
+        "assigned_to": 6,
+        "assigned_by": 6,
+        "created_at": "2026-12-02 11:28:10"
+      },
+      "lead_assignments": [],
+      "call_activities": [
+        {
+          "id": 16960,
+          "lead_id": 8362,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-17 15:07:13",
+          "description": "DooCTI call logged: Status=Answered (COMPLETED), Duration=2s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 5569,
+        "lead_id": 8362,
+        "from_number": "7530071145",
+        "to_number": "7969659985",
+        "call_status": "COMPLETED",
+        "duration_seconds": 3,
+        "started_at": "2026-12-17 20:37:46",
+        "created_at": "2026-12-17 20:38:00",
+        "notes": "Agent: itsales@chnindia.com | Station: 113 | DID: 7969659985 | DooCTI Status: Answered"
+      },
+      "lead": {
+        "id": 8362,
+        "name": "Call Lead (07530071145)",
+        "phone": "07530071145",
+        "source": "DOOCTI",
+        "status": "NEW LEAD",
+        "assigned_to": 6,
+        "assigned_by": 6,
+        "created_at": "2026-12-02 11:28:10"
+      },
+      "lead_assignments": [],
+      "call_activities": [
+        {
+          "id": 16961,
+          "lead_id": 8362,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-17 15:08:00",
+          "description": "DooCTI call logged: Status=Answered (COMPLETED), Duration=3s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    },
+    {
+      "call": {
+        "id": 5571,
+        "lead_id": 8362,
+        "from_number": "7530071145",
+        "to_number": "7969659985",
+        "call_status": "COMPLETED",
+        "duration_seconds": 3,
+        "started_at": "2026-12-17 20:43:56",
+        "created_at": "2026-12-17 20:44:22",
+        "notes": "Agent: itsales@chnindia.com | Station: 113 | DID: 7969659985 | DooCTI Status: Answered"
+      },
+      "lead": {
+        "id": 8362,
+        "name": "Call Lead (07530071145)",
+        "phone": "07530071145",
+        "source": "DOOCTI",
+        "status": "NEW LEAD",
+        "assigned_to": 6,
+        "assigned_by": 6,
+        "created_at": "2026-12-02 11:28:10"
+      },
+      "lead_assignments": [],
+      "call_activities": [
+        {
+          "id": 16963,
+          "lead_id": 8362,
+          "performed_by": 5,
+          "employee_id": null,
+          "activity_type": "CALL_COMPLETED",
+          "created_at": "2026-12-17 15:14:22",
+          "description": "DooCTI call logged: Status=Answered (COMPLETED), Duration=3s, Agent=itsales@chnindia.com. Recording: attached"
+        }
+      ],
+      "lead_activities_sample": []
+    }
+  ],
+  "journal": {
+    "available": true,
+    "since": "2026-12-18 14:00:00",
+    "lines_scanned": 1,
+    "reassign_count": 0,
+    "reassign_lines": []
+  },
+  "checks": {
+    "historical_75_all_employee_5": true,
+    "original_today_48_all_employee_19": true,
+    "today_dharshini_all_employee_19": true,
+    "resolver_dharshini_19": true,
+    "resolver_shalini_6": true
+  },
+  "ok": true
+}
