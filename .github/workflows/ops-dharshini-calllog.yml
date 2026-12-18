@@ -1,4 +1,4 @@
-name: Ops - Inspect Dharshini Call Logs
+﻿name: Ops - Inspect Dharshini Call Logs
 
 # Temporary operator workflow. Read-only. Runs only on the dedicated ops branch
 # so the production deploy workflow (main only) is not triggered.
@@ -29,16 +29,16 @@ jobs:
           command_timeout: 15m
           script: |
             set -u
-            LOG=/tmp/wacrm_dharshini_inspect_ssh.log
+            LOG=/tmp/wacrm_dharshini_inspect_v2_ssh.log
             : > "$LOG"
             exec >>"$LOG" 2>&1
             echo "=== START $(date -u +%FT%TZ) ==="
             APP=/opt/wacrm/backend
             SITE=$("$APP/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')
-            STATUS=/tmp/wacrm_dharshini_inspect_status.txt
-            RESULT=/tmp/wacrm_dharshini_inspect.json
-            ERROR=/tmp/wacrm_dharshini_inspect_error.txt
-            rm -f "$STATUS" "$RESULT" "$ERROR" /tmp/wacrm_dharshini_inspect.started
+            STATUS=/tmp/wacrm_dharshini_inspect_v2_status.txt
+            RESULT=/tmp/wacrm_dharshini_inspect_v2.json
+            ERROR=/tmp/wacrm_dharshini_inspect_v2_error.txt
+            rm -f "$STATUS" "$RESULT" "$ERROR" /tmp/wacrm_dharshini_inspect_v2.started
 
             cat > "$SITE/wacrm_dharshini_inspect.py" <<'PY'
             import datetime
@@ -54,10 +54,10 @@ jobs:
             if str(BASE) not in sys.path:
                 sys.path.insert(0, str(BASE))
 
-            STATUS = Path("/tmp/wacrm_dharshini_inspect_status.txt")
-            SENTINEL = Path("/tmp/wacrm_dharshini_inspect.started")
-            RESULT = Path("/tmp/wacrm_dharshini_inspect.json")
-            ERROR = Path("/tmp/wacrm_dharshini_inspect_error.txt")
+            STATUS = Path("/tmp/wacrm_dharshini_inspect_v2_status.txt")
+            SENTINEL = Path("/tmp/wacrm_dharshini_inspect_v2.started")
+            RESULT = Path("/tmp/wacrm_dharshini_inspect_v2.json")
+            ERROR = Path("/tmp/wacrm_dharshini_inspect_v2_error.txt")
             MODULE = Path(__file__).resolve()
             PTH = MODULE.parent / "zz_wacrm_dharshini_inspect.pth"
 
@@ -571,7 +571,7 @@ jobs:
                             line[:1000]
                             for line in lines
                             if "doocti" in line.lower()
-                            and any(tok in line for tok in ("ERROR", "Exception", "Traceback", "Failed", "⚠️", "⛔"))
+                            and any(tok in line for tok in ("ERROR", "Exception", "Traceback", "Failed", "âš ï¸", "â›”"))
                         ][-200:]
                         journal["last_20_doocti_lines"] = [
                             line[:1000] for line in lines if "doocti" in line.lower()
@@ -648,10 +648,10 @@ jobs:
           printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
           ssh-keyscan -p 22 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect.json 2>/dev/null" > dharshini_result.json || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_error.txt 2>/dev/null" > dharshini_error.txt || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_status.txt 2>/dev/null" > dharshini_status.txt || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_ssh.log 2>/dev/null" > dharshini_ssh_raw.log || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_v2.json 2>/dev/null" > dharshini_result.json || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_v2_error.txt 2>/dev/null" > dharshini_error.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_v2_status.txt 2>/dev/null" > dharshini_status.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_inspect_v2_ssh.log 2>/dev/null" > dharshini_ssh_raw.log || true
           test -s dharshini_result.json || echo '{}' > dharshini_result.json
           sed -E 's/(password|token|secret|api[_-]?key)([=:])[^ ]+/\1\2<redacted>/Ig' dharshini_ssh_raw.log > dharshini_ssh.log || true
           rm -f dharshini_ssh_raw.log
