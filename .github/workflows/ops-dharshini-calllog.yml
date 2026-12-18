@@ -1,4 +1,4 @@
-﻿name: Ops - Inspect Dharshini Call Logs
+name: Ops - Inspect Dharshini Call Logs
 
 # Temporary operator workflow. Read-only. Runs only on the dedicated ops branch
 # so the production deploy workflow (main only) is not triggered.
@@ -571,7 +571,7 @@ jobs:
                             line[:1000]
                             for line in lines
                             if "doocti" in line.lower()
-                            and any(tok in line for tok in ("ERROR", "Exception", "Traceback", "Failed", "âš ï¸", "â›”"))
+                            and any(tok in line for tok in ("ERROR", "Exception", "Traceback", "Failed", "WARNING", "CRITICAL"))
                         ][-200:]
                         journal["last_20_doocti_lines"] = [
                             line[:1000] for line in lines if "doocti" in line.lower()
