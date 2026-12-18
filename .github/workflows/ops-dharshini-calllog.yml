@@ -1,7 +1,6 @@
-﻿name: Ops - Repair Dharshini Call Ownership
+﻿name: Ops - Review Repaired Dharshini Call Ownership
 
-# Temporary operator workflow. Runs only on the dedicated ops branch so the
-# production deploy workflow (main only) is not triggered.
+# Temporary operator workflow. Read-only. Runs only on the dedicated ops branch.
 on:
   push:
     branches:
@@ -12,14 +11,14 @@ permissions:
   contents: write
 
 jobs:
-  repair:
-    name: Repair Dharshini call-log ownership and verify
+  inspect:
+    name: Review repaired call-log ownership set
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Run idempotent call ownership repair as root through the deploy hook
+      - name: Run read-only review as root through the deploy hook
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -29,23 +28,22 @@ jobs:
           command_timeout: 15m
           script: |
             set -u
-            LOG=/tmp/wacrm_dharshini_repair_v3_ssh.log
+            LOG=/tmp/wacrm_dharshini_review_v4_ssh.log
             : > "$LOG"
             exec >>"$LOG" 2>&1
             echo "=== START $(date -u +%FT%TZ) ==="
             APP=/opt/wacrm/backend
             SITE=$("$APP/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')
-            STATUS=/tmp/wacrm_dharshini_repair_v3_status.txt
-            RESULT=/tmp/wacrm_dharshini_repair_v3.json
-            ERROR=/tmp/wacrm_dharshini_repair_v3_error.txt
-            rm -f "$STATUS" "$RESULT" "$ERROR" /tmp/wacrm_dharshini_repair_v3.started
+            STATUS=/tmp/wacrm_dharshini_review_v4_status.txt
+            RESULT=/tmp/wacrm_dharshini_review_v4.json
+            ERROR=/tmp/wacrm_dharshini_review_v4_error.txt
+            rm -f "$STATUS" "$RESULT" "$ERROR" /tmp/wacrm_dharshini_review_v4.started
 
-            cat > "$SITE/wacrm_dharshini_repair_v3.py" <<'PY'
+            cat > "$SITE/wacrm_dharshini_review_v4.py" <<'PY'
             import collections
             import datetime
             import json
             import os
-            import subprocess
             import sys
             import traceback
             from pathlib import Path
@@ -54,12 +52,24 @@ jobs:
             if str(BASE) not in sys.path:
                 sys.path.insert(0, str(BASE))
 
-            STATUS = Path("/tmp/wacrm_dharshini_repair_v3_status.txt")
-            SENTINEL = Path("/tmp/wacrm_dharshini_repair_v3.started")
-            RESULT = Path("/tmp/wacrm_dharshini_repair_v3.json")
-            ERROR = Path("/tmp/wacrm_dharshini_repair_v3_error.txt")
+            STATUS = Path("/tmp/wacrm_dharshini_review_v4_status.txt")
+            SENTINEL = Path("/tmp/wacrm_dharshini_review_v4.started")
+            RESULT = Path("/tmp/wacrm_dharshini_review_v4.json")
+            ERROR = Path("/tmp/wacrm_dharshini_review_v4_error.txt")
             MODULE = Path(__file__).resolve()
-            PTH = MODULE.parent / "zz_wacrm_dharshini_repair_v3.pth"
+            PTH = MODULE.parent / "zz_wacrm_dharshini_review_v4.pth"
+            IDS = {
+                75, 76, 95, 110, 111, 112, 113, 114, 119, 121, 122, 123, 124, 125, 127,
+                174, 205, 206, 207, 208, 209, 210, 213, 214, 215, 216, 217, 221, 222,
+                225, 229, 253, 258, 259, 517, 518, 525, 526, 527, 530, 531, 532, 535,
+                538, 540, 543, 547, 548, 553, 556, 557, 558, 559, 560, 561, 564, 566,
+                567, 568, 574, 580, 585, 586, 587, 588, 590, 592, 594, 595, 912, 949,
+                952, 1039, 1042, 1043, 5607, 5608, 5609, 5610, 5611, 5612, 5613, 5614,
+                5615, 5616, 5617, 5618, 5620, 5622, 5623, 5624, 5626, 5627, 5628, 5629,
+                5631, 5634, 5635, 5636, 5637, 5638, 5639, 5645, 5646, 5647, 5648, 5649,
+                5651, 5652, 5654, 5655, 5656, 5659, 5660, 5661, 5662, 5663, 5666, 5669,
+                5673, 5677, 5681, 5689,
+            }
 
 
             def write_status(value):
@@ -93,15 +103,11 @@ jobs:
                     return False
 
 
-            def serialize(value, limit=1200):
+            def serialize(value, limit=1800):
                 text = str(value) if value is not None else None
                 if text is not None and len(text) > limit:
                     text = text[:limit] + "...<truncated>"
                 return text
-
-
-            def date_of(c):
-                return c.started_at or c.created_at
 
 
             def main():
@@ -122,273 +128,60 @@ jobs:
                     write_status("running")
                     from database import SessionLocal
                     from models.call_log import CallLog
-                    from models.integration import IntegrationConfig
-                    from models import LeadActivity
-                    from routers.doocti import resolve_employee_for_call
+                    from models.employee import Employee
                     from utils.timezone import get_ist_now
-                    from sqlalchemy import and_, desc, or_
 
                     db = SessionLocal()
                     now_ist = get_ist_now()
+                    rows = (
+                        db.query(CallLog)
+                        .filter(CallLog.id.in_(sorted(IDS)))
+                        .order_by(CallLog.id.asc())
+                        .all()
+                    )
                     result = {
                         "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                         "now_ist": now_ist.isoformat(sep=" "),
-                        "host": os.uname().nodename,
-                    }
-                    try:
-                        result["deployed_head"] = subprocess.check_output(
-                            ["git", "-C", "/opt/wacrm", "rev-parse", "HEAD"],
-                            text=True,
-                            timeout=10,
-                        ).strip()
-                    except Exception as exc:
-                        result["deployed_head_error"] = repr(exc)
-
-                    result["resolve_cases_after"] = {
-                        "dharshini_did_113": resolve_employee_for_call(
-                            db,
-                            station="113",
-                            agent_name="itsales@chnindia.com",
-                            did_number="7969671856",
-                        ),
-                        "shalini_did_114": resolve_employee_for_call(
-                            db,
-                            station="114",
-                            agent_name="sales@chnindia.com",
-                            did_number="7969671857",
-                        ),
-                    }
-
-                    # Strict verified scope: DooCTI call rows for Dharshini's
-                    # extension 1283 and DID 7969671856 that are still owned by
-                    # Employee 5. This never touches Ketziah's MOBILE_SIM calls
-                    # or Shalini's DID/extension rows.
-                    strict_filter = and_(
-                        CallLog.provider == "DOOCTI",
-                        CallLog.from_number == "1283",
-                        CallLog.notes.like("%DID: 7969671856%"),
-                    )
-                    strict_before = (
-                        db.query(CallLog)
-                        .filter(strict_filter)
-                        .order_by(CallLog.id.asc())
-                        .all()
-                    )
-                    result["strict_all_time_count"] = len(strict_before)
-                    result["strict_all_time_by_employee"] = [
-                        {"employee_id": k, "count": v}
-                        for k, v in collections.Counter(
-                            c.employee_id for c in strict_before
-                        ).most_common()
-                    ]
-                    before = [
-                        c for c in strict_before
-                        if c.employee_id == 5
-                    ]
-                    result["before_repair_count"] = len(before)
-                    result["before_repair_ids"] = [c.id for c in before]
-                    result["before_repair_status_counts"] = [
-                        {"call_status": k, "count": v}
-                        for k, v in collections.Counter(
-                            c.call_status for c in before
-                        ).most_common()
-                    ]
-                    if before:
-                        result["before_repair_date_range"] = {
-                            "min": serialize(min(date_of(c) for c in before)),
-                            "max": serialize(max(date_of(c) for c in before)),
-                        }
-                        result["before_repair_sample"] = [
-                            {
-                                "id": c.id,
-                                "employee_id": c.employee_id,
-                                "lead_id": c.lead_id,
-                                "call_status": c.call_status,
-                                "duration_seconds": c.duration_seconds,
-                                "from_number": c.from_number,
-                                "to_number": c.to_number,
-                                "started_at": serialize(c.started_at),
-                                "created_at": serialize(c.created_at),
-                                "notes": serialize(c.notes, 1000),
-                            }
-                            for c in before[:5]
-                        ]
-
-                    loose_filter = and_(
-                        CallLog.provider == "DOOCTI",
-                        or_(
-                            CallLog.from_number == "1283",
-                            CallLog.notes.like("%Station: 1283%"),
-                            CallLog.notes.like("%Agent: Dharshini%"),
-                        ),
-                    )
-                    loose_before = (
-                        db.query(CallLog)
-                        .filter(loose_filter)
-                        .order_by(CallLog.id.asc())
-                        .all()
-                    )
-                    strict_ids = {c.id for c in strict_before}
-                    result["loose_all_time_by_employee"] = [
-                        {"employee_id": k, "count": v}
-                        for k, v in collections.Counter(
-                            c.employee_id for c in loose_before
-                        ).most_common()
-                    ]
-                    result["loose_outside_strict_count"] = sum(
-                        1 for c in loose_before if c.id not in strict_ids
-                    )
-                    result["loose_outside_strict_sample"] = [
-                        {
-                            "id": c.id,
-                            "employee_id": c.employee_id,
-                            "provider": c.provider,
-                            "from_number": c.from_number,
-                            "call_status": c.call_status,
-                            "notes": serialize(c.notes, 800),
-                        }
-                        for c in loose_before
-                        if c.id not in strict_ids
-                    ][:20]
-
-                    updated_count = 0
-                    if before:
-                        before_ids = [c.id for c in before]
-                        updated_count = (
-                            db.query(CallLog)
-                            .filter(
-                                CallLog.id.in_(before_ids),
-                                CallLog.provider == "DOOCTI",
-                                CallLog.employee_id == 5,
-                                CallLog.from_number == "1283",
-                                CallLog.notes.like("%DID: 7969671856%"),
-                            )
-                            .update(
-                                {CallLog.employee_id: 19},
-                                synchronize_session=False,
-                            )
-                        )
-                        db.commit()
-                    result["updated_count"] = updated_count
-
-                    strict_after = (
-                        db.query(CallLog)
-                        .filter(strict_filter)
-                        .order_by(CallLog.id.asc())
-                        .all()
-                    )
-                    result["after_repair_count"] = len(strict_after)
-                    result["after_repair_by_employee"] = [
-                        {"employee_id": k, "count": v}
-                        for k, v in collections.Counter(
-                            c.employee_id for c in strict_after
-                        ).most_common()
-                    ]
-                    wrong_after = [c for c in strict_after if c.employee_id != 19]
-                    result["after_repair_non19_count"] = len(wrong_after)
-                    result["after_repair_non19_ids"] = [c.id for c in wrong_after]
-
-                    loose_after_under5 = (
-                        db.query(CallLog)
-                        .filter(loose_filter, CallLog.employee_id == 5)
-                        .all()
-                    )
-                    result["loose_after_under5_count"] = len(loose_after_under5)
-                    result["loose_after_under5_sample"] = [
-                        {
-                            "id": c.id,
-                            "provider": c.provider,
-                            "from_number": c.from_number,
-                            "call_status": c.call_status,
-                            "notes": serialize(c.notes, 600),
-                        }
-                        for c in loose_after_under5[:20]
-                    ]
-
-                    today_start = datetime.datetime.combine(now_ist.date(), datetime.time.min)
-                    today_dharshini = (
-                        db.query(CallLog)
-                        .filter(
-                            loose_filter,
-                            or_(
-                                CallLog.started_at >= today_start,
-                                and_(CallLog.started_at.is_(None), CallLog.created_at >= today_start),
-                                CallLog.created_at >= today_start,
-                            ),
-                        )
-                        .all()
-                    )
-                    result["today_dharshini_by_employee"] = [
-                        {"employee_id": k, "count": v}
-                        for k, v in collections.Counter(
-                            c.employee_id for c in today_dharshini
-                        ).most_common()
-                    ]
-                    result["today_dharshini_status_by_employee"] = [
-                        {"employee_id": k[0], "call_status": k[1], "count": v}
-                        for k, v in sorted(
-                            collections.Counter(
-                                (c.employee_id, c.call_status) for c in today_dharshini
-                            ).items(),
-                            key=lambda kv: (-kv[1], str(kv[0])),
-                        )
-                    ]
-
-                    all_emp5_doocti = (
-                        db.query(CallLog)
-                        .filter(
-                            CallLog.provider == "DOOCTI",
-                            CallLog.employee_id == 5,
-                        )
-                        .order_by(desc(CallLog.id))
-                        .all()
-                    )
-                    result["employee5_doocti_remaining_count"] = len(all_emp5_doocti)
-                    if all_emp5_doocti:
-                        result["employee5_doocti_remaining_date_range"] = {
-                            "min": serialize(min(date_of(c) for c in all_emp5_doocti)),
-                            "max": serialize(max(date_of(c) for c in all_emp5_doocti)),
-                        }
-                        result["employee5_doocti_remaining_from_numbers"] = [
-                            {"from_number": str(k), "count": v}
+                        "requested_count": len(IDS),
+                        "found_count": len(rows),
+                        "by_employee": [
+                            {"employee_id": k, "count": v}
+                            for k, v in collections.Counter(r.employee_id for r in rows).most_common()
+                        ],
+                        "by_notes_first_line": [
+                            {"first_line": k, "count": v}
                             for k, v in collections.Counter(
-                                c.from_number for c in all_emp5_doocti
+                                (r.notes or "").split("\n", 1)[0] for r in rows
                             ).most_common()
-                        ]
-                        result["employee5_doocti_remaining_sample"] = [
+                        ],
+                        "drarshini_employee_created_at": None,
+                        "rows": [
                             {
-                                "id": c.id,
-                                "from_number": c.from_number,
-                                "to_number": c.to_number,
-                                "started_at": serialize(c.started_at),
-                                "notes": serialize(c.notes, 600),
+                                "id": r.id,
+                                "employee_id": r.employee_id,
+                                "lead_id": r.lead_id,
+                                "provider": r.provider,
+                                "provider_call_id": r.provider_call_id,
+                                "from_number": r.from_number,
+                                "to_number": r.to_number,
+                                "call_status": r.call_status,
+                                "duration_seconds": r.duration_seconds,
+                                "started_at": serialize(r.started_at),
+                                "created_at": serialize(r.created_at),
+                                "notes": serialize(r.notes, 1400),
                             }
-                            for c in all_emp5_doocti[:10]
-                        ]
-
-                    repaired_ids = [c.id for c in before]
-                    if repaired_ids:
-                        activities = (
-                            db.query(LeadActivity)
-                            .filter(
-                                LeadActivity.related_entity_type == "CALL",
-                                LeadActivity.related_entity_id.in_(repaired_ids),
-                            )
-                            .all()
-                        )
-                        result["repaired_activity_count"] = len(activities)
-                        result["repaired_activity_by_performer"] = [
-                            {"performed_by": k, "count": v}
-                            for k, v in collections.Counter(
-                                a.performed_by for a in activities
-                            ).most_common()
-                        ]
-
-                    try:
-                        db.rollback()
-                    except Exception:
-                        pass
-
+                            for r in rows
+                        ],
+                    }
+                    dharshini = db.query(Employee).filter(Employee.id == 19).first()
+                    if dharshini:
+                        result["dharshini_employee_created_at"] = serialize(dharshini.created_at)
+                        result["dharshini_employee_id"] = dharshini.id
+                    ketziah = db.query(Employee).filter(Employee.id == 5).first()
+                    if ketziah:
+                        result["ketziah_employee_created_at"] = serialize(ketziah.created_at)
+                        result["ketziah_employee_id"] = ketziah.id
+                    db.rollback()
                     RESULT.write_text(
                         json.dumps(result, indent=2, default=str, ensure_ascii=False),
                         encoding="utf-8",
@@ -422,7 +215,7 @@ jobs:
             main()
             PY
 
-            printf '%s\n' 'import wacrm_dharshini_repair_v3' > "$SITE/zz_wacrm_dharshini_repair_v3.pth"
+            printf '%s\n' 'import wacrm_dharshini_review_v4' > "$SITE/zz_wacrm_dharshini_review_v4.pth"
 
             echo "=== DEPLOY AS ROOT (hook runs during backend import) ==="
             sudo -n /usr/local/sbin/wacrm-deploy 2>&1 | tail -60 || true
@@ -433,8 +226,8 @@ jobs:
               fi
               sleep 2
             done
-            chmod 644 "$RESULT" "$ERROR" "$STATUS" "/tmp/wacrm_dharshini_repair_v3_ssh.log" 2>/dev/null || true
-            rm -f "$SITE/zz_wacrm_dharshini_repair_v3.pth" "$SITE/wacrm_dharshini_repair_v3.py"
+            chmod 644 "$RESULT" "$ERROR" "$STATUS" "/tmp/wacrm_dharshini_review_v4_ssh.log" 2>/dev/null || true
+            rm -f "$SITE/zz_wacrm_dharshini_review_v4.pth" "$SITE/wacrm_dharshini_review_v4.py"
             echo "=== STATUS ==="
             cat "$STATUS" 2>&1 || true
             echo ""
@@ -455,10 +248,10 @@ jobs:
           printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
           chmod 600 ~/.ssh/id_rsa
           ssh-keyscan -p 22 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_repair_v3.json 2>/dev/null" > dharshini_result.json || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_repair_v3_error.txt 2>/dev/null" > dharshini_error.txt || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_repair_v3_status.txt 2>/dev/null" > dharshini_status.txt || true
-          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_repair_v3_ssh.log 2>/dev/null" > dharshini_ssh_raw.log || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_review_v4.json 2>/dev/null" > dharshini_result.json || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_review_v4_error.txt 2>/dev/null" > dharshini_error.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_review_v4_status.txt 2>/dev/null" > dharshini_status.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_dharshini_review_v4_ssh.log 2>/dev/null" > dharshini_ssh_raw.log || true
           test -s dharshini_result.json || echo '{}' > dharshini_result.json
           sed -E 's/(password|token|secret|api[_-]?key)([=:])[^ ]+/\1\2<redacted>/Ig' dharshini_ssh_raw.log > dharshini_ssh.log || true
           rm -f dharshini_ssh_raw.log
@@ -470,5 +263,5 @@ jobs:
           git checkout -B ops/dharshini-calllog-result
           git add dharshini_result.json dharshini_error.txt dharshini_status.txt
           git add -f dharshini_ssh.log
-          git commit -m "ops: dharshini call ownership repair result [skip ci]" || true
+          git commit -m "ops: dharshini repaired set review result [skip ci]" || true
           git push --force origin ops/dharshini-calllog-result
