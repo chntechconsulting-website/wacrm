@@ -16,6 +16,7 @@ from services.billing_catalog import (
     get_bundle_plans,
     get_catalog_plans,
     get_default_bundle,
+    reconcile_wahrms_bundle_items,
     validate_custom_plan_items
 )
 
@@ -282,6 +283,91 @@ class TestBillingPackageCatalog(unittest.TestCase):
         self.assertEqual(bundle["name"], "AI MARS-WIFI")
         self.assertEqual(bundle["items"][0]["rate"], 25500.0)
         self.assertEqual(get_default_bundle("bio_dev_missing"), None)
+
+    def test_biometric_integration_item_is_only_in_bio_payroll(self):
+        for code in WAHRMS_PACKAGE_CODES:
+            bundle = get_default_bundle(code)
+            codes = [item.get("item_code") for item in bundle["items"]]
+            if code == "bio_payroll":
+                self.assertIn("BIO_INTEGRATION", codes)
+                integration = next(
+                    item for item in bundle["items"]
+                    if item.get("item_code") == "BIO_INTEGRATION"
+                )
+                self.assertEqual(integration["name"], "Biometric Integration")
+                self.assertEqual(integration["hsn"], "998314")
+                self.assertEqual(integration["qty"], 1)
+                self.assertEqual(integration["rate"], 4999.0)
+                self.assertEqual(integration["gstRate"], 0.18)
+            else:
+                self.assertNotIn("BIO_INTEGRATION", codes)
+
+    def test_reconcile_wahrms_bundle_items_moves_biometric_integration(self):
+        legacy_hr_atm = [
+            {
+                "item_code": "HR_ATM_SUB",
+                "name": "WAHRMS HR + ATM Subscription",
+                "hsn": "998314",
+                "qty": 120,
+                "rate": 40.0,
+            },
+            {
+                "item_code": "BIO_INTEGRATION",
+                "name": "Biometric Integration",
+                "hsn": "998314",
+                "qty": 1,
+                "rate": 4999.0,
+            },
+            {
+                "item_code": "CUSTOM_ITEM",
+                "name": "Custom Item",
+                "hsn": "998315",
+                "qty": 1,
+                "rate": 750.0,
+            },
+        ]
+        reconciled_hr_atm = reconcile_wahrms_bundle_items("hr_atm", legacy_hr_atm)
+        self.assertEqual(
+            [item["item_code"] for item in reconciled_hr_atm],
+            ["HR_ATM_SUB", "CUSTOM_ITEM"],
+        )
+        self.assertEqual(reconciled_hr_atm[0]["rate"], 40.0)
+        self.assertEqual(reconciled_hr_atm[1]["rate"], 750.0)
+
+        other_bundle = reconcile_wahrms_bundle_items(
+            "hr_payroll",
+            [
+                {"item_code": "HR_PAYROLL_SUB", "name": "HR + Payroll Subscription", "rate": 45.0},
+                {"name": "Biometric Integration", "hsn": "998314", "rate": 4999.0},
+            ],
+        )
+        self.assertEqual([item.get("item_code") for item in other_bundle], ["HR_PAYROLL_SUB"])
+
+        legacy_bio = reconcile_wahrms_bundle_items(
+            "bio_payroll",
+            [
+                {"item_code": "BIO_PAYROLL_SUB", "name": "Biometric + Payroll Subscription", "rate": 45.0},
+                {"item_code": "CUSTOM_ITEM", "name": "Custom Item", "rate": 750.0},
+                {"item_code": "BIO_INTEGRATION", "name": "Biometric Integration", "hsn": "998314", "rate": 6123.0},
+                {"item_code": "BIO_INTEGRATION", "name": "Biometric Integration", "hsn": "998314", "rate": 1111.0},
+            ],
+        )
+        integrations = [
+            item for item in legacy_bio if item.get("item_code") == "BIO_INTEGRATION"
+        ]
+        self.assertEqual(len(integrations), 1)
+        self.assertEqual(integrations[0]["rate"], 6123.0)
+        self.assertTrue(any(item.get("item_code") == "CUSTOM_ITEM" for item in legacy_bio))
+
+        missing_bio = reconcile_wahrms_bundle_items(
+            "bio_payroll",
+            [{"item_code": "BIO_PAYROLL_SUB", "name": "Biometric + Payroll Subscription", "rate": 45.0}],
+        )
+        added = next(
+            item for item in missing_bio if item.get("item_code") == "BIO_INTEGRATION"
+        )
+        self.assertEqual(added["rate"], 4999.0)
+        self.assertEqual(added["hsn"], "998314")
 
 
 if __name__ == "__main__":

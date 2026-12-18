@@ -47,16 +47,6 @@ export const WAHRMS_PACKAGE_CATALOG = [
         discount: 0,
         billingBasis: 'employee_month',
         plans: buildPlans(40, 55)
-      },
-      {
-        item_code: 'BIO_INTEGRATION',
-        name: 'Biometric Integration',
-        description: 'Biometric Integration',
-        hsn: '998314',
-        qty: 1,
-        rate: 4999,
-        gstRate: 0.18,
-        discount: 0
       }
     ]
   },
@@ -165,10 +155,64 @@ export const WAHRMS_PACKAGE_CATALOG = [
         discount: 0,
         billingBasis: 'employee_month',
         plans: buildPlans(45, 60)
+      },
+      {
+        item_code: 'BIO_INTEGRATION',
+        name: 'Biometric Integration',
+        description: 'Biometric Integration',
+        hsn: '998314',
+        qty: 1,
+        rate: 4999,
+        gstRate: 0.18,
+        discount: 0
       }
     ]
   }
 ];
+
+export const BIO_INTEGRATION_ITEM_CODE = 'BIO_INTEGRATION';
+export const BIO_PAYROLL_BUNDLE_CODE = 'bio_payroll';
+
+export function isBioIntegrationItem(item = {}) {
+  const code = String(item.item_code || item.itemCode || '').trim().toUpperCase();
+  if (code === BIO_INTEGRATION_ITEM_CODE) return true;
+  const name = String(item.name || item.description || '').split(/\r?\n/)[0].trim().toLowerCase();
+  const hsn = String(item.hsn || item.hsnCode || '').trim();
+  return name === 'biometric integration' && hsn.startsWith('9983');
+}
+
+/**
+ * Resolve the line items a package should add to a quotation.
+ * Biometric Integration is only valid for the Biometric + Payroll package;
+ * stale bundle-master rows are reconciled here so the editor always follows
+ * that rule.
+ */
+export function getBundleLineItems(bundle = {}) {
+  const bundleCode = String(bundle.bundleCode || bundle.bundle_code || '').trim().toLowerCase();
+  const sourceItems = Array.isArray(bundle.items) && bundle.items.length > 0
+    ? bundle.items
+    : (getPackageCatalogEntry(bundleCode)?.items || []);
+  const isBioPayroll = bundleCode === BIO_PAYROLL_BUNDLE_CODE;
+
+  const items = [];
+  let hasBioIntegration = false;
+  for (const item of sourceItems) {
+    if (!item || typeof item !== 'object') continue;
+    if (isBioIntegrationItem(item)) {
+      if (!isBioPayroll || hasBioIntegration) continue;
+      hasBioIntegration = true;
+    }
+    items.push({ ...item });
+  }
+
+  if (isBioPayroll && !hasBioIntegration) {
+    const template = (getPackageCatalogEntry(BIO_PAYROLL_BUNDLE_CODE)?.items || [])
+      .find(isBioIntegrationItem);
+    if (template) items.push({ ...template });
+  }
+
+  return items;
+}
 
 export const WAHRMS_PACKAGE_CODES = WAHRMS_PACKAGE_CATALOG.map((pkg) => pkg.bundleCode);
 

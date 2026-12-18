@@ -48,6 +48,7 @@ import {
 } from '../../utils/bundleLineItems';
 import {
   FALLBACK_WAHRMS_BUNDLES,
+  getBundleLineItems,
   getBundlePlans,
   getDefaultPlanCode,
   getPlanByCode,
@@ -384,6 +385,8 @@ const buildSavedLineItem = (item, idx, incomingBundle, isBio) => {
   };
 };
 
+let bundleLineIdSequence = 0;
+
 const buildMasterBundleLineItem = (item, idx, bundleCode, isBio, planCode = '', bundlePlans = []) => {
   const bundleMarker = {
     ...item,
@@ -391,8 +394,9 @@ const buildMasterBundleLineItem = (item, idx, bundleCode, isBio, planCode = '', 
     bundleId: bundleCode
   };
   const isBundleDetail = isBundleSubscriptionItem(bundleMarker);
+  bundleLineIdSequence += 1;
   const baseFields = {
-    id: Date.now() + idx,
+    id: `${bundleCode || 'bundle'}-${Date.now()}-${idx}-${bundleLineIdSequence}`,
     isBundleItem: true,
     isBundleDetail,
     bundleId: bundleCode,
@@ -422,6 +426,121 @@ const buildMasterBundleLineItem = (item, idx, bundleCode, isBio, planCode = '', 
     rate: Number(item.rate !== undefined ? item.rate : 0),
     quantityMode: 'manual'
   };
+};
+
+const normalizeBundleCodeValue = (value) => String(value || '').trim();
+
+const findBundleByCode = (bundleList, bundleCode) => {
+  const code = normalizeBundleCodeValue(bundleCode);
+  if (!code || !Array.isArray(bundleList)) return null;
+  return bundleList.find(
+    (bundle) => normalizeBundleCodeValue(bundle?.bundleCode || bundle?.bundle_code) === code
+  ) || null;
+};
+
+const resolveBundleSource = (bundle, knownBundles = []) => {
+  if (Array.isArray(bundle?.items) && bundle.items.length > 0) return bundle;
+  const bCode = normalizeBundleCodeValue(bundle?.bundleCode || bundle?.bundle_code);
+  const known = findBundleByCode(knownBundles, bCode);
+  if (known && Array.isArray(known.items) && known.items.length > 0) return known;
+  const fallback = findBundleByCode(ALL_FALLBACK_BUNDLES, bCode);
+  if (fallback && Array.isArray(fallback.items) && fallback.items.length > 0) return fallback;
+  return known || fallback || bundle || {};
+};
+
+const getBundleSourceByCode = (bundleCode, knownBundles = []) => {
+  const code = normalizeBundleCodeValue(bundleCode);
+  const known = findBundleByCode(knownBundles, code);
+  if (known && Array.isArray(known.items) && known.items.length > 0) return known;
+  const fallback = findBundleByCode(ALL_FALLBACK_BUNDLES, code);
+  if (fallback && Array.isArray(fallback.items) && fallback.items.length > 0) return fallback;
+  return known || fallback || null;
+};
+
+const resolveBundlePlanCode = (bundleCode, requestedPlan, knownBundles = []) => {
+  const source = getBundleSourceByCode(bundleCode, knownBundles);
+  const plans = source ? getBundlePlans(source) : [];
+  const requested = String(requestedPlan || '').trim().toLowerCase();
+  return getPlanByCode(plans, requested)?.code
+    || getDefaultPlanCode(plans)
+    || requested;
+};
+
+const buildInitialBundleSelection = (data = {}, knownBundles = []) => {
+  const savedItems = Array.isArray(data.lineItems) ? data.lineItems : [];
+  const lineBundleCodes = [];
+  const linePlans = {};
+  savedItems.forEach((item) => {
+    const bundleCode = normalizeBundleCodeValue(item?.bundleId || item?.bundle_id);
+    if (!bundleCode) return;
+    if (!lineBundleCodes.includes(bundleCode)) lineBundleCodes.push(bundleCode);
+    const planCode = String(
+      item?.planCode || item?.plan_code || getPlanCodeFromItems([item]) || ''
+    ).trim().toLowerCase();
+    if (planCode && !linePlans[bundleCode]) linePlans[bundleCode] = planCode;
+  });
+
+  const explicitBundles = (Array.isArray(data.selectedBundles)
+    ? data.selectedBundles
+    : (Array.isArray(data.selected_bundles) ? data.selected_bundles : []))
+    .map(normalizeBundleCodeValue)
+    .filter(Boolean);
+  const explicitBundle = normalizeBundleCodeValue(data.selectedBundle || data.selected_bundle);
+  const legacyPlan = String(
+    data.selectedPlan || data.selected_plan || getPlanCodeFromItems(savedItems) || ''
+  ).trim().toLowerCase();
+  const category = String(data.productCategory || data.product_category || 'wahrms').toLowerCase();
+
+  let bundleCodes = [];
+  if (lineBundleCodes.length > 0) {
+    bundleCodes = lineBundleCodes;
+  } else if (explicitBundles.length > 0) {
+    bundleCodes = explicitBundles;
+  } else if (explicitBundle) {
+    bundleCodes = [explicitBundle];
+  }
+  if (bundleCodes.length === 0 && savedItems.length === 0) {
+    bundleCodes = [category === 'biometric' ? 'bio_standard' : 'hr_atm'];
+  }
+  bundleCodes = Array.from(new Set(bundleCodes));
+
+  const plans = {};
+  bundleCodes.forEach((code, index) => {
+    const requestedPlan = linePlans[code] || (index === 0 ? legacyPlan : '') || '';
+    plans[code] = resolveBundlePlanCode(code, requestedPlan, knownBundles);
+  });
+  return { bundleCodes, plans };
+};
+
+const applyBundlePlanToItems = (items = [], bundleCode, plan) => {
+  const bCode = normalizeBundleCodeValue(bundleCode);
+  if (!plan || !bCode) return items;
+  return items.map((item) => {
+    if (!item.isBundleDetail) return item;
+    if (normalizeBundleCodeValue(item.bundleId || item.bundle_id) !== bCode) return item;
+
+    const isAlreadyCustom = String(item.planCode || '').toLowerCase() === 'custom';
+    const nextRate = plan.isCustom
+      ? (isAlreadyCustom ? item.rate : '')
+      : plan.rate;
+    const updated = {
+      ...item,
+      planCode: plan.code,
+      planName: plan.name,
+      planRate: plan.isCustom ? null : plan.rate,
+      isCustomPlan: Boolean(plan.isCustom),
+      rate: nextRate
+    };
+
+    updated.description = formatBundleDescription({
+      baseDescription: updated.baseDescription,
+      planName: updated.planName,
+      durationMonths: updated.durationMonths,
+      onboardingCount: updated.onboardingCount,
+      unitPrice: updated.rate
+    });
+    return updated;
+  });
 };
 
 export default function QuotationModal({
@@ -472,14 +591,9 @@ export default function QuotationModal({
   const [bundles, setBundles] = useState(ALL_FALLBACK_BUNDLES);
   const [bundlesLoading, setBundlesLoading] = useState(false);
   const [bundlesError, setBundlesError] = useState(null);
-  const [selectedBundle, setSelectedBundle] = useState(
-    initialData.selectedBundle || initialData.selected_bundle || (!isEditMode ? 'hr_atm' : null)
-  );
-  const [selectedPlan, setSelectedPlan] = useState(() => {
-    const savedPlan = initialData.selectedPlan || initialData.selected_plan
-      || getPlanCodeFromItems(initialData.lineItems || []);
-    return String(savedPlan || (isEditMode ? '' : 'pro')).toLowerCase();
-  });
+  const initialBundleSelection = buildInitialBundleSelection(initialData, bundles);
+  const [selectedBundles, setSelectedBundles] = useState(initialBundleSelection.bundleCodes);
+  const [bundlePlans, setBundlePlans] = useState(initialBundleSelection.plans);
   const [biometricDeviceGroup, setBiometricDeviceGroup] = useState('all');
 
   // Resolve every price-list device against the live bundle master, falling
@@ -569,37 +683,28 @@ export default function QuotationModal({
       setProductCategory(incomingCategory);
       setAllowDuplicateIntent(Boolean(initialData.allowDuplicate));
 
-      const defaultBundleCode = incomingCategory === 'biometric' ? 'bio_standard' : 'hr_atm';
       const incomingBundle = initialData.selectedBundle || initialData.selected_bundle || null;
-      const incomingPlan = String(
-        initialData.selectedPlan || initialData.selected_plan
-        || getPlanCodeFromItems(initialData.lineItems || [])
-        || ''
-      ).toLowerCase();
-      if (incomingBundle) {
-        setSelectedBundle(incomingBundle);
-      } else if (!isEditMode && (!initialData.lineItems || initialData.lineItems.length === 0)) {
-        setSelectedBundle(defaultBundleCode);
-      } else {
-        setSelectedBundle(null);
-      }
+      const selection = buildInitialBundleSelection(initialData, bundles);
+      setSelectedBundles(selection.bundleCodes);
+      setBundlePlans(selection.plans);
 
       if (initialData.lineItems && Array.isArray(initialData.lineItems) && initialData.lineItems.length > 0) {
         const isBio = incomingCategory === 'biometric';
-        setSelectedPlan(incomingPlan);
         setLineItems(initialData.lineItems.map((item, idx) => buildSavedLineItem(item, idx, incomingBundle, isBio)));
       } else {
-        const defaultCode = incomingBundle || defaultBundleCode;
-        const activeBundleObj = bundles.find(b => (b.bundleCode || b.bundle_code) === defaultCode) 
-          || (incomingCategory === 'biometric' ? FALLBACK_BIOMETRIC_BUNDLES[0] : FALLBACK_WAHRMS_BUNDLES[0]);
-        const targetCode = activeBundleObj.bundleCode || activeBundleObj.bundle_code;
-        const availablePlans = getBundlePlans(activeBundleObj);
-        const targetPlanCode = getPlanByCode(availablePlans, incomingPlan)?.code
-          || getDefaultPlanCode(availablePlans);
-        setSelectedBundle(targetCode);
-        setSelectedPlan(targetPlanCode);
         const isBio = incomingCategory === 'biometric';
-        setLineItems((activeBundleObj.items || []).map((itm, idx) => buildMasterBundleLineItem(itm, idx, targetCode, isBio, targetPlanCode, availablePlans)));
+        const builtItems = [];
+        selection.bundleCodes.forEach((bCode) => {
+          const source = getBundleSourceByCode(bCode, bundles);
+          if (!source) return;
+          const availablePlans = getBundlePlans(source);
+          const targetPlanCode = selection.plans[bCode] || getDefaultPlanCode(availablePlans);
+          const items = getBundleLineItems({ ...source, bundleCode: bCode });
+          items.forEach((itm, idx) => {
+            builtItems.push(buildMasterBundleLineItem(itm, idx, bCode, isBio, targetPlanCode, availablePlans));
+          });
+        });
+        setLineItems(builtItems);
       }
 
       setTerms(
@@ -646,14 +751,24 @@ export default function QuotationModal({
 
   // Initialize line items
   const [lineItems, setLineItems] = useState(() => {
+    const initialCategory = (initialData.productCategory || initialData.product_category || 'wahrms').toLowerCase();
     if (initialData.lineItems && initialData.lineItems.length > 0) {
       const incomingBundle = initialData.selectedBundle || initialData.selected_bundle || null;
-      const initialCategory = (initialData.productCategory || initialData.product_category || 'wahrms').toLowerCase();
       return initialData.lineItems.map((item, idx) => buildSavedLineItem(item, idx, incomingBundle, initialCategory === 'biometric'));
     }
-    const defaultBundle = FALLBACK_WAHRMS_BUNDLES[0];
-    const defaultPlan = getDefaultPlanCode(getBundlePlans(defaultBundle));
-    return (defaultBundle.items || []).map((itm, idx) => buildMasterBundleLineItem(itm, idx, defaultBundle.bundleCode, false, defaultPlan, getBundlePlans(defaultBundle)));
+    const isBio = initialCategory === 'biometric';
+    const builtItems = [];
+    initialBundleSelection.bundleCodes.forEach((bCode) => {
+      const source = getBundleSourceByCode(bCode, bundles);
+      if (!source) return;
+      const availablePlans = getBundlePlans(source);
+      const targetPlanCode = initialBundleSelection.plans[bCode] || getDefaultPlanCode(availablePlans);
+      const items = getBundleLineItems({ ...source, bundleCode: bCode });
+      items.forEach((itm, idx) => {
+        builtItems.push(buildMasterBundleLineItem(itm, idx, bCode, isBio, targetPlanCode, availablePlans));
+      });
+    });
+    return builtItems;
   });
 
   const [terms, setTerms] = useState(() =>
@@ -714,78 +829,102 @@ export default function QuotationModal({
     }
   };
 
-  // Bundle Selection Handler: replaces bundle modules while preserving additional custom products
+  // Bundle Selection Handler: adds packages to the quotation without
+  // disturbing already-selected packages, edits, custom lines, or add-ons.
   const handleSelectBundle = (bundle, planCode = null) => {
-    const bCode = bundle.bundleCode || bundle.bundle_code;
-    const fallbackBundle = ALL_FALLBACK_BUNDLES.find(b => (b.bundleCode || b.bundle_code) === bCode);
-    const bundleSource = Array.isArray(bundle.items) && bundle.items.length > 0
-      ? bundle
-      : (fallbackBundle || bundle);
+    const bCode = normalizeBundleCodeValue(bundle?.bundleCode || bundle?.bundle_code);
+    if (!bCode) return;
+    const bundleSource = resolveBundleSource(bundle, bundles);
     const availablePlans = getBundlePlans(bundleSource);
-    const isSamePackage = selectedBundle === bCode;
-    const requestedPlan = planCode || (isSamePackage ? selectedPlan : '');
-    const targetPlanCode = getPlanByCode(availablePlans, requestedPlan)?.code
-      || getDefaultPlanCode(availablePlans);
+    const isAlreadySelected = selectedBundles.includes(bCode);
+    const requestedPlan = planCode || (isAlreadySelected ? bundlePlans[bCode] : '');
+    const plan = getPlanByCode(availablePlans, requestedPlan)
+      || getPlanByCode(availablePlans, getDefaultPlanCode(availablePlans));
+    const targetPlanCode = plan?.code || String(requestedPlan || '').toLowerCase();
 
-    setSelectedBundle(bCode);
-    setSelectedPlan(targetPlanCode);
-    if (bundle.category) {
-      setProductCategory(bundle.category.toLowerCase());
+    setSelectedBundles(prev => (prev.includes(bCode) ? prev : [...prev, bCode]));
+    setBundlePlans(prev => {
+      const nextPlanCode = targetPlanCode || prev[bCode] || '';
+      if ((prev[bCode] || '') === nextPlanCode) return prev;
+      return { ...prev, [bCode]: nextPlanCode };
+    });
+    const bundleCategory = bundleSource.category || bundle?.category;
+    if (bundleCategory) {
+      setProductCategory(String(bundleCategory).toLowerCase());
     }
 
-    // Keep all custom/extra products added separately by the user
-    const customItems = lineItems.filter(item => !item.isBundleItem && !item.bundleId);
+    const hasExistingBundleLines = lineItems.some(
+      item => normalizeBundleCodeValue(item.bundleId || item.bundle_id) === bCode
+    );
+    if (isAlreadySelected && hasExistingBundleLines) {
+      if (planCode && plan) {
+        setLineItems(prev => applyBundlePlanToItems(prev, bCode, plan));
+      }
+      return;
+    }
 
-    // Build new bundle items from the selected package master
-    const isBio = (bundle.category || productCategory || '').toUpperCase() === 'BIOMETRIC';
-    const newBundleItems = (bundleSource.items || []).map((itm, idx) => buildMasterBundleLineItem(itm, idx, bCode, isBio, targetPlanCode, availablePlans));
+    // Build new bundle items from the selected package master (Biometric
+    // Integration is normalized to Biometric + Payroll by getBundleLineItems).
+    const isBio = String(bundleCategory || productCategory || '').toUpperCase() === 'BIOMETRIC';
+    const newBundleItems = getBundleLineItems({ ...bundleSource, bundleCode: bCode }).map((itm, idx) =>
+      buildMasterBundleLineItem(itm, idx, bCode, isBio, targetPlanCode, availablePlans)
+    );
 
-    // Place bundle modules first and preserve every manually added add-on
-    setLineItems([...newBundleItems, ...customItems]);
+    setLineItems(prev => {
+      const hasBundleLines = prev.some(
+        item => normalizeBundleCodeValue(item.bundleId || item.bundle_id) === bCode
+      );
+      if (hasBundleLines) return prev;
+      const otherBundleItems = prev.filter(item => {
+        if (!item.isBundleItem && !item.bundleId) return false;
+        return normalizeBundleCodeValue(item.bundleId || item.bundle_id) !== bCode;
+      });
+      const customItems = prev.filter(item => !item.isBundleItem && !item.bundleId);
+      return [...otherBundleItems, ...newBundleItems, ...customItems];
+    });
   };
 
   // Plan changes keep the entered duration/onboardings and only re-price the
-  // subscription line. Selecting a plan on another card switches package too.
+  // subscription line of that package. Selecting a plan on an unselected card
+  // adds that package with the chosen plan.
   const handleSelectPlan = (bundle, planCode) => {
-    const bCode = bundle.bundleCode || bundle.bundle_code;
-    if (selectedBundle !== bCode) {
+    const bCode = normalizeBundleCodeValue(bundle?.bundleCode || bundle?.bundle_code);
+    if (!bCode) return;
+    if (!selectedBundles.includes(bCode)) {
       handleSelectBundle(bundle, planCode);
       return;
     }
 
-    const fallbackBundle = ALL_FALLBACK_BUNDLES.find(b => (b.bundleCode || b.bundle_code) === bCode);
-    const bundleSource = Array.isArray(bundle.items) && bundle.items.length > 0
-      ? bundle
-      : (fallbackBundle || bundle);
+    const bundleSource = resolveBundleSource(bundle, bundles);
     const plan = getPlanByCode(getBundlePlans(bundleSource), planCode);
     if (!plan) return;
 
-    setSelectedPlan(plan.code);
-    setLineItems(prev => prev.map((item) => {
-      if (!item.isBundleDetail) return item;
+    setBundlePlans(prev => (prev[bCode] === plan.code ? prev : { ...prev, [bCode]: plan.code }));
+    setLineItems(prev => applyBundlePlanToItems(prev, bCode, plan));
+  };
 
-      const isAlreadyCustom = String(item.planCode || '').toLowerCase() === 'custom';
-      const nextRate = plan.isCustom
-        ? (isAlreadyCustom ? item.rate : '')
-        : plan.rate;
-      const updated = {
-        ...item,
-        planCode: plan.code,
-        planName: plan.name,
-        planRate: plan.isCustom ? null : plan.rate,
-        isCustomPlan: Boolean(plan.isCustom),
-        rate: nextRate
-      };
+  const replaceWithBundle = (bundle, planCode = null) => {
+    const bCode = normalizeBundleCodeValue(bundle?.bundleCode || bundle?.bundle_code);
+    if (!bCode) return;
+    const bundleSource = resolveBundleSource(bundle, bundles);
+    const availablePlans = getBundlePlans(bundleSource);
+    const requestedPlan = planCode || '';
+    const plan = getPlanByCode(availablePlans, requestedPlan)
+      || getPlanByCode(availablePlans, getDefaultPlanCode(availablePlans));
+    const targetPlanCode = plan?.code || String(requestedPlan || '').toLowerCase();
 
-      updated.description = formatBundleDescription({
-        baseDescription: updated.baseDescription,
-        planName: updated.planName,
-        durationMonths: updated.durationMonths,
-        onboardingCount: updated.onboardingCount,
-        unitPrice: updated.rate
-      });
-      return updated;
-    }));
+    setSelectedBundles([bCode]);
+    setBundlePlans({ [bCode]: targetPlanCode });
+    const bundleCategory = bundleSource.category || bundle?.category;
+    if (bundleCategory) {
+      setProductCategory(String(bundleCategory).toLowerCase());
+    }
+    const isBio = String(bundleCategory || productCategory || '').toUpperCase() === 'BIOMETRIC';
+    const newBundleItems = getBundleLineItems({ ...bundleSource, bundleCode: bCode }).map((itm, idx) =>
+      buildMasterBundleLineItem(itm, idx, bCode, isBio, targetPlanCode, availablePlans)
+    );
+    const customItems = lineItems.filter(item => !item.isBundleItem && !item.bundleId);
+    setLineItems([...newBundleItems, ...customItems]);
   };
 
   const handleCategoryChange = (newCat) => {
@@ -803,10 +942,10 @@ export default function QuotationModal({
       ? catBundles.find((bundle) => (bundle.bundleCode || bundle.bundle_code) === 'bio_standard') || catBundles[0]
       : catBundles[0];
     if (preferredBundle) {
-      handleSelectBundle(preferredBundle);
+      replaceWithBundle(preferredBundle);
     } else {
       const fallback = catLower === 'biometric' ? FALLBACK_BIOMETRIC_BUNDLES[0] : FALLBACK_WAHRMS_BUNDLES[0];
-      handleSelectBundle(fallback);
+      replaceWithBundle(fallback);
     }
   };
 
@@ -818,8 +957,8 @@ export default function QuotationModal({
   };
 
   const handleClearBundle = () => {
-    setSelectedBundle(null);
-    setSelectedPlan('');
+    setSelectedBundles([]);
+    setBundlePlans({});
     const customItems = lineItems.filter(item => !item.isBundleItem && !item.bundleId);
     if (customItems.length === 0) {
       setLineItems([{
@@ -903,7 +1042,24 @@ export default function QuotationModal({
 
   const handleRemoveLine = (idx) => {
     if (lineItems.length <= 1) return;
-    setLineItems(prev => prev.filter((_, i) => i !== idx));
+    const removingItem = lineItems[idx];
+    const removingBundleId = normalizeBundleCodeValue(removingItem?.bundleId || removingItem?.bundle_id);
+    const remainingItems = lineItems.filter((_, i) => i !== idx);
+    setLineItems(remainingItems);
+    if (removingBundleId) {
+      const stillHasBundle = remainingItems.some(
+        item => normalizeBundleCodeValue(item.bundleId || item.bundle_id) === removingBundleId
+      );
+      if (!stillHasBundle) {
+        setSelectedBundles(prev => prev.filter(code => code !== removingBundleId));
+        setBundlePlans(prev => {
+          if (!(removingBundleId in prev)) return prev;
+          const next = { ...prev };
+          delete next[removingBundleId];
+          return next;
+        });
+      }
+    }
   };
 
   const handleLineChange = (idx, field, val) => {
@@ -921,8 +1077,14 @@ export default function QuotationModal({
     if (field === 'rate' && rawValue !== '' && !/^\d*\.?\d{0,2}$/.test(rawValue)) {
       return;
     }
-    if (field === 'rate' && String(lineItems[idx]?.planCode || '').toLowerCase()) {
-      setSelectedPlan('custom');
+    const editingItem = lineItems[idx];
+    if (field === 'rate' && String(editingItem?.planCode || '').toLowerCase()) {
+      const editingBundleId = normalizeBundleCodeValue(editingItem?.bundleId || editingItem?.bundle_id);
+      if (editingBundleId) {
+        setBundlePlans(prev => (prev[editingBundleId] === 'custom'
+          ? prev
+          : { ...prev, [editingBundleId]: 'custom' }));
+      }
     }
 
     setLineItems(prev => {
@@ -983,7 +1145,7 @@ export default function QuotationModal({
   const buildDocPayload = (overrideAllowDuplicate = false, statusOverride = null) => {
     return {
       doc_type: docType,
-      selected_bundle: selectedBundle,
+      selected_bundle: selectedBundles[0] || null,
       product_category: productCategory,
       source_quotation_id: initialData.sourceQuotationId || initialData.source_quotation_id || null,
       source_quotation_number: initialData.sourceQuotationNumber || initialData.source_quotation_number || null,
@@ -1647,18 +1809,18 @@ export default function QuotationModal({
                 </h4>
                 <p className="wahrms-bundle-subtitle">
                   {productCategory === 'biometric'
-                    ? 'Choose a ready-made package or select an individual device model from the 2026 dealer price list.'
-                    : 'Select a package, then choose Pro, Business, or Custom. Subscription prices are per employee, per month.'}
+                    ? 'Choose one or more ready-made packages or device models from the 2026 dealer price list.'
+                    : 'Select one or more packages, then choose Pro, Business, or Custom for each. Subscription prices are per employee, per month.'}
                 </p>
               </div>
-              {selectedBundle && (
+              {selectedBundles.length > 0 && (
                 <button
                   type="button"
                   onClick={handleClearBundle}
                   className="wahrms-clear-bundle-btn"
-                  title="Deselect package and preserve custom items"
+                  title="Deselect packages and preserve custom items"
                 >
-                  <X size={13} /> Clear Package
+                  <X size={13} /> Clear Packages ({selectedBundles.length})
                 </button>
               )}
             </div>
@@ -1689,9 +1851,12 @@ export default function QuotationModal({
                 })
                 .map((bundle) => {
                   const bCode = bundle.bundleCode || bundle.bundle_code;
-                  const isSelected = selectedBundle === bCode;
+                  const isSelected = selectedBundles.includes(bCode);
                   const plans = getBundlePlans(bundle);
-                  const activePlan = isSelected ? getPlanByCode(plans, selectedPlan) : null;
+                  const activePlanCode = isSelected
+                    ? (bundlePlans[bCode] || getDefaultPlanCode(plans))
+                    : '';
+                  const activePlan = isSelected ? getPlanByCode(plans, activePlanCode) : null;
 
                   return (
                     <div
@@ -1833,7 +1998,7 @@ export default function QuotationModal({
                 <div className="bio-device-grid">
                   {visibleBiometricDevices.map(({ bundle, rate, ...device }) => {
                     const deviceCode = bundle.bundleCode || bundle.bundle_code;
-                    const isSelected = selectedBundle === deviceCode;
+                    const isSelected = selectedBundles.includes(deviceCode);
                     return (
                       <button
                         key={deviceCode}

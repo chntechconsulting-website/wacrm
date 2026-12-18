@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   WAHRMS_PACKAGE_CATALOG,
   WAHRMS_PACKAGE_CODES,
+  getBundleLineItems,
   getBundlePlans,
   getDefaultPlanCode,
   getPlanByCode,
@@ -180,4 +181,74 @@ test('formatted plan text parses back into the same plan', () => {
   assert.match(description, /No\. of Onboardings: 250/);
   assert.match(description, /Unit Price: Rs\. 60/);
   assert.equal(getPlanCodeFromItems([{ description }]), 'business');
+});
+
+test('Biometric Integration line item is only in the Biometric + Payroll package', () => {
+  for (const pkg of WAHRMS_PACKAGE_CATALOG) {
+    const hasIntegration = pkg.items.some((item) => item.item_code === 'BIO_INTEGRATION');
+    assert.equal(
+      hasIntegration,
+      pkg.bundleCode === 'bio_payroll',
+      `${pkg.bundleCode} Biometric Integration placement`
+    );
+  }
+
+  const bioPayroll = WAHRMS_PACKAGE_CATALOG.find((pkg) => pkg.bundleCode === 'bio_payroll');
+  const integration = bioPayroll.items.find((item) => item.item_code === 'BIO_INTEGRATION');
+  assert.ok(integration);
+  assert.equal(integration.name, 'Biometric Integration');
+  assert.equal(integration.hsn, '998314');
+  assert.equal(integration.qty, 1);
+  assert.equal(integration.rate, 4999);
+  assert.equal(integration.gstRate, 0.18);
+});
+
+test('getBundleLineItems strips stale Biometric Integration and preserves custom rates', () => {
+  const staleHrAtm = {
+    bundleCode: 'hr_atm',
+    items: [
+      { item_code: 'HR_ATM_SUB', name: 'WAHRMS HR + ATM Subscription', rate: 40 },
+      { item_code: 'BIO_INTEGRATION', name: 'Biometric Integration', hsn: '998314', rate: 4999 }
+    ]
+  };
+  const hrItems = getBundleLineItems(staleHrAtm);
+  assert.deepEqual(hrItems.map((item) => item.item_code), ['HR_ATM_SUB']);
+  assert.equal(hrItems[0].rate, 40);
+
+  const otherPackage = getBundleLineItems({
+    bundleCode: 'hr_payroll',
+    items: [
+      { item_code: 'HR_PAYROLL_SUB', name: 'WAHRMS HR + Payroll Subscription', rate: 45 },
+      { item_code: 'BIO_INTEGRATION', name: 'Biometric Integration', hsn: '998314', rate: 4999 }
+    ]
+  });
+  assert.equal(otherPackage.some((item) => item.item_code === 'BIO_INTEGRATION'), false);
+
+  const staleBioPayroll = {
+    bundleCode: 'bio_payroll',
+    items: [
+      { item_code: 'BIO_PAYROLL_SUB', name: 'WAHRMS Biometric + Payroll Subscription', rate: 45 },
+      { item_code: 'CUSTOM_SHARED_ITEM', name: 'Custom shared item', rate: 750 },
+      { item_code: 'BIO_INTEGRATION', name: 'Biometric Integration', hsn: '998314', rate: 6123 },
+      { item_code: 'BIO_INTEGRATION', name: 'Biometric Integration', hsn: '998314', rate: 1111 }
+    ]
+  };
+  const bioItems = getBundleLineItems(staleBioPayroll);
+  assert.equal(bioItems.filter((item) => item.item_code === 'BIO_INTEGRATION').length, 1);
+  assert.equal(bioItems.find((item) => item.item_code === 'BIO_INTEGRATION').rate, 6123);
+  assert.ok(bioItems.some((item) => item.item_code === 'CUSTOM_SHARED_ITEM'));
+
+  const missingIntegration = getBundleLineItems({
+    bundleCode: 'bio_payroll',
+    items: [
+      { item_code: 'BIO_PAYROLL_SUB', name: 'WAHRMS Biometric + Payroll Subscription', rate: 45 }
+    ]
+  });
+  const addedIntegration = missingIntegration.find((item) => item.item_code === 'BIO_INTEGRATION');
+  assert.ok(addedIntegration);
+  assert.equal(addedIntegration.rate, 4999);
+  assert.equal(addedIntegration.qty, 1);
+
+  const fallbackHr = getBundleLineItems({ bundleCode: 'hr_atm', items: [] });
+  assert.equal(fallbackHr.some((item) => item.item_code === 'BIO_INTEGRATION'), false);
 });

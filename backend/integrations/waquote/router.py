@@ -51,6 +51,7 @@ from services.billing_catalog import (
     enrich_bundle_items_with_plans,
     get_bundle_plans,
     get_default_bundle,
+    reconcile_wahrms_bundle_items,
     validate_custom_plan_items,
     WAHRMS_PACKAGE_CODES
 )
@@ -487,8 +488,11 @@ def get_wahrms_bundles(
                 .all()
             )
             for row in legacy_rows:
-                enriched_items = enrich_bundle_items_with_plans(
+                reconciled_items = reconcile_wahrms_bundle_items(
                     row.bundle_code, row.items or []
+                )
+                enriched_items = enrich_bundle_items_with_plans(
+                    row.bundle_code, reconciled_items
                 )
                 if enriched_items != (row.items or []):
                     row.items = enriched_items
@@ -512,7 +516,10 @@ def get_wahrms_bundles(
 
         formatted = []
         for b in bundles:
-            items = enrich_bundle_items_with_plans(b.bundle_code, b.items or [])
+            raw_items = b.items or []
+            if b.bundle_code in WAHRMS_PACKAGE_CODES:
+                raw_items = reconcile_wahrms_bundle_items(b.bundle_code, raw_items)
+            items = enrich_bundle_items_with_plans(b.bundle_code, raw_items)
             formatted.append({
                 "id": b.id,
                 "bundleCode": b.bundle_code,
@@ -546,7 +553,10 @@ def get_wahrms_bundles(
 
         fallback_bundles = []
         for idx, b in enumerate(active_fallback):
-            items = enrich_bundle_items_with_plans(b["bundle_code"], b["items"])
+            raw_items = b["items"]
+            if b["bundle_code"] in WAHRMS_PACKAGE_CODES:
+                raw_items = reconcile_wahrms_bundle_items(b["bundle_code"], raw_items)
+            items = enrich_bundle_items_with_plans(b["bundle_code"], raw_items)
             fallback_bundles.append({
                 "id": idx + 1,
                 "bundleCode": b["bundle_code"],
@@ -591,7 +601,11 @@ def create_or_update_wahrms_bundle(
     if "description" in bundle_data: b.description = bundle_data.get("description")
     if "badge" in bundle_data: b.badge = bundle_data.get("badge")
     if "features" in bundle_data: b.features = bundle_data.get("features", [])
-    if "items" in bundle_data: b.items = bundle_data.get("items", [])
+    if "items" in bundle_data:
+        items = bundle_data.get("items", [])
+        if code in WAHRMS_PACKAGE_CODES:
+            items = reconcile_wahrms_bundle_items(code, items)
+        b.items = items
     if "sortOrder" in bundle_data: b.sort_order = int(bundle_data["sortOrder"])
     if "isActive" in bundle_data: b.is_active = 1 if bundle_data["isActive"] else 0
     b.updated_at = datetime.utcnow()

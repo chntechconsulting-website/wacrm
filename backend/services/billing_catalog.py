@@ -54,16 +54,6 @@ DEFAULT_WAHRMS_BUNDLES: List[Dict[str, Any]] = [
                 "billingBasis": "employee_month",
                 "plans": build_plan_options(40, 55),
             },
-            {
-                "item_code": "BIO_INTEGRATION",
-                "name": "Biometric Integration",
-                "description": "Biometric Integration",
-                "hsn": "998314",
-                "qty": 1,
-                "rate": 4999.0,
-                "gstRate": 0.18,
-                "discount": 0.0,
-            },
         ],
         "sort_order": 1,
         "is_active": 1,
@@ -174,12 +164,25 @@ DEFAULT_WAHRMS_BUNDLES: List[Dict[str, Any]] = [
                 "discount": 0.0,
                 "billingBasis": "employee_month",
                 "plans": build_plan_options(45, 60),
-            }
+            },
+            {
+                "item_code": "BIO_INTEGRATION",
+                "name": "Biometric Integration",
+                "description": "Biometric Integration",
+                "hsn": "998314",
+                "qty": 1,
+                "rate": 4999.0,
+                "gstRate": 0.18,
+                "discount": 0.0,
+            },
         ],
         "sort_order": 4,
         "is_active": 1,
     },
 ]
+
+BIO_INTEGRATION_ITEM_CODE = "BIO_INTEGRATION"
+BIO_PAYROLL_BUNDLE_CODE = "bio_payroll"
 
 WAHRMS_PACKAGE_CODES = [bundle["bundle_code"] for bundle in DEFAULT_WAHRMS_BUNDLES]
 
@@ -464,6 +467,56 @@ def _is_subscription_item(item: Dict[str, Any]) -> bool:
     if item_code.endswith("_SUB"):
         return True
     return "subscription" in str(item.get("name") or "").lower()
+
+
+def _is_bio_integration_item(item: Dict[str, Any]) -> bool:
+    item_code = str(item.get("item_code") or item.get("itemCode") or "").strip().upper()
+    if item_code == BIO_INTEGRATION_ITEM_CODE:
+        return True
+    name = str(item.get("name") or item.get("description") or "").splitlines()[0].strip().lower()
+    hsn = str(item.get("hsn") or item.get("hsnCode") or "").strip()
+    return name == "biometric integration" and hsn.startswith("9983")
+
+
+def reconcile_wahrms_bundle_items(
+    bundle_code: str, items: Iterable[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Keep Biometric Integration only inside the Biometric + Payroll package.
+
+    Existing bundle-master rows may predate this rule (for example an older
+    HR + ATM row that included Biometric Integration, or a Biometric + Payroll
+    row without it). Reconcile those rows without discarding any other
+    admin-authored items or rates.
+    """
+    code = str(bundle_code or "").strip().lower()
+    is_bio_payroll = code == BIO_PAYROLL_BUNDLE_CODE
+    reconciled: List[Dict[str, Any]] = []
+    has_bio_integration = False
+
+    for source in items or []:
+        if not isinstance(source, dict):
+            continue
+        item = copy.deepcopy(source)
+        if _is_bio_integration_item(item):
+            if not is_bio_payroll or has_bio_integration:
+                continue
+            has_bio_integration = True
+        reconciled.append(item)
+
+    if is_bio_payroll and not has_bio_integration:
+        catalog_default = None
+        for bundle in DEFAULT_WAHRMS_BUNDLES:
+            if bundle.get("bundle_code") != BIO_PAYROLL_BUNDLE_CODE:
+                continue
+            catalog_default = next(
+                (copy.deepcopy(it) for it in bundle.get("items", []) if _is_bio_integration_item(it)),
+                None,
+            )
+            break
+        if catalog_default:
+            reconciled.append(catalog_default)
+
+    return reconciled
 
 
 def _catalog_item_for_code(bundle_code: str, item_code: str) -> Optional[Dict[str, Any]]:
