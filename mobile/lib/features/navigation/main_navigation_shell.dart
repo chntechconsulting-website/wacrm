@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/services/automatic_call_sync_service.dart';
 import '../../core/services/device_call_log_sync_service.dart';
+import '../../core/services/mobile_remote_call_service.dart';
 import '../../core/services/mobile_sim_call_service.dart';
 import '../../core/services/recording_upload_service.dart';
 import '../../core/widgets/wacrm_drawer.dart';
@@ -25,6 +26,7 @@ import '../notifications/data/notifications_repository.dart';
 import '../notifications/models/lead_assignment_popup_model.dart';
 import '../notifications/presentation/lead_assignment_popup_dialog.dart';
 import '../notifications/providers/notifications_provider.dart';
+import '../settings/presentation/remote_calling_settings_screen.dart';
 import '../settings/presentation/settings_screen.dart';
 import '../support/presentation/support_customers_screen.dart';
 import '../support/presentation/support_backup_screen.dart';
@@ -58,6 +60,7 @@ class MainNavigationShellState extends State<MainNavigationShell>
   bool _checkingLeadPopup = false;
   bool _showingLeadPopup = false;
   bool _isAppResumed = true;
+  bool _showingRemoteConsentDialog = false;
 
   @override
   void initState() {
@@ -66,28 +69,181 @@ class MainNavigationShellState extends State<MainNavigationShell>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       context.read<NotificationsProvider>().fetchNotifications();
-      _attachMobileSimCallSync();
-      _runDeviceSync();
-      _startLeadPopupPolling();
+      unawaited(_initializeShellServices());
     });
+  }
+
+  Future<void> _initializeShellServices() async {
+    _attachMobileSimCallSync();
+    await _attachRemoteCalling();
+    if (!mounted) return;
+    await _runDeviceSync();
+    if (!mounted) return;
+    _startLeadPopupPolling();
   }
 
   @override
   void dispose() {
     _leadPopupTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(MobileRemoteCallService.instance.detach());
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _isAppResumed = state == AppLifecycleState.resumed;
-    if (!_isAppResumed) return;
-    _runDeviceSync();
+    final resumed = state == AppLifecycleState.resumed;
+    _isAppResumed = resumed;
+    if (!resumed) {
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.hidden ||
+          state == AppLifecycleState.detached) {
+        unawaited(MobileRemoteCallService.instance.pause());
+      }
+      return;
+    }
+    unawaited(_handleRemoteCallingResume());
     context.read<NotificationsProvider>().fetchNotifications(
       showLoading: false,
     );
     _checkLeadAssignmentPopup();
+  }
+
+  Future<void> _handleRemoteCallingResume() async {
+    await MobileRemoteCallService.instance.resume();
+    if (!mounted) return;
+    await _runDeviceSync();
+  }
+
+  Future<void> _attachRemoteCalling() async {
+    if (!mounted) return;
+    final user = context.read<AuthProvider>().currentUser;
+    if (user == null) return;
+    final service = MobileRemoteCallService.instance;
+    final consent = await service.attach(user);
+    if (!mounted) return;
+    await service.resume();
+    if (!mounted) return;
+    if (consent == RemoteCallConsent.none) {
+      unawaited(_promptRemoteCallConsent());
+    }
+  }
+
+  Future<void> _promptRemoteCallConsent() async {
+    if (!mounted || _showingRemoteConsentDialog) return;
+    if (MobileRemoteCallService.instance.consent != RemoteCallConsent.none) {
+      return;
+    }
+    _showingRemoteConsentDialog = true;
+    final action = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Row(
+          children: [
+            Icon(Icons.phone_forwarded_rounded, color: Color(0xFF2563EB)),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Allow Web CRM calls on this phone?',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+              ),
+            ),
+          ],
+        ),
+        content: const SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'When you choose “Call via Mobile SIM” in the web CRM, this '
+                'phone can receive the call request and place the call through '
+                'your verified Office SIM. A personal SIM is never used.',
+                style: TextStyle(fontSize: 12.5, height: 1.45),
+              ),
+              SizedBox(height: 10),
+              Text(
+                'To do this, WACRM needs Android permissions for phone calling, '
+                'phone state/SIM info, call log (to confirm real call duration), '
+                'and notifications. If the phone is locked or the app is in the '
+                'background, WACRM shows a Tap to Call notification instead of '
+                'dialling automatically.',
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.45,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+              SizedBox(height: 10),
+              Text(
+                'You can disable remote calling at any time in Settings → '
+                'Remote Calling. Logging out unregisters this device.',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.45,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'later'),
+            child: const Text('Not now'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, 'enable'),
+            child: const Text('Agree & enable'),
+          ),
+        ],
+      ),
+    );
+    _showingRemoteConsentDialog = false;
+    if (!mounted) return;
+    if (action == 'enable') {
+      final ok = await MobileRemoteCallService.instance.enableRemoteCalling();
+      if (!mounted) return;
+      if (!ok) {
+        final error =
+            MobileRemoteCallService.instance.lastError ??
+            'Remote calling could not be enabled.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error),
+            backgroundColor: const Color(0xFFE5252A),
+            duration: const Duration(seconds: 5),
+            action: SnackBarAction(
+              label: 'Settings',
+              textColor: Colors.white,
+              onPressed: _openRemoteCallingSettings,
+            ),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Remote calling is enabled. This phone can now receive web CRM calls.',
+            ),
+            backgroundColor: Color(0xFF10B981),
+            duration: Duration(seconds: 4),
+          ),
+        );
+      }
+    } else {
+      await MobileRemoteCallService.instance.declineConsent();
+    }
+  }
+
+  void _openRemoteCallingSettings() {
+    if (!mounted) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const RemoteCallingSettingsScreen()),
+    );
   }
 
   /// Polls for assignment popups while the shell is visible. The backend
@@ -235,6 +391,10 @@ class MainNavigationShellState extends State<MainNavigationShell>
 
   Future<void> _syncMobileSimCall(MobileSimCallResult result) async {
     if (!mounted) return;
+    if (result.isRemote) {
+      await _syncRemoteMobileSimCall(result);
+      return;
+    }
     final callsProvider = context.read<CallsProvider>();
     final synced = await MobileSimCallService.syncResult(
       result,
@@ -267,6 +427,56 @@ class MainNavigationShellState extends State<MainNavigationShell>
               : 'Call ended, but CRM sync failed. It will retry when the app resumes.',
         ),
         backgroundColor: synced
+            ? const Color(0xFF10B981)
+            : const Color(0xFFE5252A),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  Future<void> _syncRemoteMobileSimCall(MobileSimCallResult result) async {
+    if (!mounted) return;
+    final callsProvider = context.read<CallsProvider>();
+    final employeeKey = _employeeKey;
+    final outcome = await MobileRemoteCallService.instance
+        .handleNativeCallResult(result, employeeKey: employeeKey);
+    if (!mounted) return;
+    if (outcome.synced) {
+      try {
+        await callsProvider.fetchCalls(showLoading: false);
+      } catch (_) {
+        // The result is already finalized server-side; list refresh is best-effort.
+      }
+      if (!mounted) return;
+      try {
+        final recordingResult = await RecordingUploadService.processQueue(
+          employeeKey: employeeKey,
+          callsProvider: callsProvider,
+        );
+        if (recordingResult.retryablePending > 0) {
+          await AutomaticCallSyncService.scheduleOneOffSync();
+        }
+      } catch (_) {
+        // Durable recording queue retries on the next resume/sync.
+      }
+    }
+    if (!mounted) return;
+    final contact = (outcome.contactName?.trim().isNotEmpty ?? false)
+        ? outcome.contactName!.trim()
+        : result.customerPhone;
+    final failureDetail = (outcome.message ?? '').trim();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          outcome.synced
+              ? outcome.durationSeconds > 0
+                    ? 'Remote call with $contact saved to CRM Call Logs (${outcome.durationSeconds}s).'
+                    : 'Remote call with $contact ended and saved to CRM Call Logs.'
+              : failureDetail.isNotEmpty
+              ? 'Remote call ended, but CRM sync failed: $failureDetail'
+              : 'Remote call ended, but CRM sync failed. It will retry when the app resumes.',
+        ),
+        backgroundColor: outcome.synced
             ? const Color(0xFF10B981)
             : const Color(0xFFE5252A),
         duration: const Duration(seconds: 3),

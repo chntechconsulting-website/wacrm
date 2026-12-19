@@ -78,6 +78,8 @@ class MobileSimPermissionStatus {
   final bool readCallLog;
   final bool readPhoneNumbers;
   final bool readMediaAudio;
+  final bool postNotifications;
+  final bool answerPhoneCalls;
 
   const MobileSimPermissionStatus({
     required this.callPhone,
@@ -85,14 +87,30 @@ class MobileSimPermissionStatus {
     required this.readCallLog,
     required this.readPhoneNumbers,
     required this.readMediaAudio,
+    this.postNotifications = false,
+    this.answerPhoneCalls = false,
   });
 
   bool get hasRequired => callPhone && readPhoneState;
+
+  /// Permissions required for automatic remote dialling and evidence-based
+  /// call result reporting.
+  bool get hasRemoteRequired =>
+      callPhone && readPhoneState && readCallLog && postNotifications;
 
   List<String> get missingRequired {
     final missing = <String>[];
     if (!callPhone) missing.add('Phone calling');
     if (!readPhoneState) missing.add('Phone state / SIM info');
+    return missing;
+  }
+
+  List<String> get missingRemoteRequired {
+    final missing = <String>[];
+    if (!callPhone) missing.add('Phone calling');
+    if (!readPhoneState) missing.add('Phone state / SIM info');
+    if (!readCallLog) missing.add('Call log (to confirm call duration)');
+    if (!postNotifications) missing.add('Notifications');
     return missing;
   }
 
@@ -103,6 +121,8 @@ class MobileSimPermissionStatus {
       readCallLog: map['readCallLog'] == true,
       readPhoneNumbers: map['readPhoneNumbers'] == true,
       readMediaAudio: map['readMediaAudio'] == true,
+      postNotifications: map['postNotifications'] == true,
+      answerPhoneCalls: map['answerPhoneCalls'] == true,
     );
   }
 }
@@ -134,6 +154,11 @@ class MobileSimCallResult {
   final String? simPhoneNumber;
   final String? recordingUrl;
   final String recordingStatus;
+  final String? remoteRequestId;
+  final String? attemptId;
+  final bool isRemoteCall;
+  final String? failureCode;
+  final String? failureMessage;
 
   const MobileSimCallResult({
     required this.callId,
@@ -161,7 +186,15 @@ class MobileSimCallResult {
     this.simPhoneNumber,
     this.recordingUrl,
     this.recordingStatus = 'RECORDING_UNAVAILABLE',
+    this.remoteRequestId,
+    this.attemptId,
+    this.isRemoteCall = false,
+    this.failureCode,
+    this.failureMessage,
   });
+
+  bool get isRemote =>
+      isRemoteCall || (remoteRequestId?.trim().isNotEmpty ?? false);
 
   bool get hasRecording =>
       recordingUrl != null && recordingUrl!.trim().isNotEmpty;
@@ -214,6 +247,11 @@ class MobileSimCallResult {
       recordingUrl: _asString(map['recordingUrl']),
       recordingStatus:
           _asString(map['recordingStatus']) ?? 'RECORDING_UNAVAILABLE',
+      remoteRequestId: _asString(map['remoteRequestId']),
+      attemptId: _asString(map['attemptId']),
+      isRemoteCall: map['isRemoteCall'] == true,
+      failureCode: _asString(map['failureCode']),
+      failureMessage: _asString(map['failureMessage']),
     );
   }
 }
@@ -480,6 +518,16 @@ class MobileSimCallService {
     String? contactName,
     int? customerPocId,
     SimAccount? sim,
+    bool isRemoteCall = false,
+    String? remoteRequestId,
+    String? attemptId,
+    int? officeSimSubscriptionId,
+    String? officeSimAccountId,
+    String? officeSimAccountComponent,
+    int? officeSimSlot,
+    String? officeSimFingerprint,
+    String? officeSimLabel,
+    String? officeSimPhoneNumber,
   }) async {
     if (customerPocId != null) _pocByCallId[callId] = customerPocId;
     final response = await _channel.invokeMethod<Map<dynamic, dynamic>>(
@@ -493,6 +541,16 @@ class MobileSimCallService {
         'slotIndex': sim?.slotIndex,
         'simLabel': sim?.label,
         'simPhoneNumber': sim?.phoneNumber,
+        if (isRemoteCall) 'isRemoteCall': true,
+        'remoteRequestId': ?remoteRequestId,
+        'attemptId': ?attemptId,
+        'officeSimSubscriptionId': ?officeSimSubscriptionId,
+        'officeSimAccountId': ?officeSimAccountId,
+        'officeSimAccountComponent': ?officeSimAccountComponent,
+        'officeSimSlot': ?officeSimSlot,
+        'officeSimFingerprint': ?officeSimFingerprint,
+        'officeSimLabel': ?officeSimLabel,
+        'officeSimPhoneNumber': ?officeSimPhoneNumber,
       },
     );
     return response == null
@@ -528,6 +586,15 @@ class MobileSimCallService {
     String employeeKey = 'default',
   }) {
     if (result.callId.isEmpty) return Future<bool>.value(false);
+    if (result.isRemote) {
+      // Remote (Web -> Mobile SIM) calls are finalized through the dedicated
+      // mobile-call request API. Never duplicate them via /ivr/manual-call.
+      debugPrint(
+        '[MobileSIM] Remote result ${result.remoteRequestId ?? result.callId} '
+        'must be synced through the remote-call service.',
+      );
+      return Future<bool>.value(false);
+    }
     // Never send an unresolved direction. The backend also rejects device rows
     // without a direction, but failing here avoids a guaranteed rejected write
     // and keeps the native result pending until the type is understood.

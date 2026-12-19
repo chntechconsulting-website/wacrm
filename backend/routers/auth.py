@@ -348,6 +348,30 @@ def logout(
         entity_id=current_user.id,
         details=f"User {current_user.username} logged out."
     )
+    # Best-effort revocation of the employee's registered Android device for
+    # Call via Mobile SIM. Logout must keep working even on older databases
+    # where the additive mobile-call tables have not been migrated yet.
+    try:
+        from models.employee import Employee
+        from services.mobile_call_service import revoke_employee_devices
+
+        employee = (
+            db.query(Employee).filter(Employee.user_id == current_user.id).first()
+        )
+        if employee is not None:
+            revoke_employee_devices(
+                db,
+                employee.id,
+                actor_user_id=current_user.id,
+                reason="LOGOUT",
+                username=current_user.username,
+            )
+    except Exception as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logger.warning("Mobile device revocation on logout skipped: %s", exc)
     _clear_auth_cookie(response)
     return {"message": "Logged out successfully"}
 

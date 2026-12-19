@@ -16,6 +16,7 @@
 - [x] **FastAPI** added and associated with the CHN role
 - [x] Custom URL set to **linkedin.com/in/chandramohank-dev** (verified working)
 - [x] Public visibility turned on for headline, summary, current experience, past experience, education, and profile photo
+- [x] LinkedIn account verified from phone (18 Dec 2026)
 - [x] Banner generated: `linkedin-banner.png` (1584×396) — **not uploaded yet**
 - [ ] Skanda dates — needed to fix the "Skanda + 1 more" top card
 - [ ] Banner upload

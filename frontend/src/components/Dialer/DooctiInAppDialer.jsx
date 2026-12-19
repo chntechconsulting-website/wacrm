@@ -34,6 +34,7 @@ import './DooctiInAppDialer.css';
 import { formatLeadReceived } from '../../utils/dateUtils';
 import { getCurrentEmployeeId } from '../../utils/incomingCallRouting';
 import PingoMascot from '../Common/PingoMascot';
+import { registerDooctiDialHandler } from '../../utils/dialHandlerRegistry';
 
 // Default configuration loaded dynamically from server with verified DooCTI defaults
 const DEFAULT_DOOCTI_CONFIG = {
@@ -334,6 +335,7 @@ const DooctiInAppDialer = () => {
   const connectingTimeoutRef = useRef(null);
   const isEndingCallRef = useRef(false);
   const dialpadInputRef = useRef(null);
+  const dialLeadRef = useRef(null);
 
   // -------------------------------------------------------------
   // Telephony engine lifecycle
@@ -834,6 +836,11 @@ const DooctiInAppDialer = () => {
     }
   };
 
+  // Always keep the registered global handler pointed at the latest closure.
+  useEffect(() => {
+    dialLeadRef.current = dialLead;
+  });
+
   // Answer Call Handler for Incoming Ringing Call
   // The deployed DooCTI iframe exposes no answer command to the parent page: its message
   // handler only supports C2C dialing, Logout, LeadStatus and AutoLogin. The SIP session can
@@ -1057,10 +1064,17 @@ const DooctiInAppDialer = () => {
     }
   };
 
+  // Register the direct DooCTI dial handler once; the registry manages the
+  // global window hooks and the shared DooCTI / Mobile SIM call-method chooser.
+  useEffect(() => {
+    const unregister = registerDooctiDialHandler((phone, contact) => {
+      dialLeadRef.current?.(phone, contact);
+    });
+    return unregister;
+  }, []);
+
   // Inbound Window postMessage listener
   useEffect(() => {
-    window.dooctiDial = (phone, contact) => dialLead(phone, contact);
-    window.crmDial = (phone, contact) => dialLead(phone, contact);
     window.expandDoocti = () => toggleMinimize(false);
 
     const handleCustomDialEvent = (event) => {

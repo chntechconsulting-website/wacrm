@@ -431,7 +431,9 @@ class IVRService:
         sim_slot: Optional[int] = None,
         sim_phone_number: Optional[str] = None,
         call_source: Optional[str] = None,
-        native_call_reference: Optional[str] = None
+        native_call_reference: Optional[str] = None,
+        call_origin: Optional[str] = None,
+        remote_call_request_id: Optional[str] = None,
     ) -> CallLog:
         """
         Logs a direct or manual phone call (device fallback / mobile SIM dial).
@@ -820,6 +822,12 @@ class IVRService:
                     existing.sim_slot = sim_slot
                 if notes is not None:
                     existing.notes = notes
+                if call_origin:
+                    existing.call_origin = str(call_origin).strip() or None
+                if remote_call_request_id:
+                    existing.remote_call_request_id = (
+                        str(remote_call_request_id).strip() or None
+                    )
 
                 existing_id = existing.id
                 try:
@@ -934,6 +942,12 @@ class IVRService:
             sim_label=(str(sim_label).strip() or None) if sim_label else None,
             sim_slot=sim_slot,
             native_call_reference=native_ref or None,
+            call_origin=(str(call_origin).strip() or None) if call_origin else None,
+            remote_call_request_id=(
+                (str(remote_call_request_id).strip() or None)
+                if remote_call_request_id
+                else None
+            ),
             notes=notes or default_note
         )
         db.add(call_log)

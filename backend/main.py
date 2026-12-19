@@ -69,6 +69,7 @@ from routers import (
     export,
     sales_targets,
     office_sim,
+    mobile_calls,
     team_insights,
     admin,
     finance,
@@ -385,6 +386,7 @@ app.include_router(finance.router, prefix="/api")
 app.include_router(roles.router, prefix=settings.API_V1_STR)
 app.include_router(sales_targets.router, prefix=settings.API_V1_STR)
 app.include_router(office_sim.router, prefix=settings.API_V1_STR)
+app.include_router(mobile_calls.router, prefix=settings.API_V1_STR)
 app.include_router(doocti.router, prefix=settings.API_V1_STR)
 app.include_router(support.router, prefix=settings.API_V1_STR)
 app.include_router(doocti.router, prefix="/api") # Allow /api/doocti/... paths
@@ -867,8 +869,11 @@ async def startup_db_client():
                     "ALTER TABLE call_logs ADD COLUMN recording_consent_at DATETIME NULL",
                     "ALTER TABLE call_logs ADD COLUMN native_call_reference VARCHAR(100) NULL",
                     "ALTER TABLE call_logs ADD COLUMN customer_poc_id INT NULL",
+                    "ALTER TABLE call_logs ADD COLUMN call_origin VARCHAR(50) NULL",
+                    "ALTER TABLE call_logs ADD COLUMN remote_call_request_id VARCHAR(80) NULL",
                     "ALTER TABLE call_logs ADD INDEX ix_call_logs_recording_id (recording_id)",
-                    "ALTER TABLE call_logs ADD INDEX ix_call_logs_customer_poc_id (customer_poc_id)"
+                    "ALTER TABLE call_logs ADD INDEX ix_call_logs_customer_poc_id (customer_poc_id)",
+                    "ALTER TABLE call_logs ADD INDEX ix_call_logs_remote_call_request_id (remote_call_request_id)"
                 ]:
                     try:
                         conn.execute(text(col_sql))
@@ -1627,6 +1632,18 @@ async def startup_db_client():
         print("Trial Expiry Reminder background scheduler launched.")
     except Exception as ex:
         print(f"Failed to start trial reminder scheduler: {ex}")
+
+    # Launch remote Mobile SIM call request expiry worker. It transitions
+    # unconfirmed requests past expires_at to REQUEST_EXPIRED and publishes a
+    # WebSocket update so web popups never keep waiting on stale requests.
+    try:
+        import asyncio
+        from services.mobile_call_service import start_mobile_call_expiry_scheduler
+
+        asyncio.create_task(start_mobile_call_expiry_scheduler())
+        print("Remote Mobile SIM call expiry scheduler launched.")
+    except Exception as ex:
+        print(f"Failed to start mobile call expiry scheduler: {ex}")
 
     # Launch DooCTI recording auto-link scheduler (links freshly uploaded recordings)
     try:

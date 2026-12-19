@@ -1,0 +1,165 @@
+// Central coordinator for the global click-to-dial hooks.
+//
+// `window.dooctiDial` and `window.crmDial` are used by call icons across the
+// CRM (leads, follow-ups, POCs, call logs, support queue). When the Mobile SIM
+// call widget is mounted it registers a chooser opener here so every call icon
+// offers both "Call via DooCTI" and "Call via Mobile SIM".
+//
+// Important compatibility rules:
+// - `window.dooctiDial` only exists while a DooCTI handler is registered, so
+//   existing `if (window.dooctiDial)` checks remain truthful.
+// - Explicit DooCTI buttons use `dialViaDooctiDirect()` and bypass the chooser.
+// - `window.crmDial()` without a phone number keeps opening the CRM dialer.
+
+let dooctiHandler = null;
+let crmFallbackHandler = null;
+let chooserOpener = null;
+const listeners = new Set();
+let lastSnapshot = { hasDoocti: false, hasFallback: false, hasChooser: false };
+
+const hasWindow = () => typeof window !== 'undefined';
+
+const snapshot = () => ({
+  hasDoocti: Boolean(dooctiHandler),
+  hasFallback: Boolean(crmFallbackHandler),
+  hasChooser: Boolean(chooserOpener),
+});
+
+const notifyIfChanged = () => {
+  const next = snapshot();
+  if (
+    next.hasDoocti === lastSnapshot.hasDoocti &&
+    next.hasFallback === lastSnapshot.hasFallback &&
+    next.hasChooser === lastSnapshot.hasChooser
+  ) {
+    return;
+  }
+  lastSnapshot = next;
+  listeners.forEach((listener) => {
+    try {
+      listener(next);
+    } catch (error) {
+      // A subscriber error must never break dialing.
+      console.warn('Dial registry listener failed:', error);
+    }
+  });
+};
+
+const openChooserOrFallback = (phone, contact) => {
+  if (phone) {
+    if (chooserOpener) {
+      chooserOpener(String(phone), contact || {});
+      return;
+    }
+    if (dooctiHandler) {
+      dooctiHandler(String(phone), contact || {});
+      return;
+    }
+  }
+  if (crmFallbackHandler) {
+    crmFallbackHandler(phone, contact);
+  }
+};
+
+const dooctiDialWrapper = (phone, contact) => {
+  if (phone && chooserOpener) {
+    chooserOpener(String(phone), contact || {});
+    return;
+  }
+  if (phone && dooctiHandler) {
+    dooctiHandler(String(phone), contact || {});
+    return;
+  }
+  if (!phone && crmFallbackHandler) {
+    crmFallbackHandler(phone, contact);
+  }
+};
+
+const crmDialWrapper = (phone, contact) => {
+  openChooserOrFallback(phone, contact);
+};
+
+const syncGlobals = () => {
+  if (hasWindow()) {
+    if (dooctiHandler) {
+      window.dooctiDial = dooctiDialWrapper;
+    } else if (window.dooctiDial === dooctiDialWrapper) {
+      delete window.dooctiDial;
+    }
+
+    if (dooctiHandler || crmFallbackHandler || chooserOpener) {
+      window.crmDial = crmDialWrapper;
+    } else if (window.crmDial === crmDialWrapper) {
+      delete window.crmDial;
+    }
+  }
+  notifyIfChanged();
+};
+
+/**
+ * Register the DooCTI direct-dial handler (from DooctiInAppDialer).
+ * Returns an unregister function.
+ */
+export const registerDooctiDialHandler = (handler) => {
+  if (typeof handler !== 'function') return () => {};
+  dooctiHandler = handler;
+  syncGlobals();
+  return () => {
+    if (dooctiHandler === handler) {
+      dooctiHandler = null;
+      syncGlobals();
+    }
+  };
+};
+
+/**
+ * Register the CRM dialer fallback (from DialerContext). Handles no-phone
+ * `window.crmDial()` calls that open the dialer panel.
+ */
+export const registerCrmDialFallback = (handler) => {
+  if (typeof handler !== 'function') return () => {};
+  crmFallbackHandler = handler;
+  syncGlobals();
+  return () => {
+    if (crmFallbackHandler === handler) {
+      crmFallbackHandler = null;
+      syncGlobals();
+    }
+  };
+};
+
+/**
+ * Register the call-method chooser opener (from MobileSimCallWidget).
+ */
+export const registerCallMethodChooser = (opener) => {
+  if (typeof opener !== 'function') return () => {};
+  chooserOpener = opener;
+  syncGlobals();
+  return () => {
+    if (chooserOpener === opener) {
+      chooserOpener = null;
+      syncGlobals();
+    }
+  };
+};
+
+/**
+ * Dial directly through DooCTI without showing the call-method chooser.
+ * Returns true when the DooCTI handler was invoked.
+ */
+export const dialViaDooctiDirect = (phone, contact) => {
+  if (typeof dooctiHandler !== 'function') return false;
+  if (!phone) return false;
+  dooctiHandler(String(phone), contact || {});
+  return true;
+};
+
+export const hasDooctiHandler = () => typeof dooctiHandler === 'function';
+
+export const subscribeDialRegistry = (listener) => {
+  if (typeof listener !== 'function') return () => {};
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};

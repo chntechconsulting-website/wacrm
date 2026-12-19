@@ -47,7 +47,11 @@ class ApiClient {
         requestUrl.contains('/auth/2fa/verify') ||
         requestUrl.contains('/doocti/') ||
         requestUrl.contains('/ivr/') ||
-        requestUrl.contains('/integrations/');
+        requestUrl.contains('/integrations/') ||
+        // Remote-call callbacks run in the background; a stale/revoked token
+        // is handled by the remote-call layer without triggering a UI logout
+        // loop from background work.
+        requestUrl.contains('/mobile-calls/');
     dynamic body;
 
     try {

@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import Sidebar from './Sidebar/Sidebar';
 import CRMDialer from './Dialer/CRMDialer';
 import DooctiInAppDialer from './Dialer/DooctiInAppDialer';
+import MobileSimCallWidget from './Dialer/MobileSimCallWidget';
 import CallCompletionDispositionModal from './Dialer/CallCompletionDispositionModal';
 import FollowupReminderCard from './FollowupReminder/FollowupReminderCard';
 import IncomingCallSupportPanel from './Support/IncomingCallSupportPanel';
@@ -561,6 +562,9 @@ const Layout = () => {
 
           {/* Doocti In-App WebRTC Softphone Widget */}
           <DooctiInAppDialer />
+
+          {/* Call via Mobile SIM chooser + live remote call status popup */}
+          <MobileSimCallWidget />
 
           {/* Global Automatic Follow-up Reminder Floating Notification Card */}
           <FollowupReminderCard />

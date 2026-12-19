@@ -1,0 +1,130 @@
+package com.wacrm.mobile
+
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+
+/**
+ * Small blocking HTTP client used by the background Firebase service and
+ * notification actions. Always called from a worker thread, never the main
+ * thread. Authenticates with the same employee bearer token as Flutter.
+ */
+object RemoteCallApi {
+    data class Response(
+        val statusCode: Int,
+        val body: String?,
+        val json: JSONObject?,
+    ) {
+        val isSuccessful: Boolean
+            get() = statusCode in 200..299
+    }
+
+    fun postJson(
+        config: RemoteCallStore.Config,
+        path: String,
+        payload: JSONObject,
+    ): Response {
+        if (!config.hasAuthConfig) {
+            return Response(0, null, null)
+        }
+        val base = config.apiPrefix.trim().trimEnd('/')
+        val normalizedPath = if (path.startsWith("/")) path else "/$path"
+        var connection: HttpURLConnection? = null
+        return try {
+            val url = URL("$base$normalizedPath")
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                doOutput = true
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Authorization", "Bearer ${config.authToken}")
+                setRequestProperty("X-Client", "wacrm-android-native")
+            }
+            val bytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
+            connection.setFixedLengthStreamingMode(bytes.size)
+            connection.outputStream.use { it.write(bytes) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+            val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use(BufferedReader::readText)
+            val json = try {
+                if (body.isNullOrBlank()) null else JSONObject(body)
+            } catch (_: Exception) {
+                null
+            }
+            Response(code, body, json)
+        } catch (_: Exception) {
+            Response(0, null, null)
+        } finally {
+            try {
+                connection?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun postReceived(
+        config: RemoteCallStore.Config,
+        requestId: String,
+        deliveryId: String?,
+        waitingConfirmation: Boolean,
+        fallbackReason: String?,
+    ): Response {
+        val body = JSONObject().apply {
+            put("device_id", config.deviceId)
+            if (!deliveryId.isNullOrBlank()) put("delivery_id", deliveryId.take(120))
+            put("waiting_confirmation", waitingConfirmation)
+            if (!fallbackReason.isNullOrBlank()) put("fallback_reason", fallbackReason.take(120))
+        }
+        return postJson(config, "/mobile-calls/requests/$requestId/received", body)
+    }
+
+    fun postStatusDialling(
+        config: RemoteCallStore.Config,
+        requestId: String,
+        attemptId: String,
+        simAccountId: String?,
+        simSubscriptionId: Int?,
+        simLabel: String?,
+        simSlot: Int?,
+        simPhoneNumber: String?,
+    ): Response {
+        val body = JSONObject().apply {
+            put("device_id", config.deviceId)
+            put("status", "DIALLING")
+            put("attempt_id", attemptId)
+            if (!simAccountId.isNullOrBlank()) put("sim_account_id", simAccountId.take(150))
+            simSubscriptionId?.let { put("sim_subscription_id", it) }
+            if (!simLabel.isNullOrBlank()) put("sim_label", simLabel.take(100))
+            simSlot?.let { put("sim_slot", it) }
+            if (!simPhoneNumber.isNullOrBlank()) put("sim_phone_number", simPhoneNumber.take(30))
+        }
+        return postJson(config, "/mobile-calls/requests/$requestId/status", body)
+    }
+
+    fun postResult(
+        config: RemoteCallStore.Config,
+        requestId: String,
+        payload: JSONObject,
+    ): Response = postJson(config, "/mobile-calls/requests/$requestId/result", payload)
+
+    fun postDeviceToken(
+        config: RemoteCallStore.Config,
+        fcmToken: String,
+        pushEnabled: Boolean,
+    ): Response {
+        val body = JSONObject().apply {
+            put("device_id", config.deviceId)
+            put("fcm_token", fcmToken)
+            put("push_enabled", pushEnabled)
+        }
+        return postJson(config, "/mobile-calls/devices/token", body)
+    }
+}

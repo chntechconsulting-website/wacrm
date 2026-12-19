@@ -174,6 +174,40 @@ class Settings(BaseSettings):
     IVR_API_SECRET: str = os.getenv("IVR_API_SECRET", "")
     IVR_BASE_URL: str = os.getenv("IVR_BASE_URL", "")
 
+    # ------------------------------------------------------------------
+    # Call via Mobile SIM (Web -> Backend -> FCM -> Android -> Office SIM)
+    # ------------------------------------------------------------------
+    # Firebase HTTP v1 server credentials. Supply either the service-account
+    # JSON inline (single line or base64) or a path to the JSON file. Never
+    # expose these values to the browser or mobile app.
+    FIREBASE_PROJECT_ID: str = os.getenv("FIREBASE_PROJECT_ID", "")
+    FIREBASE_SERVICE_ACCOUNT_JSON: str = os.getenv(
+        "FIREBASE_SERVICE_ACCOUNT_JSON", ""
+    )
+    FIREBASE_SERVICE_ACCOUNT_FILE: str = os.getenv(
+        "FIREBASE_SERVICE_ACCOUNT_FILE", ""
+    )
+    FIREBASE_TOKEN_URI: str = os.getenv(
+        "FIREBASE_TOKEN_URI", "https://oauth2.googleapis.com/token"
+    )
+    FIREBASE_HTTP_TIMEOUT_SECONDS: int = int(
+        os.getenv("FIREBASE_HTTP_TIMEOUT_SECONDS", "10")
+    )
+    # A remote call request is valid only for this many seconds before the
+    # device is allowed to dial. Late FCM deliveries/reconnects are rejected.
+    MOBILE_CALL_REQUEST_TTL_SECONDS: int = int(
+        os.getenv("MOBILE_CALL_REQUEST_TTL_SECONDS", "60")
+    )
+    # A device is treated as offline when no heartbeat/receipt has been seen
+    # for this many seconds. Keep this comfortably larger than the mobile
+    # heartbeat interval (30 seconds in the Android app).
+    MOBILE_CALL_DEVICE_OFFLINE_SECONDS: int = int(
+        os.getenv("MOBILE_CALL_DEVICE_OFFLINE_SECONDS", "120")
+    )
+    MOBILE_CALL_EXPIRY_SWEEP_SECONDS: int = int(
+        os.getenv("MOBILE_CALL_EXPIRY_SWEEP_SECONDS", "5")
+    )
+
     # WA HRMS Channel Partner Integration (server-to-server only).
     # The API key and webhook signing secret must never reach the browser.
     WAHRMS_CHANNEL_PARTNER_BASE_URL: str = os.getenv(

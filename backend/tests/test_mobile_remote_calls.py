@@ -1,0 +1,1293 @@
+"""Regression tests for Call via Mobile SIM (Web -> FCM -> Android Office SIM).
+
+Runs against an isolated in-memory SQLite database with a fake FCM sender and a
+captured WebSocket publisher. No real Firebase, MySQL or phone is contacted.
+"""
+
+import hashlib
+import os
+import sys
+import unittest
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
+
+BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+import models  # noqa: F401 - register every model on Base.metadata
+from database import Base, get_db
+from models.audit_log import AuditLog
+from models.call_log import CallLog
+from models.employee import Employee
+from models.followup import Followup
+from models.lead import Lead
+from models.mobile_call import MobileCallRequest, MobileDevice
+from models.office_sim import OfficeSimMapping
+from models.user import User
+from routers import mobile_calls as mobile_calls_router
+from services.auth import get_current_user
+from services.fcm_sender import BaseFCMSender, FCMResult, set_fcm_sender
+from services.mobile_call_service import (
+    expire_due_requests,
+    revoke_employee_devices,
+)
+from services.mobile_device_tokens import (
+    decrypt_fcm_token,
+    encrypt_fcm_token,
+    hash_fcm_token,
+)
+from services.notification_ws_manager import notification_ws_manager
+from utils.timezone import get_ist_now
+
+
+class FakeFCMSender(BaseFCMSender):
+    is_configured = True
+
+    def __init__(self):
+        self.sent = []
+        self.result = FCMResult(
+            accepted=True, message_id="projects/test/messages/msg-1"
+        )
+        self.raise_exc = None
+
+    def send_data_message(
+        self,
+        *,
+        token,
+        data,
+        ttl_seconds,
+        priority="HIGH",
+        collapse_key=None,
+    ):
+        if self.raise_exc is not None:
+            raise self.raise_exc
+        self.sent.append(
+            {
+                "token": token,
+                "data": dict(data),
+                "ttl_seconds": ttl_seconds,
+                "priority": priority,
+                "collapse_key": collapse_key,
+            }
+        )
+        return self.result
+
+
+class MobileRemoteCallTestCase(unittest.TestCase):
+    def setUp(self):
+        self.engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        Base.metadata.create_all(bind=self.engine)
+        self.Session = sessionmaker(
+            bind=self.engine, autoflush=False, autocommit=False
+        )
+        self.db = self.Session()
+
+        self.admin_user, self.admin_emp = self._make_person(
+            "mrc_admin", "ADMIN", "ADMINISTRATION", "+919000000001"
+        )
+        self.sales_user, self.sales_emp = self._make_person(
+            "mrc_sales", "SALES_EXECUTIVE", "SALES", "+919000000002"
+        )
+        self.other_user, self.other_emp = self._make_person(
+            "mrc_other", "SALES_EXECUTIVE", "SALES", "+919000000003"
+        )
+
+        self.lead = Lead(
+            name="Alice Customer",
+            phone="9876543210",
+            status="NEW",
+            source="Manual",
+            assigned_to=self.admin_emp.id,
+        )
+        self.sales_lead = Lead(
+            name="Bob Buyer",
+            phone="9876543211",
+            status="NEW",
+            source="Manual",
+            assigned_to=self.sales_emp.id,
+        )
+        self.db.add_all([self.lead, self.sales_lead])
+        self.db.commit()
+        self.db.refresh(self.lead)
+        self.db.refresh(self.sales_lead)
+
+        self._save_office_sim(self.admin_emp.id)
+        self._save_office_sim(self.sales_emp.id)
+
+        self.current_user = self.admin_user
+        self.published = []
+        self.fake_fcm = FakeFCMSender()
+        set_fcm_sender(self.fake_fcm)
+
+        self._ws_patch = patch.object(
+            notification_ws_manager,
+            "publish_to_user",
+            side_effect=lambda uid, msg: self.published.append((uid, msg)),
+        )
+        self._ws_patch.start()
+
+        def override_db():
+            db = self.Session()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        self.app = FastAPI()
+        self.app.include_router(mobile_calls_router.router, prefix="/api")
+        self.app.dependency_overrides[get_db] = override_db
+        self.app.dependency_overrides[get_current_user] = lambda: self.current_user
+        self.client = TestClient(self.app)
+
+    def tearDown(self):
+        self._ws_patch.stop()
+        set_fcm_sender(None)
+        self.client.close()
+        self.app.dependency_overrides.clear()
+        self.db.close()
+        Base.metadata.drop_all(bind=self.engine)
+        self.engine.dispose()
+
+    # ------------------------------------------------------------------
+    # Fixtures / helpers
+    # ------------------------------------------------------------------
+    def _make_person(self, username, role, department, phone):
+        user = User(
+            username=username,
+            hashed_password="not-used",
+            role=role,
+            department=department,
+            is_active=True,
+        )
+        self.db.add(user)
+        self.db.commit()
+        self.db.refresh(user)
+        employee = Employee(
+            user_id=user.id,
+            name=username.replace("_", " ").title(),
+            email=f"{username}@example.test",
+            phone=phone,
+            username=username,
+            role=role,
+            department=department,
+            status="ACTIVE",
+        )
+        self.db.add(employee)
+        self.db.commit()
+        self.db.refresh(employee)
+        return user, employee
+
+    def _save_office_sim(self, employee_id, **overrides):
+        values = dict(
+            employee_id=employee_id,
+            subscription_id=2,
+            sim_slot=1,
+            carrier_name="Jio",
+            display_name="Office SIM",
+            phone_number="+919999900001",
+            phone_account_id="office-account-2",
+            phone_account_component="com.android.phone/.TelephonyConnectionService",
+            sim_fingerprint="a" * 64,
+            status="VERIFIED",
+            verified_at=get_ist_now(),
+        )
+        values.update(overrides)
+        mapping = (
+            self.db.query(OfficeSimMapping)
+            .filter(OfficeSimMapping.employee_id == employee_id)
+            .first()
+        )
+        if mapping is None:
+            mapping = OfficeSimMapping(**values)
+            self.db.add(mapping)
+        else:
+            for key, value in values.items():
+                setattr(mapping, key, value)
+        self.db.commit()
+        return mapping
+
+    def _as(self, user):
+        self.current_user = user
+
+    def _register_device(self, device_id="device-admin-1", **overrides):
+        body = {
+            "device_id": device_id,
+            "device_name": "Pixel 8",
+            "manufacturer": "Google",
+            "model": "Pixel 8",
+            "platform": "android",
+            "os_version": "Android 15",
+            "app_version": "1.0.0",
+            "fcm_token": f"fcm-token-{device_id}",
+            "push_enabled": True,
+            "consent_granted": True,
+            "consent_version": "v1",
+            "capabilities": {
+                "can_end_call": False,
+                "auto_call_foreground": True,
+                "auto_call_background": False,
+            },
+            "permissions": {
+                "call_phone": True,
+                "read_call_log": True,
+                "post_notifications": True,
+            },
+            "call_state": "IDLE",
+            "sim_state": {"office_sim_present": True},
+        }
+        body.update(overrides)
+        return self.client.post("/api/mobile-calls/devices/register", json=body)
+
+    def _device(self, device_id="device-admin-1"):
+        return (
+            self.db.query(MobileDevice)
+            .filter(MobileDevice.device_id == device_id)
+            .first()
+        )
+
+    def _request_row(self, request_id):
+        self.db.expire_all()
+        return (
+            self.db.query(MobileCallRequest)
+            .filter(MobileCallRequest.request_id == request_id)
+            .first()
+        )
+
+    def _create_request(self, **overrides):
+        body = {
+            "lead_id": self.lead.id,
+            "customer_phone": "9876543210",
+            "customer_name": "Alice Customer",
+        }
+        body.update(overrides)
+        return self.client.post("/api/mobile-calls/requests", json=body)
+
+    def _received(self, request_id, **overrides):
+        body = {"device_id": "device-admin-1", "waiting_confirmation": False}
+        body.update(overrides)
+        return self.client.post(
+            f"/api/mobile-calls/requests/{request_id}/received", json=body
+        )
+
+    def _status(self, request_id, status, **overrides):
+        body = {
+            "device_id": "device-admin-1",
+            "status": status,
+            "attempt_id": "attempt-1",
+            "sim_account_id": "subId:2",
+            "sim_subscription_id": 2,
+            "sim_label": "Office SIM",
+            "sim_slot": 1,
+            "sim_phone_number": "+919999900001",
+        }
+        body.update(overrides)
+        return self.client.post(
+            f"/api/mobile-calls/requests/{request_id}/status", json=body
+        )
+
+    def _result(self, request_id, **overrides):
+        now = get_ist_now()
+        body = {
+            "device_id": "device-admin-1",
+            "call_status": "COMPLETED",
+            "duration_seconds": 42,
+            "started_at": (now - timedelta(seconds=55)).isoformat(),
+            "answered_at": (now - timedelta(seconds=48)).isoformat(),
+            "ended_at": now.isoformat(),
+            "native_call_reference": "native-1",
+            "sim_account_id": "subId:2",
+            "sim_subscription_id": 2,
+            "sim_label": "Office SIM",
+            "sim_slot": 1,
+            "sim_phone_number": "+919999900001",
+        }
+        body.update(overrides)
+        return self.client.post(
+            f"/api/mobile-calls/requests/{request_id}/result", json=body
+        )
+
+    def _start_dialing_request(self, request_id="req-happy", **overrides):
+        self._as(self.admin_user)
+        self._register_device()
+        created = self._create_request(request_id=request_id, **overrides)
+        self.assertEqual(created.status_code, 201, created.text)
+        request_id = created.json()["request_id"]
+        received = self._received(request_id)
+        self.assertEqual(received.status_code, 200, received.text)
+        dialing = self._status(request_id, "DIALLING")
+        self.assertEqual(dialing.status_code, 200, dialing.text)
+        self.assertTrue(dialing.json()["accepted"], dialing.text)
+        return request_id
+
+    def _audit_actions(self, request_id):
+        self.db.expire_all()
+        return [
+            row.action
+            for row in self.db.query(AuditLog)
+            .filter(AuditLog.entity_id == str(request_id))
+            .order_by(AuditLog.id.asc())
+            .all()
+        ]
+
+    # ------------------------------------------------------------------
+    # Device registration / security
+    # ------------------------------------------------------------------
+    def test_device_registration_requires_explicit_consent(self):
+        response = self._register_device(consent_granted=False)
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(self.db.query(MobileDevice).count(), 0)
+
+    def test_device_registration_encrypts_token_and_never_returns_it(self):
+        response = self._register_device()
+        self.assertEqual(response.status_code, 201, response.text)
+        data = response.json()
+        self.assertTrue(data["is_active"])
+        self.assertTrue(data["online"])
+        self.assertTrue(data["fcm_registered"])
+        self.assertTrue(data["push_enabled"])
+        self.assertTrue(data["push_configured"])
+        self.assertTrue(data["consent_granted"])
+        self.assertNotIn("fcm-token-device-admin-1", response.text)
+        self.assertNotIn("fcm_token", data)
+
+        stored = self._device()
+        self.assertNotEqual(stored.fcm_token_encrypted, "fcm-token-device-admin-1")
+        self.assertEqual(
+            decrypt_fcm_token(stored.fcm_token_encrypted),
+            "fcm-token-device-admin-1",
+        )
+        self.assertEqual(
+            stored.fcm_token_hash,
+            hashlib.sha256(b"fcm-token-device-admin-1").hexdigest(),
+        )
+        listing = self.client.get("/api/mobile-calls/devices")
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self.assertNotIn("fcm-token-device-admin-1", listing.text)
+
+    def test_registering_new_device_revokes_previous_and_cancels_pending_request(self):
+        self._register_device("device-admin-1")
+        created = self._create_request(request_id="req-replace")
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["status"], "SENDING")
+
+        replaced = self._register_device(
+            "device-admin-2", device_name="Samsung S24", manufacturer="Samsung"
+        )
+        self.assertEqual(replaced.status_code, 201, replaced.text)
+
+        old = self._device("device-admin-1")
+        new = self._device("device-admin-2")
+        self.assertFalse(old.is_active)
+        self.assertIsNone(old.fcm_token_encrypted)
+        self.assertEqual(old.revocation_reason, "REPLACED_BY_NEW_DEVICE")
+        self.assertTrue(new.is_active)
+
+        row = self._request_row("req-replace")
+        self.assertEqual(row.status, "CANCELLED")
+        self.assertEqual(row.failure_code, "DEVICE_REVOKED")
+        self.assertEqual(row.failure_message[:16], "The registered d")
+
+        # Revoked device callbacks are rejected outright.
+        late = self._received("req-replace")
+        self.assertEqual(late.status_code, 403, late.text)
+
+    def test_revoke_and_unregister_cancel_requests_and_clear_token(self):
+        self._register_device()
+        created = self._create_request(request_id="req-revoke")
+        self.assertEqual(created.status_code, 201, created.text)
+        revoked = self.client.post(
+            "/api/mobile-calls/devices/revoke",
+            json={"device_id": "device-admin-1"},
+        )
+        self.assertEqual(revoked.status_code, 200, revoked.text)
+        self.assertFalse(revoked.json()["device"]["is_active"])
+        self.assertFalse(revoked.json()["device"]["fcm_registered"])
+        self.assertEqual(revoked.json()["summary"]["cancelled_requests"], 1)
+        row = self._request_row("req-revoke")
+        self.assertEqual(row.status, "CANCELLED")
+        self.assertEqual(row.failure_code, "DEVICE_REVOKED")
+
+        # Logout helper revokes the active device too.
+        again = self._register_device()
+        self.assertEqual(again.status_code, 201, again.text)
+        summary = revoke_employee_devices(
+            self.db,
+            self.admin_emp.id,
+            actor_user_id=self.admin_user.id,
+            reason="LOGOUT",
+            username=self.admin_user.username,
+        )
+        self.assertEqual(summary["revoked_devices"], 1)
+        stored = self._device()
+        self.assertFalse(stored.is_active)
+        self.assertEqual(stored.revocation_reason, "LOGOUT")
+        self.assertIsNone(stored.fcm_token_encrypted)
+
+    def test_device_belongs_to_one_employee_and_cross_employee_access_denied(self):
+        self._register_device()
+        self._as(self.sales_user)
+        stolen = self.client.post(
+            "/api/mobile-calls/devices/token",
+            json={
+                "device_id": "device-admin-1",
+                "fcm_token": "attacker-token",
+                "push_enabled": True,
+            },
+        )
+        self.assertEqual(stolen.status_code, 403, stolen.text)
+        ctx = self.client.get(
+            "/api/mobile-calls/context", params={"device_id": "device-admin-1"}
+        )
+        self.assertEqual(ctx.status_code, 403, ctx.text)
+
+    def test_fcm_token_encryption_round_trip_and_tamper(self):
+        encrypted = encrypt_fcm_token("token-value")
+        self.assertEqual(decrypt_fcm_token(encrypted), "token-value")
+        self.assertIsNone(decrypt_fcm_token(encrypted + "corrupt"))
+        self.assertEqual(len(hash_fcm_token("token-value")), 64)
+
+    # ------------------------------------------------------------------
+    # Context / eligibility
+    # ------------------------------------------------------------------
+    def test_context_returns_eligible_mobile_sim_details_without_raw_token(self):
+        self._register_device()
+        response = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertTrue(data["eligible"])
+        self.assertTrue(data["can_place_call"])
+        self.assertEqual(data["calling_method"], "MOBILE_SIM")
+        self.assertEqual(data["calling_method_label"], "Call via Mobile SIM")
+        self.assertEqual(data["call_origin"], "Web to Mobile SIM")
+        self.assertEqual(data["customer_name"], "Alice Customer")
+        self.assertEqual(data["customer_phone"], "9876543210")
+        self.assertEqual(data["employee_id"], self.admin_emp.id)
+        self.assertEqual(data["device"]["device_id"], "device-admin-1")
+        self.assertEqual(data["office_sim"]["status"], "VERIFIED")
+        self.assertEqual(data["office_sim"]["subscription_id"], 2)
+        self.assertNotIn("fcm-token-device-admin-1", response.text)
+
+    def test_context_reports_preflight_failures(self):
+        # No device yet.
+        response = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()["eligible"])
+        self.assertEqual(response.json()["failure_code"], "NO_REGISTERED_DEVICE")
+
+        self._register_device()
+        # Invalid phone.
+        bad = self.client.get(
+            "/api/mobile-calls/context",
+            params={"lead_id": self.lead.id, "customer_phone": "12"},
+        )
+        self.assertEqual(bad.status_code, 200, bad.text)
+        self.assertEqual(bad.json()["failure_code"], "INVALID_PHONE")
+
+        # Device offline.
+        device = self._device()
+        device.last_seen_at = get_ist_now() - timedelta(minutes=30)
+        self.db.commit()
+        offline = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertEqual(offline.json()["failure_code"], "DEVICE_OFFLINE")
+
+        # Device already on a call.
+        device.last_seen_at = get_ist_now()
+        device.call_state = "OFFHOOK"
+        self.db.commit()
+        busy = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertEqual(busy.json()["failure_code"], "DEVICE_BUSY")
+
+        # Office SIM not configured.
+        device.call_state = "IDLE"
+        self.db.query(OfficeSimMapping).filter(
+            OfficeSimMapping.employee_id == self.admin_emp.id
+        ).delete()
+        self.db.commit()
+        sim_missing = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertEqual(
+            sim_missing.json()["failure_code"], "OFFICE_SIM_NOT_CONFIGURED"
+        )
+
+        # Unverified Office SIM.
+        self._save_office_sim(self.admin_emp.id, status="REQUIRES_VERIFICATION")
+        unverified = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertEqual(
+            unverified.json()["failure_code"], "OFFICE_SIM_UNVERIFIED"
+        )
+
+    def test_context_enforces_lead_access(self):
+        self._as(self.sales_user)
+        response = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertEqual(response.status_code, 403, response.text)
+
+    # ------------------------------------------------------------------
+    # Create request / FCM dispatch / idempotency
+    # ------------------------------------------------------------------
+    def test_create_request_sends_high_priority_data_message_with_expiry(self):
+        self._register_device()
+        response = self._create_request(request_id="req-send", notes="Call about quote")
+        self.assertEqual(response.status_code, 201, response.text)
+        data = response.json()
+        self.assertEqual(data["request_id"], "req-send")
+        self.assertEqual(data["status"], "SENDING")
+        self.assertEqual(data["status_label"], "Sending call request")
+        self.assertEqual(data["calling_method_label"], "Call via Mobile SIM")
+        self.assertEqual(data["call_origin"], "Web to Mobile SIM")
+        self.assertTrue(data["can_cancel"])
+        self.assertEqual(data["device_id"], "device-admin-1")
+        self.assertEqual(data["office_sim"]["subscription_id"], 2)
+        self.assertEqual(data["notes"], "Call about quote")
+        self.assertEqual(data["fcm_message_id"], "projects/test/messages/msg-1")
+
+        self.assertEqual(len(self.fake_fcm.sent), 1)
+        sent = self.fake_fcm.sent[0]
+        self.assertEqual(sent["token"], "fcm-token-device-admin-1")
+        self.assertEqual(sent["priority"], "HIGH")
+        self.assertGreater(sent["ttl_seconds"], 0)
+        self.assertLessEqual(sent["ttl_seconds"], 60)
+        self.assertEqual(sent["data"]["type"], "MOBILE_CALL_REQUEST")
+        self.assertEqual(sent["data"]["request_id"], "req-send")
+        self.assertEqual(sent["data"]["customer_phone"], "9876543210")
+        self.assertEqual(sent["data"]["office_sim_subscription_id"], "2")
+        self.assertEqual(sent["data"]["office_sim_account_id"], "office-account-2")
+        self.assertEqual(sent["data"]["call_origin"], "Web to Mobile SIM")
+        self.assertTrue(sent["data"]["expires_at_ms"].isdigit())
+
+        self.assertTrue(self.published)
+        uid, payload = self.published[-1]
+        self.assertEqual(uid, self.admin_user.id)
+        self.assertEqual(payload["type"], "mobile_call_status")
+        self.assertEqual(payload["request"]["request_id"], "req-send")
+        self.assertIn("MOBILE_CALL_REQUESTED", self._audit_actions("req-send"))
+
+    def test_create_request_is_idempotent_and_rejects_foreign_request_id(self):
+        self._register_device()
+        first = self._create_request(request_id="req-idem")
+        self.assertEqual(first.status_code, 201, first.text)
+        second = self._create_request(request_id="req-idem")
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(second.json()["request_id"], "req-idem")
+        self.assertEqual(second.json()["status"], "SENDING")
+        self.assertEqual(len(self.fake_fcm.sent), 1)
+        self.assertEqual(self.db.query(MobileCallRequest).count(), 1)
+
+        self._as(self.sales_user)
+        stolen = self._create_request(request_id="req-idem")
+        self.assertEqual(stolen.status_code, 409, stolen.text)
+
+    def test_second_request_while_active_is_blocked_as_device_busy(self):
+        self._register_device()
+        first = self._create_request(request_id="req-first")
+        self.assertEqual(first.status_code, 201, first.text)
+        second = self._create_request(request_id="req-second")
+        self.assertEqual(second.status_code, 201, second.text)
+        data = second.json()
+        self.assertEqual(data["status"], "CALL_FAILED")
+        self.assertEqual(data["failure_code"], "DEVICE_BUSY")
+        self.assertFalse(data["can_cancel"])
+        self.assertEqual(len(self.fake_fcm.sent), 1)
+        self.assertEqual(self._request_row("req-first").status, "SENDING")
+
+    def test_create_request_preflight_failures_are_persisted_not_dialled(self):
+        # No registered device.
+        no_device = self._create_request(request_id="req-nodev")
+        self.assertEqual(no_device.status_code, 201, no_device.text)
+        self.assertEqual(no_device.json()["status"], "DEVICE_OFFLINE")
+        self.assertEqual(no_device.json()["failure_code"], "NO_REGISTERED_DEVICE")
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+
+        self._register_device()
+        # Office SIM not configured.
+        self.db.query(OfficeSimMapping).filter(
+            OfficeSimMapping.employee_id == self.admin_emp.id
+        ).delete()
+        self.db.commit()
+        no_sim = self._create_request(request_id="req-nosim")
+        self.assertEqual(no_sim.status_code, 201, no_sim.text)
+        self.assertEqual(no_sim.json()["failure_code"], "OFFICE_SIM_NOT_CONFIGURED")
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+
+        self._save_office_sim(self.admin_emp.id)
+        # Offline device.
+        device = self._device()
+        device.last_seen_at = get_ist_now() - timedelta(minutes=30)
+        self.db.commit()
+        offline = self._create_request(request_id="req-offline")
+        self.assertEqual(offline.status_code, 201, offline.text)
+        self.assertEqual(offline.json()["status"], "DEVICE_OFFLINE")
+        self.assertEqual(offline.json()["failure_code"], "DEVICE_OFFLINE")
+
+        # Invalid phone.
+        invalid = self._create_request(
+            request_id="req-badphone", customer_phone="not-a-number"
+        )
+        self.assertEqual(invalid.status_code, 400, invalid.text)
+        self.assertIsNone(self._request_row("req-badphone"))
+
+    def test_fcm_not_configured_blocks_request(self):
+        self._register_device()
+        self.fake_fcm.is_configured = False
+        response = self._create_request(request_id="req-nofcm")
+        self.assertEqual(response.status_code, 201, response.text)
+        data = response.json()
+        self.assertEqual(data["status"], "CALL_FAILED")
+        self.assertEqual(data["failure_code"], "FCM_NOT_CONFIGURED")
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+        actions = self._audit_actions("req-nofcm")
+        self.assertIn("MOBILE_CALL_REQUEST_BLOCKED", actions)
+
+    def test_invalid_fcm_token_is_cleared_and_next_request_reports_missing(self):
+        self._register_device()
+        self.fake_fcm.result = FCMResult(
+            accepted=False,
+            error_code="UNREGISTERED",
+            error_message="Requested entity was not found.",
+            invalid_token=True,
+        )
+        response = self._create_request(request_id="req-badtoken")
+        self.assertEqual(response.status_code, 201, response.text)
+        data = response.json()
+        self.assertEqual(data["status"], "CALL_FAILED")
+        self.assertEqual(data["failure_code"], "FCM_TOKEN_INVALID")
+        device = self._device()
+        self.assertFalse(device.fcm_token_valid)
+        self.assertFalse(device.push_enabled)
+        self.assertIsNone(device.fcm_token_encrypted)
+        self.assertIn("MOBILE_DEVICE_TOKEN_INVALID", self._audit_actions(device.device_id))
+
+        second = self._create_request(request_id="req-after-badtoken")
+        self.assertEqual(second.status_code, 201, second.text)
+        self.assertEqual(second.json()["status"], "DEVICE_OFFLINE")
+        self.assertEqual(second.json()["failure_code"], "FCM_TOKEN_MISSING")
+
+    def test_fcm_send_exception_is_handled_as_failure(self):
+        self._register_device()
+        self.fake_fcm.raise_exc = RuntimeError("network down")
+        response = self._create_request(request_id="req-fcmexc")
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["status"], "CALL_FAILED")
+        self.assertEqual(response.json()["failure_code"], "FCM_SEND_FAILED")
+
+    # ------------------------------------------------------------------
+    # Request lifecycle: received, dialling, connected, ended
+    # ------------------------------------------------------------------
+    def test_full_call_lifecycle_creates_single_call_log_with_origin(self):
+        self._register_device()
+        created = self._create_request(request_id="req-happy", notes="Discuss plan")
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["status"], "SENDING")
+
+        received = self._received("req-happy")
+        self.assertEqual(received.status_code, 200, received.text)
+        self.assertEqual(received.json()["request"]["status"], "REQUEST_RECEIVED")
+        self.assertEqual(
+            received.json()["request"]["status_label"], "Request received"
+        )
+        self.assertTrue(received.json()["should_dial"])
+
+        dialing = self._status("req-happy", "DIALLING")
+        self.assertEqual(dialing.status_code, 200, dialing.text)
+        dial_payload = dialing.json()
+        self.assertTrue(dial_payload["accepted"])
+        self.assertTrue(dial_payload["should_dial"])
+        self.assertEqual(dial_payload["request"]["status"], "DIALLING")
+        self.assertEqual(dial_payload["request"]["status_label"], "Dialling")
+        self.assertFalse(dial_payload["request"]["can_cancel"])
+        self.assertFalse(dial_payload["request"]["can_end_call"])
+        self.assertEqual(dial_payload["request"]["sim_account_id"], "subId:2")
+        self.assertEqual(dial_payload["request"]["sim_slot"], 1)
+        self.assertIsNotNone(dial_payload["request"]["dialing_at"])
+
+        # DIALLING creates the pending call-history row through the existing
+        # manual-call pipeline with the remote origin metadata.
+        self.db.expire_all()
+        call_logs = self.db.query(CallLog).all()
+        self.assertEqual(len(call_logs), 1)
+        attempt = call_logs[0]
+        self.assertEqual(attempt.call_status, "DIALING")
+        self.assertEqual(attempt.provider_call_id, "req-happy")
+        self.assertEqual(attempt.call_origin, "Web to Mobile SIM")
+        self.assertEqual(attempt.remote_call_request_id, "req-happy")
+        self.assertEqual(attempt.lead_id, self.lead.id)
+        self.assertEqual(attempt.employee_id, self.admin_emp.id)
+        self.assertEqual(attempt.call_direction, "OUTBOUND")
+        self.assertEqual(attempt.to_number, "9876543210")
+
+        result = self._result("req-happy")
+        self.assertEqual(result.status_code, 200, result.text)
+        final = result.json()
+        self.assertTrue(final["accepted"])
+        self.assertEqual(final["request"]["status"], "CALL_ENDED")
+        self.assertEqual(final["request"]["status_label"], "Call ended")
+        self.assertEqual(final["request"]["duration_seconds"], 42)
+        self.assertEqual(final["request"]["connected_at"] is not None, True)
+        self.assertEqual(final["request"]["call_log_id"], attempt.id)
+        statuses = [
+            item["status"] for item in final["request"]["status_history"]
+        ]
+        self.assertEqual(
+            statuses,
+            [
+                "SENDING",
+                "REQUEST_RECEIVED",
+                "DIALLING",
+                "CONNECTED",
+                "CALL_ENDED",
+            ],
+        )
+
+        self.db.expire_all()
+        final_logs = self.db.query(CallLog).all()
+        self.assertEqual(len(final_logs), 1)
+        call = final_logs[0]
+        self.assertEqual(call.id, attempt.id)
+        self.assertEqual(call.call_status, "COMPLETED")
+        self.assertEqual(call.duration_seconds, 42)
+        self.assertEqual(call.call_origin, "Web to Mobile SIM")
+        self.assertEqual(call.remote_call_request_id, "req-happy")
+        self.assertEqual(call.lead_id, self.lead.id)
+        self.assertEqual(call.employee_id, self.admin_emp.id)
+        self.assertEqual(call.to_number, "9876543210")
+        self.assertEqual(call.call_direction, "OUTBOUND")
+        self.assertEqual(call.sim_account_id, "subId:2")
+        self.assertEqual(call.sim_label, "Office SIM")
+        self.assertEqual(call.sim_slot, 1)
+        self.assertEqual(call.notes, "Discuss plan")
+        self.assertIsNotNone(call.started_at)
+        self.assertIsNotNone(call.answered_at)
+        self.assertIsNotNone(call.ended_at)
+        self.assertIsNone(call.recording_url)
+
+        # Retrying the final result is idempotent and never duplicates history.
+        retried = self._result("req-happy")
+        self.assertEqual(retried.status_code, 200, retried.text)
+        self.assertEqual(retried.json()["reason"], "ALREADY_FINALIZED")
+        self.db.expire_all()
+        self.assertEqual(self.db.query(CallLog).count(), 1)
+
+        # WebSocket events are scoped to the requesting user and never fake
+        # connection before Android/call-log evidence.
+        events = [
+            payload["event"]
+            for uid, payload in self.published
+            if uid == self.admin_user.id and payload.get("request", {}).get("request_id") == "req-happy"
+        ]
+        self.assertIn("sending", events)
+        self.assertIn("connected", events)
+        self.assertIn("call_ended", events)
+        self.assertLess(events.index("connected"), events.index("call_ended"))
+        for _, payload in self.published:
+            self.assertEqual(payload["type"], "mobile_call_status")
+
+        actions = self._audit_actions("req-happy")
+        self.assertIn("MOBILE_CALL_REQUESTED", actions)
+        self.assertIn("MOBILE_CALL_DIALLING", actions)
+        self.assertIn("MOBILE_CALL_CONNECTED", actions)
+        self.assertIn("MOBILE_CALL_ENDED", actions)
+
+    def test_dialing_requires_receipt_and_is_idempotent_per_attempt(self):
+        self._register_device()
+        created = self._create_request(request_id="req-dial-idem")
+        self.assertEqual(created.status_code, 201, created.text)
+        early = self._status("req-dial-idem", "DIALLING")
+        self.assertEqual(early.status_code, 200, early.text)
+        self.assertFalse(early.json()["accepted"])
+        self.assertEqual(early.json()["reason"], "REQUEST_NOT_RECEIVED")
+        self.assertFalse(early.json()["should_dial"])
+        self.assertEqual(self.db.query(CallLog).count(), 0)
+
+        self._received("req-dial-idem")
+        first = self._status("req-dial-idem", "DIALLING", attempt_id="att-A")
+        self.assertTrue(first.json()["should_dial"])
+        retry = self._status("req-dial-idem", "DIALLING", attempt_id="att-A")
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertTrue(retry.json()["accepted"])
+        self.assertTrue(retry.json()["should_dial"])
+        self.assertEqual(retry.json()["reason"], "IDEMPOTENT_RETRY")
+        other_attempt = self._status(
+            "req-dial-idem", "DIALLING", attempt_id="att-B"
+        )
+        self.assertFalse(other_attempt.json()["accepted"])
+        self.assertEqual(other_attempt.json()["reason"], "ALREADY_DIALLING")
+        self.assertFalse(other_attempt.json()["should_dial"])
+        self.assertEqual(self.db.query(CallLog).count(), 1)
+
+    def test_waiting_confirmation_fallback_and_cancel(self):
+        self._register_device()
+        created = self._create_request(request_id="req-fallback")
+        self.assertEqual(created.status_code, 201, created.text)
+        waiting = self._received(
+            "req-fallback",
+            waiting_confirmation=True,
+            fallback_reason="BACKGROUND_RESTRICTION",
+        )
+        self.assertEqual(waiting.status_code, 200, waiting.text)
+        self.assertTrue(waiting.json()["accepted"])
+        self.assertFalse(waiting.json()["should_dial"])
+        self.assertEqual(waiting.json()["reason"], "WAITING_CONFIRMATION")
+        self.assertEqual(
+            waiting.json()["request"]["status"], "WAITING_CONFIRMATION"
+        )
+        self.assertEqual(
+            waiting.json()["request"]["status_label"],
+            "Waiting for mobile confirmation",
+        )
+        self.assertIsNotNone(waiting.json()["request"]["waiting_confirmation_at"])
+
+        cancelled = self.client.post(
+            "/api/mobile-calls/requests/req-fallback/cancel",
+            json={"reason": "Customer asked to call later"},
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        self.assertEqual(cancelled.json()["status"], "CANCELLED")
+        self.assertEqual(cancelled.json()["status_label"], "Call cancelled")
+        self.assertFalse(cancelled.json()["can_cancel"])
+        self.assertEqual(len(self.fake_fcm.sent), 2)
+        self.assertEqual(self.fake_fcm.sent[-1]["data"]["type"], "MOBILE_CALL_CANCEL")
+        self.assertEqual(self.fake_fcm.sent[-1]["data"]["request_id"], "req-fallback")
+
+        late = self._status("req-fallback", "DIALLING")
+        self.assertEqual(late.status_code, 200, late.text)
+        self.assertFalse(late.json()["accepted"])
+        self.assertFalse(late.json()["should_dial"])
+        self.assertEqual(late.json()["request"]["status"], "CANCELLED")
+        self.assertEqual(self.db.query(CallLog).count(), 0)
+
+    def test_cancel_is_not_allowed_after_dialing_and_is_owner_scoped(self):
+        request_id = self._start_dialing_request("req-active-cancel")
+        cancel = self.client.post(f"/api/mobile-calls/requests/{request_id}/cancel")
+        self.assertEqual(cancel.status_code, 409, cancel.text)
+
+        self._as(self.sales_user)
+        read = self.client.get(f"/api/mobile-calls/requests/{request_id}")
+        self.assertEqual(read.status_code, 403, read.text)
+
+    def test_expiry_blocks_dial_and_publishes_expired_status(self):
+        self._register_device()
+        created = self._create_request(request_id="req-expire")
+        self.assertEqual(created.status_code, 201, created.text)
+        self._received("req-expire")
+        row = self._request_row("req-expire")
+        row.expires_at = get_ist_now() - timedelta(seconds=5)
+        self.db.commit()
+
+        late = self._status("req-expire", "DIALLING")
+        self.assertEqual(late.status_code, 200, late.text)
+        payload = late.json()
+        self.assertFalse(payload["accepted"])
+        self.assertFalse(payload["should_dial"])
+        self.assertEqual(payload["reason"], "REQUEST_EXPIRED")
+        self.assertEqual(payload["request"]["status"], "REQUEST_EXPIRED")
+        self.assertEqual(payload["request"]["status_label"], "Request expired")
+        self.assertEqual(self.db.query(CallLog).count(), 0)
+
+        # A connected result after expiry is rejected, never logged.
+        connected = self._result("req-expire")
+        self.assertEqual(connected.status_code, 409, connected.text)
+        self.assertEqual(self.db.query(CallLog).count(), 0)
+
+        # Received/late FCM also cannot dial an expired request.
+        late_receipt = self._received("req-expire")
+        self.assertEqual(late_receipt.status_code, 200, late_receipt.text)
+        self.assertFalse(late_receipt.json()["should_dial"])
+        self.assertFalse(late_receipt.json()["accepted"])
+
+    def test_expiry_sweep_transitions_pending_requests(self):
+        self._register_device()
+        created = self._create_request(request_id="req-sweep")
+        self.assertEqual(created.status_code, 201, created.text)
+        row = self._request_row("req-sweep")
+        row.expires_at = get_ist_now() - timedelta(seconds=1)
+        self.db.commit()
+        expired = expire_due_requests(self.db, employee_id=self.admin_emp.id)
+        self.assertEqual([r.request_id for r in expired], ["req-sweep"])
+        self.assertEqual(self._request_row("req-sweep").status, "REQUEST_EXPIRED")
+        self.assertTrue(
+            any(
+                payload.get("request", {}).get("request_id") == "req-sweep"
+                and payload.get("event") == "expired"
+                for _, payload in self.published
+            )
+        )
+
+    def test_heartbeat_returns_only_unexpired_pending_or_active_request(self):
+        self._register_device()
+        created = self._create_request(request_id="req-heartbeat")
+        self.assertEqual(created.status_code, 201, created.text)
+        hb = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={
+                "device_id": "device-admin-1",
+                "call_state": "IDLE",
+                "app_version": "1.0.1",
+            },
+        )
+        self.assertEqual(hb.status_code, 200, hb.text)
+        data = hb.json()
+        self.assertTrue(data["accepted"])
+        self.assertEqual(data["device"]["app_version"], "1.0.1")
+        self.assertEqual(
+            [r["request_id"] for r in data["pending_requests"]], ["req-heartbeat"]
+        )
+        self.assertIsNone(data["active_request"])
+        self.assertNotIn("fcm-token-device-admin-1", hb.text)
+
+        self._received("req-heartbeat")
+        self._status("req-heartbeat", "DIALLING")
+        hb2 = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={"device_id": "device-admin-1", "call_state": "OFFHOOK"},
+        )
+        self.assertEqual(hb2.status_code, 200, hb2.text)
+        self.assertEqual(hb2.json()["pending_requests"], [])
+        self.assertEqual(
+            hb2.json()["active_request"]["request_id"], "req-heartbeat"
+        )
+
+        row = self._request_row("req-heartbeat")
+        row.status = "REQUEST_RECEIVED"
+        row.dialing_at = None
+        row.expires_at = get_ist_now() - timedelta(seconds=5)
+        self.db.commit()
+        hb3 = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={"device_id": "device-admin-1"},
+        )
+        self.assertEqual(hb3.status_code, 200, hb3.text)
+        self.assertEqual(hb3.json()["pending_requests"], [])
+        self.assertEqual(self._request_row("req-heartbeat").status, "REQUEST_EXPIRED")
+
+    # ------------------------------------------------------------------
+    # SIM enforcement and device-confirmed statuses
+    # ------------------------------------------------------------------
+    def test_dialing_requires_matching_office_sim_identity(self):
+        self._register_device()
+        self._create_request(request_id="req-sim")
+        self._received("req-sim")
+        missing_identity = self._status(
+            "req-sim", "DIALLING", sim_account_id=None, sim_subscription_id=None
+        )
+        self.assertEqual(missing_identity.status_code, 422, missing_identity.text)
+
+        wrong = self._status(
+            "req-sim",
+            "DIALLING",
+            sim_account_id="subId:1",
+            sim_subscription_id=1,
+        )
+        self.assertEqual(wrong.status_code, 200, wrong.text)
+        self.assertFalse(wrong.json()["accepted"])
+        self.assertFalse(wrong.json()["should_dial"])
+        self.assertEqual(wrong.json()["reason"], "OFFICE_SIM_MISMATCH")
+        self.assertEqual(wrong.json()["request"]["status"], "CALL_FAILED")
+        self.assertEqual(self.db.query(CallLog).count(), 0)
+
+    def test_dialing_rejects_changed_unverified_or_missing_sim_and_busy_device(self):
+        self._register_device()
+        self._create_request(request_id="req-sim2")
+        self._received("req-sim2")
+        mapping = (
+            self.db.query(OfficeSimMapping)
+            .filter(OfficeSimMapping.employee_id == self.admin_emp.id)
+            .first()
+        )
+        original_fp = mapping.sim_fingerprint
+        mapping.sim_fingerprint = "b" * 64
+        self.db.commit()
+        changed = self._status("req-sim2", "DIALLING")
+        self.assertFalse(changed.json()["accepted"])
+        self.assertEqual(changed.json()["reason"], "OFFICE_SIM_CHANGED")
+
+        # Request created while verified, then Office SIM becomes unverified
+        # before dialling: the device callback must fail closed.
+        mapping.sim_fingerprint = original_fp
+        mapping.status = "VERIFIED"
+        self.db.commit()
+        self._create_request(request_id="req-sim3")
+        self._received("req-sim3")
+        mapping.status = "REQUIRES_VERIFICATION"
+        self.db.commit()
+        unverified = self._status("req-sim3", "DIALLING")
+        self.assertFalse(unverified.json()["accepted"])
+        self.assertEqual(unverified.json()["reason"], "OFFICE_SIM_UNVERIFIED")
+
+        # Fresh request while device reports an active call gets CALL_FAILED
+        # DEVICE_BUSY during eligibility (never dialled).
+        mapping.status = "VERIFIED"
+        self.db.commit()
+        device = self._device()
+        device.call_state = "RINGING"
+        self.db.commit()
+        busy = self._create_request(request_id="req-busy")
+        self.assertEqual(busy.json()["status"], "CALL_FAILED")
+        self.assertEqual(busy.json()["failure_code"], "DEVICE_BUSY")
+
+    def test_connected_status_requires_android_call_log_evidence(self):
+        request_id = self._start_dialing_request("req-connected")
+        missing = self._status(
+            request_id, "CONNECTED", duration_seconds=12
+        )
+        self.assertEqual(missing.status_code, 422, missing.text)
+        zero = self._status(
+            request_id,
+            "CONNECTED",
+            duration_seconds=0,
+            connected_evidence="ANDROID_CALL_LOG",
+        )
+        self.assertEqual(zero.status_code, 422, zero.text)
+        wrong_sim = self._status(
+            request_id,
+            "CONNECTED",
+            duration_seconds=12,
+            connected_evidence="ANDROID_CALL_LOG",
+            sim_account_id="phoneAccount:personal",
+            sim_subscription_id=1,
+        )
+        self.assertEqual(wrong_sim.status_code, 422, wrong_sim.text)
+        self.assertEqual(self._request_row(request_id).status, "DIALLING")
+
+        valid = self._status(
+            request_id,
+            "CONNECTED",
+            duration_seconds=12,
+            connected_evidence="ANDROID_CALL_LOG",
+            connected_at=get_ist_now().isoformat(),
+        )
+        self.assertEqual(valid.status_code, 200, valid.text)
+        self.assertTrue(valid.json()["accepted"])
+        self.assertEqual(valid.json()["request"]["status"], "CONNECTED")
+        self.assertEqual(valid.json()["request"]["status_label"], "Call connected")
+        self.db.expire_all()
+        log = self.db.query(CallLog).first()
+        self.assertEqual(log.call_status, "COMPLETED")
+        self.assertEqual(log.duration_seconds, 12)
+
+        final = self._result(request_id, duration_seconds=15)
+        self.assertEqual(final.status_code, 200, final.text)
+        self.assertEqual(final.json()["request"]["status"], "CALL_ENDED")
+        self.db.expire_all()
+        self.assertEqual(self.db.query(CallLog).count(), 1)
+        self.assertEqual(self.db.query(CallLog).first().duration_seconds, 15)
+
+    def test_negative_result_before_dialling_fails_without_fake_call_log(self):
+        self._register_device()
+        created = self._create_request(request_id="req-predial-fail")
+        self.assertEqual(created.status_code, 201, created.text)
+        self._received("req-predial-fail")
+        result = self._result(
+            "req-predial-fail",
+            call_status="FAILED",
+            duration_seconds=0,
+            failure_code="NO_NETWORK",
+            failure_message="No network on the phone.",
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertTrue(result.json()["accepted"])
+        self.assertEqual(result.json()["request"]["status"], "CALL_FAILED")
+        self.assertEqual(
+            result.json()["request"]["failure_code"], "NO_NETWORK"
+        )
+        self.assertEqual(self.db.query(CallLog).count(), 0)
+
+        connected = self._result(
+            "req-predial-fail", call_status="COMPLETED", duration_seconds=10
+        )
+        self.assertEqual(connected.status_code, 200, connected.text)
+        self.assertEqual(connected.json()["reason"], "ALREADY_FINALIZED")
+        self.assertEqual(self.db.query(CallLog).count(), 0)
+
+    def test_connected_result_without_dialling_authorization_is_rejected(self):
+        self._register_device()
+        self._create_request(request_id="req-noauth")
+        self._received("req-noauth")
+        result = self._result("req-noauth")
+        self.assertEqual(result.status_code, 409, result.text)
+        self.assertEqual(self._request_row("req-noauth").status, "REQUEST_RECEIVED")
+        self.assertEqual(self.db.query(CallLog).count(), 0)
+
+    def test_dialled_call_negative_outcome_updates_same_call_log(self):
+        request_id = self._start_dialing_request("req-noanswer")
+        result = self._result(
+            request_id,
+            call_status="NO_ANSWER",
+            duration_seconds=0,
+            answered_at=None,
+            failure_code="NO_ANSWER",
+            failure_message="Customer did not answer.",
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+        payload = result.json()
+        self.assertTrue(payload["accepted"])
+        self.assertEqual(payload["request"]["status"], "CALL_FAILED")
+        self.assertEqual(payload["request"]["failure_code"], "NO_ANSWER")
+        self.assertEqual(payload["request"]["status_label"], "Call failed")
+        self.db.expire_all()
+        logs = self.db.query(CallLog).all()
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].call_status, "NO_ANSWER")
+        self.assertEqual(logs[0].duration_seconds, 0)
+        self.assertEqual(logs[0].call_origin, "Web to Mobile SIM")
+        self.assertEqual(logs[0].remote_call_request_id, request_id)
+
+    def test_result_with_mismatched_sim_is_rejected(self):
+        request_id = self._start_dialing_request("req-sim-result")
+        bad = self._result(
+            request_id, sim_account_id="phoneAccount:personal", sim_subscription_id=1
+        )
+        self.assertEqual(bad.status_code, 422, bad.text)
+        self.assertEqual(self._request_row(request_id).status, "DIALLING")
+
+    # ------------------------------------------------------------------
+    # End-call capability
+    # ------------------------------------------------------------------
+    def test_end_call_hidden_when_unsupported_and_dispatches_when_supported(self):
+        request_id = self._start_dialing_request("req-end")
+        unsupported = self.client.post(
+            f"/api/mobile-calls/requests/{request_id}/end"
+        )
+        self.assertEqual(unsupported.status_code, 409, unsupported.text)
+
+        # Newer device advertises can_end_call.
+        self._as(self.admin_user)
+        self._register_device(capabilities={"can_end_call": True})
+        received = self._received(request_id, device_id="device-admin-1")
+        # Cannot acknowledge/dial again once already dialling; create a fresh
+        # request on the capable device instead.
+        self.assertTrue(received.json()["accepted"])
+        self._result(request_id, call_status="CANCELLED", duration_seconds=0)
+
+        # Simulate the device capability flip for a fresh request.
+        device = self._device()
+        device.capabilities_json = '{"can_end_call":true}'
+        self.db.commit()
+        created = self._create_request(request_id="req-end-2")
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertTrue(created.json()["device_can_end_call"])
+        self._received("req-end-2")
+        dialing = self._status("req-end-2", "DIALLING")
+        self.assertTrue(dialing.json()["accepted"], dialing.text)
+        self.assertTrue(dialing.json()["request"]["can_end_call"])
+
+        ended = self.client.post("/api/mobile-calls/requests/req-end-2/end")
+        self.assertEqual(ended.status_code, 200, ended.text)
+        body = ended.json()
+        self.assertTrue(body["end_command_dispatched"])
+        self.assertEqual(
+            self.fake_fcm.sent[-1]["data"]["type"], "MOBILE_CALL_END"
+        )
+        self.assertEqual(
+            self.fake_fcm.sent[-1]["data"]["request_id"], "req-end-2"
+        )
+        self.assertEqual(body["request"]["status"], "DIALLING")
+        row = self._request_row("req-end-2")
+        self.assertIsNotNone(row.end_requested_at)
+
+        # A callback failure never marks the call ended on FCM acceptance.
+        self.assertEqual(row.status, "DIALLING")
+
+    def test_end_call_invalid_token_clears_token(self):
+        self._register_device(capabilities={"can_end_call": True})
+        created = self._create_request(request_id="req-end-badtoken")
+        self.assertEqual(created.status_code, 201, created.text)
+        self._received("req-end-badtoken")
+        self._status("req-end-badtoken", "DIALLING")
+        self.fake_fcm.result = FCMResult(
+            accepted=False,
+            error_code="UNREGISTERED",
+            error_message="not registered",
+            invalid_token=True,
+        )
+        response = self.client.post(
+            "/api/mobile-calls/requests/req-end-badtoken/end"
+        )
+        self.assertEqual(response.status_code, 502, response.text)
+        device = self._device()
+        self.assertIsNone(device.fcm_token_encrypted)
+        self.assertFalse(device.fcm_token_valid)
+        self.assertFalse(device.push_enabled)
+
+    # ------------------------------------------------------------------
+    # Notes + follow-up
+    # ------------------------------------------------------------------
+    def test_notes_and_followup_update_request_and_call_log(self):
+        request_id = self._start_dialing_request("req-followup")
+        result = self._result(request_id)
+        self.assertEqual(result.status_code, 200, result.text)
+        call_log_id = result.json()["request"]["call_log_id"]
+
+        interaction = self.client.post(
+            f"/api/mobile-calls/requests/{request_id}/interaction",
+            json={
+                "notes": "Discussed pricing and demo",
+                "schedule_followup": True,
+                "followup_date": (date.today() + timedelta(days=3)).isoformat(),
+                "followup_time": "11:30 AM",
+                "followup_type": "CALL",
+                "priority": "HIGH",
+                "followup_notes": "Send proposal then call",
+            },
+        )
+        self.assertEqual(interaction.status_code, 200, interaction.text)
+        data = interaction.json()
+        self.assertEqual(data["notes"], "Discussed pricing and demo")
+        self.assertTrue(data["followup_scheduled"])
+        self.assertIsNotNone(data["followup_id"])
+
+        self.db.expire_all()
+        call_log = self.db.query(CallLog).filter(CallLog.id == call_log_id).first()
+        self.assertEqual(call_log.notes, "Discussed pricing and demo")
+        followup = (
+            self.db.query(Followup)
+            .filter(Followup.id == data["followup_id"])
+            .first()
+        )
+        self.assertIsNotNone(followup)
+        self.assertEqual(followup.lead_id, self.lead.id)
+        self.assertEqual(followup.call_id, call_log_id)
+        self.assertEqual(followup.assigned_to, self.admin_emp.id)
+        self.assertEqual(followup.priority, "HIGH")
+        self.assertEqual(followup.notes, "Send proposal then call")
+
+        # Repeating schedule_followup does not create a duplicate follow-up.
+        repeat = self.client.post(
+            f"/api/mobile-calls/requests/{request_id}/interaction",
+            json={
+                "notes": "Updated notes",
+                "schedule_followup": True,
+                "followup_date": (date.today() + timedelta(days=4)).isoformat(),
+            },
+        )
+        self.assertEqual(repeat.status_code, 200, repeat.text)
+        self.assertEqual(repeat.json()["followup_id"], data["followup_id"])
+        self.assertEqual(self.db.query(Followup).count(), 1)
+        self.assertEqual(self._request_row(request_id).notes, "Updated notes")
+
+
+if __name__ == "__main__":
+    unittest.main()

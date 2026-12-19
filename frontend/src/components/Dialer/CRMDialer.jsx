@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useDialer } from '../../context/DialerContext';
 import API from '../../services/api';
+import { dialViaDooctiDirect } from '../../utils/dialHandlerRegistry';
 import './CRMDialer.css';
 
 const COUNTRY_CODES = [
@@ -430,7 +431,10 @@ const CRMDialer = () => {
                   onClick={() => {
                     const targetNum = getFullPhoneNumber();
                     const leadInfo = activeContact || matchedLead;
-                    window.dooctiDial(targetNum, leadInfo);
+                    if (!dialViaDooctiDirect(targetNum, leadInfo)) {
+                      setCallError('DooCTI softphone is not available in this session.');
+                      return;
+                    }
                     closeDialer();
                   }}
                   style={{ 
@@ -634,10 +638,11 @@ const CRMDialer = () => {
                   type="button" 
                   className="btn-call-doocti"
                   onClick={() => {
-                    if (window.dooctiDial) {
-                      window.dooctiDial(getFullPhoneNumber(), activeContact || matchedLead);
-                      closeDialer();
+                    if (!dialViaDooctiDirect(getFullPhoneNumber(), activeContact || matchedLead)) {
+                      setCallError('DooCTI softphone is not available in this session.');
+                      return;
                     }
+                    closeDialer();
                   }}
                   disabled={!phoneNumber}
                   style={{

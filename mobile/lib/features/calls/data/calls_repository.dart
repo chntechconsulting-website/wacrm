@@ -15,6 +15,10 @@ class CallsRepository {
       ApiEndpoints.ivrCalls,
       queryParameters: {
         'page': page,
+        // The current backend paginates with `limit`; `page_size`/`per_page`
+        // are kept for older deployments but were silently ignored, so the
+        // app displayed 50 rows instead of the requested 20.
+        'limit': pageSize,
         'page_size': pageSize,
         'per_page': pageSize,
         if (leadId != null) 'lead_id': leadId,
@@ -64,6 +68,26 @@ class CallsRepository {
       return response;
     }
     return {'status': 'success', 'data': response};
+  }
+
+  /// Updates the call-log row that was already created by the DooCTI
+  /// click-to-call request. Ending a DooCTI call must never insert a second
+  /// manual-call row, otherwise one physical call appears twice in Call Logs.
+  Future<Map<String, dynamic>?> updateCallStatus({
+    required int callId,
+    required String callStatus,
+    required int durationSeconds,
+    String? notes,
+  }) async {
+    final response = await _client.post(
+      ApiEndpoints.ivrCallUpdateStatus(callId),
+      body: {
+        'call_status': callStatus,
+        'duration_seconds': durationSeconds,
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+      },
+    );
+    return response is Map<String, dynamic> ? response : null;
   }
 
   Future<void> initiateIvrCall({

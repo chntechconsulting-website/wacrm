@@ -20,6 +20,7 @@ import android.provider.Settings
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.telephony.PhoneStateListener
+import android.telephony.SubscriptionInfo
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
@@ -77,6 +78,10 @@ class MobileSimCallManager(
             ".mp3", ".m4a", ".aac", ".wav", ".ogg", ".opus", ".amr",
             ".3gp", ".caf", ".webm", ".mp4",
         )
+
+        /** Latest manager instance; used by the background FCM END_CALL path. */
+        @Volatile
+        var activeInstance: MobileSimCallManager? = null
     }
 
     private val channel = MethodChannel(messenger, CHANNEL)
@@ -107,12 +112,19 @@ class MobileSimCallManager(
         // Calls started by this manager are always outbound. Incoming device
         // calls are synced from CallLog, never tracked here.
         val direction: String = "OUTBOUND",
+        val remoteRequestId: String? = null,
+        val attemptId: String? = null,
+        val simAccountId: String? = null,
+        val simAccountComponent: String? = null,
         var offhookAt: Long? = null,
         var endAt: Long? = null,
         var sawOffhook: Boolean = false,
         var sawRinging: Boolean = false,
         var finalized: Boolean = false,
-    )
+    ) {
+        val isRemoteCall: Boolean
+            get() = !remoteRequestId.isNullOrBlank()
+    }
 
     private data class DeviceCallInfo(
         val id: Long,
@@ -120,6 +132,23 @@ class MobileSimCallManager(
         val duration: Int,
         val type: Int,
         val phoneAccountId: String?,
+        val phoneAccountComponent: String? = null,
+    )
+
+    private data class ResolvedOfficeSim(
+        val subscriptionId: Int?,
+        val slotIndex: Int?,
+        val label: String?,
+        val phoneNumber: String?,
+        val handle: PhoneAccountHandle?,
+        val accountId: String?,
+        val accountComponent: String?,
+    )
+
+    private data class OfficeSimResolution(
+        val sim: ResolvedOfficeSim? = null,
+        val errorCode: String? = null,
+        val errorMessage: String? = null,
     )
 
     private data class RecordingCandidate(
@@ -132,6 +161,7 @@ class MobileSimCallManager(
     )
 
     init {
+        activeInstance = this
         channel.setMethodCallHandler(this)
         recoverInterruptedCall()
     }
@@ -176,6 +206,7 @@ class MobileSimCallManager(
     }
 
     fun dispose() {
+        if (activeInstance === this) activeInstance = null
         unregisterCallStateListener()
         cancelWatchdog()
         cancelFinalize()
@@ -297,6 +328,11 @@ class MobileSimCallManager(
             } else {
                 true
             },
+            "postNotifications" to RemoteCallNotifications.hasNotificationPermission(activity),
+            "answerPhoneCalls" to (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    hasPermission(Manifest.permission.ANSWER_PHONE_CALLS)
+                ),
         )
     }
 
@@ -886,6 +922,249 @@ class MobileSimCallManager(
     }
 
     // ------------------------------------------------------------------
+    // Remote Office SIM enforcement / device state
+    // ------------------------------------------------------------------
+
+    private fun officeSimMismatch(message: String): OfficeSimResolution =
+        OfficeSimResolution(errorCode = "OFFICE_SIM_MISMATCH", errorMessage = message)
+
+    /**
+     * Resolves the installed SIM that matches the registered Office SIM
+     * snapshot. Remote calls never fall back to another/personal SIM: if the
+     * Office SIM is missing, moved or changed, the call is blocked with a clear
+     * hard error before anything is dialled.
+     */
+    private fun resolveInstalledOfficeSim(
+        expectedSubId: Int?,
+        expectedAccountId: String?,
+        expectedComponent: String?,
+        expectedSlot: Int?,
+        expectedFingerprint: String?,
+    ): OfficeSimResolution {
+        if (!hasPermission(Manifest.permission.READ_PHONE_STATE)) {
+            return OfficeSimResolution(
+                errorCode = "OFFICE_SIM_UNAVAILABLE",
+                errorMessage = "Phone state permission is required to verify the registered Office SIM.",
+            )
+        }
+        val infos = activeSubscriptionInfos()
+        val handles = try {
+            telecomManager()?.callCapablePhoneAccounts ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (infos.isEmpty() && handles.isEmpty()) {
+            return OfficeSimResolution(
+                errorCode = "OFFICE_SIM_UNAVAILABLE",
+                errorMessage = "No SIM is available on this device. Insert the registered Office SIM and try again.",
+            )
+        }
+        val cleanAccountId = expectedAccountId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanComponent = expectedComponent?.trim()?.takeIf { it.isNotEmpty() }
+        val expectedComponentName = cleanComponent?.let { ComponentName.unflattenFromString(it) }
+        val hasExpectedIdentity = expectedSubId != null || cleanAccountId != null ||
+            expectedComponentName != null
+
+        fun readableNumber(info: SubscriptionInfo?): String? = try {
+            if (info != null && hasPermission(Manifest.permission.READ_PHONE_NUMBERS)) {
+                info.number?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        fun handleFor(info: SubscriptionInfo): PhoneAccountHandle? {
+            val bySubscription = handles.firstOrNull { candidate ->
+                resolveSubscriptionIdForHandle(candidate) == info.subscriptionId
+            }
+            if (bySubscription != null) return bySubscription
+            if (!cleanAccountId.isNullOrBlank()) {
+                val byId = handles.filter { it.id == cleanAccountId }
+                val componentMatch = byId.firstOrNull { handle ->
+                    expectedComponentName == null || handle.componentName == expectedComponentName
+                }
+                if (componentMatch != null) return componentMatch
+                if (byId.size == 1) return byId.first()
+            }
+            if (expectedComponentName != null) {
+                val matches = handles.filter { it.componentName == expectedComponentName }
+                if (matches.size == 1) return matches.first()
+            }
+            return null
+        }
+
+        var info: SubscriptionInfo? = if (expectedSubId != null) {
+            infos.firstOrNull { it.subscriptionId == expectedSubId }
+        } else {
+            null
+        }
+        if (info == null && !cleanAccountId.isNullOrBlank()) {
+            val matchedHandle = handles.firstOrNull { handle ->
+                handle.id == cleanAccountId &&
+                    (expectedComponentName == null || handle.componentName == expectedComponentName)
+            } ?: handles.firstOrNull { it.id == cleanAccountId }
+            if (matchedHandle != null) {
+                val resolvedSubId = resolveSubscriptionIdForHandle(matchedHandle)
+                if (resolvedSubId != null) {
+                    info = infos.firstOrNull { it.subscriptionId == resolvedSubId }
+                }
+            }
+        }
+        if (info == null && expectedComponentName != null && cleanAccountId.isNullOrBlank()) {
+            val matchedHandle = handles.firstOrNull { it.componentName == expectedComponentName }
+            if (matchedHandle != null) {
+                val resolvedSubId = resolveSubscriptionIdForHandle(matchedHandle)
+                if (resolvedSubId != null) {
+                    info = infos.firstOrNull { it.subscriptionId == resolvedSubId }
+                }
+            }
+        }
+        if (info == null && expectedSlot != null && !hasExpectedIdentity) {
+            info = infos.firstOrNull { it.simSlotIndex == expectedSlot }
+        }
+        if (
+            info == null &&
+            !hasExpectedIdentity &&
+            expectedSlot == null &&
+            !expectedFingerprint.isNullOrBlank()
+        ) {
+            info = infos.firstOrNull { candidate ->
+                val candidateNumber = readableNumber(candidate)
+                val candidateHandle = handleFor(candidate)
+                simFingerprint(candidate, candidateHandle, candidateNumber) == expectedFingerprint
+            }
+        }
+        if (info == null) {
+            return if (hasExpectedIdentity) {
+                officeSimMismatch(
+                    "The registered Office SIM is not installed on this device. " +
+                        "Insert the Office SIM or re-verify it in the app.",
+                )
+            } else {
+                OfficeSimResolution(
+                    errorCode = "OFFICE_SIM_UNAVAILABLE",
+                    errorMessage = "Office SIM is not available on this device.",
+                )
+            }
+        }
+        val simInfo = info
+        if (expectedSubId != null && simInfo.subscriptionId != expectedSubId) {
+            return officeSimMismatch(
+                "The active SIM does not match the registered Office SIM subscription.",
+            )
+        }
+        if (expectedSlot != null && simInfo.simSlotIndex != expectedSlot) {
+            return officeSimMismatch(
+                "The registered Office SIM is in a different SIM slot than expected.",
+            )
+        }
+        val number = readableNumber(simInfo)
+        var handle = handleFor(simInfo)
+        if (!cleanAccountId.isNullOrBlank() || expectedComponentName != null) {
+            val expectedMatches = handles.filter { candidate ->
+                (cleanAccountId.isNullOrBlank() || candidate.id == cleanAccountId) &&
+                    (expectedComponentName == null || candidate.componentName == expectedComponentName)
+            }
+            if (expectedMatches.isEmpty()) {
+                return officeSimMismatch(
+                    "The registered Office SIM account is not available on this device.",
+                )
+            }
+            val expectedHandle = expectedMatches.first()
+            val resolvedSub = resolveSubscriptionIdForHandle(expectedHandle)
+            if (resolvedSub != null && resolvedSub != simInfo.subscriptionId) {
+                return officeSimMismatch(
+                    "The registered Office SIM account does not match the active Office SIM.",
+                )
+            }
+            if (handle == null) handle = expectedHandle
+        }
+        val fingerprint = simFingerprint(simInfo, handle, number)
+        if (!expectedFingerprint.isNullOrBlank() && expectedFingerprint != fingerprint) {
+            return officeSimMismatch(
+                "The inserted SIM does not match the registered Office SIM fingerprint. " +
+                    "The call was blocked and was not placed.",
+            )
+        }
+        val label = simInfo.displayName?.toString()?.trim().orEmpty()
+            .ifEmpty { simInfo.carrierName?.toString()?.trim().orEmpty() }
+            .ifEmpty { "SIM ${simInfo.simSlotIndex + 1}" }
+        return OfficeSimResolution(
+            sim = ResolvedOfficeSim(
+                subscriptionId = simInfo.subscriptionId,
+                slotIndex = simInfo.simSlotIndex,
+                label = label,
+                phoneNumber = number,
+                handle = handle,
+                accountId = handle?.id,
+                accountComponent = handle?.componentName?.flattenToString(),
+            ),
+        )
+    }
+
+    private fun currentDeviceCallState(): String {
+        if (!hasPermission(Manifest.permission.READ_PHONE_STATE)) return "UNKNOWN"
+        return try {
+            when (telephonyManager()?.callState) {
+                TelephonyManager.CALL_STATE_RINGING -> "RINGING"
+                TelephonyManager.CALL_STATE_OFFHOOK -> "OFFHOOK"
+                TelephonyManager.CALL_STATE_IDLE -> "IDLE"
+                else -> "UNKNOWN"
+            }
+        } catch (_: Exception) {
+            "UNKNOWN"
+        }
+    }
+
+    private fun isDeviceOnCall(): Boolean {
+        val state = currentDeviceCallState()
+        if (state == "RINGING" || state == "OFFHOOK") return true
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                telecomManager()?.isInCall == true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** End Call is only exposed when Android allows this app to end calls. */
+    fun canEndCall(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        return hasPermission(Manifest.permission.ANSWER_PHONE_CALLS)
+    }
+
+    /**
+     * Ends the tracked remote call through TelecomManager (API 28+ with
+     * ANSWER_PHONE_CALLS). Returns true only when Android accepted the request.
+     * Never marks the CRM request ended locally; the real call state/call-log
+     * result confirms the outcome.
+     */
+    fun endActiveCall(requestId: String): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { endActiveCall(requestId) }
+            return true
+        }
+        val current = activeCall ?: return false
+        if (current.finalized || !current.isRemoteCall) return false
+        if (requestId.isNotBlank() && current.remoteRequestId != requestId) return false
+        if (!canEndCall()) return false
+        val telecom = telecomManager() ?: return false
+        return try {
+            @Suppress("DEPRECATION")
+            telecom.endCall()
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Call start
     // ------------------------------------------------------------------
 
@@ -927,17 +1206,91 @@ class MobileSimCallManager(
             return
         }
 
-        val current = ActiveCall(
-            callId = callId,
-            phone = phone,
-            leadId = (call.argument<Number>("leadId"))?.toInt(),
-            contactName = call.argument<String>("contactName"),
-            subscriptionId = (call.argument<Number>("subscriptionId"))?.toInt(),
-            slotIndex = (call.argument<Number>("slotIndex"))?.toInt(),
-            simLabel = call.argument<String>("simLabel"),
-            simPhoneNumber = call.argument<String>("simPhoneNumber"),
-            startAt = System.currentTimeMillis(),
-        )
+        val isRemoteCall = call.argument<Boolean>("isRemoteCall") == true ||
+            !call.argument<String>("remoteRequestId").isNullOrBlank()
+        val remoteRequestId = call.argument<String>("remoteRequestId")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val attemptId = call.argument<String>("attemptId")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        var resolvedOfficeSim: ResolvedOfficeSim? = null
+        if (isRemoteCall) {
+            if (remoteRequestId == null) {
+                result.error(
+                    "INVALID_REQUEST_ID",
+                    "A remote call request id is required.",
+                    null,
+                )
+                return
+            }
+            if (isDeviceOnCall()) {
+                result.error(
+                    "DEVICE_BUSY",
+                    "The registered Android device is already on a call. The call was not placed.",
+                    null,
+                )
+                return
+            }
+            val resolution = resolveInstalledOfficeSim(
+                expectedSubId = (call.argument<Number>("officeSimSubscriptionId"))?.toInt(),
+                expectedAccountId = call.argument<String>("officeSimAccountId"),
+                expectedComponent = call.argument<String>("officeSimAccountComponent"),
+                expectedSlot = (call.argument<Number>("officeSimSlot"))?.toInt(),
+                expectedFingerprint = call.argument<String>("officeSimFingerprint"),
+            )
+            if (resolution.sim == null) {
+                result.error(
+                    resolution.errorCode ?: "OFFICE_SIM_UNAVAILABLE",
+                    resolution.errorMessage
+                        ?: "The registered Office SIM is not available on this device.",
+                    null,
+                )
+                return
+            }
+            resolvedOfficeSim = resolution.sim
+        }
+
+        val current = if (isRemoteCall && resolvedOfficeSim != null) {
+            val sim = resolvedOfficeSim
+            ActiveCall(
+                callId = callId,
+                phone = phone,
+                leadId = (call.argument<Number>("leadId"))?.toInt(),
+                contactName = call.argument<String>("contactName"),
+                subscriptionId = sim.subscriptionId,
+                slotIndex = sim.slotIndex,
+                simLabel = sim.label?.takeIf { it.isNotBlank() }
+                    ?: call.argument<String>("officeSimLabel")?.takeIf { it.isNotBlank() }
+                    ?: call.argument<String>("simLabel"),
+                simPhoneNumber = sim.phoneNumber?.takeIf { it.isNotBlank() }
+                    ?: call.argument<String>("officeSimPhoneNumber")?.takeIf { it.isNotBlank() }
+                    ?: call.argument<String>("simPhoneNumber"),
+                startAt = System.currentTimeMillis(),
+                remoteRequestId = remoteRequestId,
+                attemptId = attemptId,
+                simAccountId = sim.accountId
+                    ?: call.argument<String>("officeSimAccountId")
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() },
+                simAccountComponent = sim.accountComponent
+                    ?: call.argument<String>("officeSimAccountComponent")
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() },
+            )
+        } else {
+            ActiveCall(
+                callId = callId,
+                phone = phone,
+                leadId = (call.argument<Number>("leadId"))?.toInt(),
+                contactName = call.argument<String>("contactName"),
+                subscriptionId = (call.argument<Number>("subscriptionId"))?.toInt(),
+                slotIndex = (call.argument<Number>("slotIndex"))?.toInt(),
+                simLabel = call.argument<String>("simLabel"),
+                simPhoneNumber = call.argument<String>("simPhoneNumber"),
+                startAt = System.currentTimeMillis(),
+            )
+        }
 
         activeCall = current
         saveActiveCall(current)
@@ -959,9 +1312,20 @@ class MobileSimCallManager(
                     putExtra("subId", subId)
                 }
 
-                // AOSP way to target a phone account (API 26+). Resolved only on
-                // API 30+, where TelephonyManager exposes the subscription id.
-                resolvePhoneAccountForSubscription(current.subscriptionId)?.let { handle ->
+                // Target the registered Office SIM account. Remote calls use
+                // the installed handle resolved above and never fall back to
+                // an arbitrary/default personal SIM.
+                val phoneAccountHandle = if (current.isRemoteCall) {
+                    resolvedOfficeSim?.handle
+                        ?: findPhoneAccountHandleForCall(
+                            current.simAccountId,
+                            current.simAccountComponent,
+                        )
+                        ?: resolvePhoneAccountForSubscription(current.subscriptionId)
+                } else {
+                    resolvePhoneAccountForSubscription(current.subscriptionId)
+                }
+                phoneAccountHandle?.let { handle ->
                     putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
                 }
             }
@@ -972,6 +1336,10 @@ class MobileSimCallManager(
                     "success" to true,
                     "callId" to callId,
                     "subscriptionId" to current.subscriptionId,
+                    "phoneAccountId" to current.simAccountId,
+                    "phoneAccountComponent" to current.simAccountComponent,
+                    "simLabel" to current.simLabel,
+                    "simSlot" to current.slotIndex,
                 ),
             )
         } catch (error: Exception) {
@@ -1166,10 +1534,30 @@ class MobileSimCallManager(
 
         val resultMap = buildCallResult(current)
         savePendingResult(resultMap)
+        reportRemoteNativeResult(current, resultMap)
         try {
             channel.invokeMethod("onCallEnded", resultMap)
         } catch (_: Exception) {
             // Flutter not attached; the pending result is synced on next launch.
+        }
+    }
+
+    /**
+     * Best-effort native result upload for remote calls so a call that ends
+     * while Flutter is detached is still finalized. Flutter posts the same
+     * result idempotently once reachable; the backend dedupes by request id.
+     */
+    private fun reportRemoteNativeResult(
+        current: ActiveCall,
+        resultMap: Map<String, Any?>,
+    ) {
+        if (!current.isRemoteCall) return
+        val requestId = current.remoteRequestId?.trim().orEmpty()
+        if (requestId.isEmpty()) return
+        try {
+            RemoteCallRuntime.reportNativeCallResult(activity.applicationContext, requestId, resultMap)
+        } catch (_: Exception) {
+            // Network/Firebase absence never blocks the local result handoff.
         }
     }
 
@@ -1189,6 +1577,7 @@ class MobileSimCallManager(
             CallLog.Calls.TYPE,
             CallLog.Calls.NUMBER,
             CallLog.Calls.PHONE_ACCOUNT_ID,
+            CallLog.Calls.PHONE_ACCOUNT_COMPONENT_NAME,
         )
 
         return try {
@@ -1205,6 +1594,8 @@ class MobileSimCallManager(
                 val typeIndex = cursor.getColumnIndex(CallLog.Calls.TYPE)
                 val numberIndex = cursor.getColumnIndex(CallLog.Calls.NUMBER)
                 val accountIndex = cursor.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_ID)
+                val componentIndex =
+                    cursor.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_COMPONENT_NAME)
 
                 var inspected = 0
                 while (cursor.moveToNext() && inspected < 15) {
@@ -1230,7 +1621,9 @@ class MobileSimCallManager(
                     val duration = if (durationIndex >= 0) cursor.getInt(durationIndex) else 0
                     val type = if (typeIndex >= 0) cursor.getInt(typeIndex) else 0
                     val accountId = if (accountIndex >= 0) cursor.getString(accountIndex) else null
-                    return DeviceCallInfo(id, date, duration, type, accountId)
+                    val component =
+                        if (componentIndex >= 0) cursor.getString(componentIndex) else null
+                    return DeviceCallInfo(id, date, duration, type, accountId, component)
                 }
                 null
             }
@@ -1854,13 +2247,23 @@ class MobileSimCallManager(
 
         val answeredAt = if (durationSeconds > 0) endAt - durationSeconds * 1000L else null
         val simIdentity = current.subscriptionId?.let { "subId:$it" }
+            ?: current.simAccountId?.takeIf { it.isNotBlank() }?.let { account ->
+                if (account.startsWith("subId:") || account.startsWith("phoneAccount:")) {
+                    account
+                } else {
+                    "phoneAccount:$account"
+                }
+            }
             ?: deviceLog?.phoneAccountId?.takeIf { it.isNotBlank() }
                 ?.let { "phoneAccount:$it" }
         val simAccountId = simIdentity
             ?: deviceLog?.phoneAccountId?.takeIf { it.isNotBlank() }
+        val simAccountComponent = current.simAccountComponent?.takeIf { it.isNotBlank() }
+            ?: deviceLog?.phoneAccountComponent?.takeIf { it.isNotBlank() }
         val simIdentityStatus = when {
             current.subscriptionId != null -> "RESOLVED"
             !deviceLog?.phoneAccountId.isNullOrBlank() -> "PHONE_ACCOUNT_ONLY"
+            !current.simAccountId.isNullOrBlank() -> "PHONE_ACCOUNT_ONLY"
             else -> "MISSING"
         }
         val simLabel = current.simLabel?.takeIf { it.isNotBlank() }
@@ -1884,11 +2287,15 @@ class MobileSimCallManager(
             "endedAt" to isoUtc(endAt),
             "simAccountId" to simAccountId,
             "simSubscriptionId" to current.subscriptionId,
+            "simAccountComponent" to simAccountComponent,
             "simIdentity" to simIdentity,
             "simIdentityStatus" to simIdentityStatus,
             "simLabel" to simLabel,
             "simSlot" to current.slotIndex,
             "simPhoneNumber" to current.simPhoneNumber,
+            "remoteRequestId" to current.remoteRequestId,
+            "attemptId" to current.attemptId,
+            "isRemoteCall" to current.isRemoteCall,
             // The app never records calls. Device/carrier recordings are not
             // exposed through a public Android API.
             "recordingUrl" to null,
@@ -1923,6 +2330,10 @@ class MobileSimCallManager(
                 current.slotIndex?.let { put("slotIndex", it) }
                 current.simLabel?.let { put("simLabel", it) }
                 current.simPhoneNumber?.let { put("simPhoneNumber", it) }
+                current.remoteRequestId?.let { put("remoteRequestId", it) }
+                current.attemptId?.let { put("attemptId", it) }
+                current.simAccountId?.let { put("simAccountId", it) }
+                current.simAccountComponent?.let { put("simAccountComponent", it) }
                 put("startAt", current.startAt)
             }
             prefs.edit().putString(KEY_ACTIVE_CALL, json.toString()).apply()
@@ -2025,6 +2436,11 @@ class MobileSimCallManager(
                 simLabel = json.optString("simLabel", "").takeIf { it.isNotBlank() },
                 simPhoneNumber = json.optString("simPhoneNumber", "").takeIf { it.isNotBlank() },
                 startAt = startAt,
+                remoteRequestId = json.optString("remoteRequestId", "").takeIf { it.isNotBlank() },
+                attemptId = json.optString("attemptId", "").takeIf { it.isNotBlank() },
+                simAccountId = json.optString("simAccountId", "").takeIf { it.isNotBlank() },
+                simAccountComponent = json.optString("simAccountComponent", "")
+                    .takeIf { it.isNotBlank() },
                 // Recovery after process death has no live telephony evidence.
                 // Only a matching device call-log row may prove the call
                 // connected; otherwise the attempt stays unverified.
@@ -2049,7 +2465,9 @@ class MobileSimCallManager(
                 ) {
                     current.endAt = System.currentTimeMillis()
                     current.finalized = true
-                    savePendingResult(buildCallResult(current))
+                    val resultMap = buildCallResult(current)
+                    savePendingResult(resultMap)
+                    reportRemoteNativeResult(current, resultMap)
                     clearActiveCall()
                 }
                 return
@@ -2066,6 +2484,7 @@ class MobileSimCallManager(
 
             val resultMap = buildCallResult(current)
             savePendingResult(resultMap)
+            reportRemoteNativeResult(current, resultMap)
             clearActiveCall()
         } catch (_: Exception) {
             // Keep the marker for a later attempt; it expires after 24 hours.

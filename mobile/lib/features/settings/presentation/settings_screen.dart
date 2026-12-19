@@ -13,6 +13,7 @@ import '../../notifications/presentation/notifications_screen.dart';
 import '../../notifications/providers/notifications_provider.dart';
 import 'office_sim_setup_screen.dart';
 import 'privacy_policy_screen.dart';
+import 'remote_calling_settings_screen.dart';
 import 'terms_and_conditions_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -508,6 +509,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               const Divider(height: 1, indent: 56),
               _buildSettingsTile(
+                icon: Icons.phone_forwarded_rounded,
+                iconColor: const Color(0xFF2563EB),
+                title: 'Remote Calling',
+                subtitle: 'Receive Web CRM calls on this phone via Office SIM',
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const RemoteCallingSettingsScreen(),
+                    ),
+                  );
+                },
+              ),
+              const Divider(height: 1, indent: 56),
+              _buildSettingsTile(
                 icon: Icons.tune_rounded,
                 iconColor: const Color(0xFF0D9488),
                 title: 'App Settings',
@@ -560,7 +576,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     border: Border.all(color: const Color(0xFFE2E8F0)),
                   ),
                   child: const Text(
-                    'v1.0.1 (Build 101)',
+                    'v1.0.2 (Build 102)',
                     style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Color(0xFF475569)),
                   ),
                 ),

@@ -177,6 +177,10 @@ class _DooctiCallSheetContentState extends State<_DooctiCallSheetContent> {
   String? _statusMessage;
   bool _isSubmitting = false;
 
+  /// CRM call-log row created by POST /doocti/call. The wrap-up must update
+  /// this row rather than insert a second manual record for the same call.
+  int? _callLogId;
+
   final List<String> _dispositions = [
     'ANSWERED',
     'INTERESTED',
@@ -201,7 +205,7 @@ class _DooctiCallSheetContentState extends State<_DooctiCallSheetContent> {
     });
 
     try {
-      await _callsRepo.initiateDooctiCall(
+      final created = await _callsRepo.initiateDooctiCall(
         phone: widget.phone,
         leadId: widget.leadId,
         customerPocId: widget.customerPocId,
@@ -209,6 +213,12 @@ class _DooctiCallSheetContentState extends State<_DooctiCallSheetContent> {
             'Mobile DooCTI outbound call to ${widget.phone}'
             '${widget.pocName != null ? ' (POC: ${widget.pocName})' : ''}',
       );
+      final rawId = created['id'];
+      if (rawId is num) {
+        _callLogId = rawId.toInt();
+      } else {
+        _callLogId = int.tryParse((rawId ?? '').toString());
+      }
       if (mounted) {
         setState(() {
           _isDialing = false;
@@ -250,25 +260,66 @@ class _DooctiCallSheetContentState extends State<_DooctiCallSheetContent> {
     return '$m:$s';
   }
 
+  /// The disposition is a sales outcome, not a telephony state. Only the
+  /// outcomes that are real call statuses are stored as such; everything else
+  /// means the call connected and is therefore COMPLETED.
+  String get _canonicalCallStatus {
+    switch (_selectedDisposition) {
+      case 'BUSY':
+        return 'BUSY';
+      case 'NO_ANSWER':
+        return 'NO_ANSWER';
+      case 'FAILED':
+        return 'FAILED';
+      default:
+        return 'COMPLETED';
+    }
+  }
+
+  String get _completionNotes {
+    final parts = <String>[
+      'DooCTI disposition: $_selectedDisposition',
+      'Ext: ${widget.station}',
+      if (widget.pocName != null) 'POC: ${widget.pocName}',
+    ];
+    final typed = _notesController.text.trim();
+    if (typed.isNotEmpty) parts.add(typed);
+    return parts.join(' • ');
+  }
+
   Future<void> _endAndSaveCall() async {
     setState(() {
       _isSubmitting = true;
     });
     _timer?.cancel();
 
+    final duration = _seconds > 0 ? _seconds : 1;
+
     try {
-      await _callsRepo.logManualCall(
-        customerPhone: widget.phone,
-        customerNumber: widget.phone,
-        callStatus: _selectedDisposition,
-        durationSeconds: _seconds > 0 ? _seconds : 1,
-        leadId: widget.leadId,
-        customerPocId: widget.customerPocId,
-        notes: _notesController.text.trim().isNotEmpty
-            ? _notesController.text.trim()
-            : 'Mobile DooCTI call (Ext: ${widget.station})'
-                  '${widget.pocName != null ? ' - POC: ${widget.pocName}' : ''}',
-      );
+      final callLogId = _callLogId;
+      if (callLogId != null) {
+        // The click-to-call request already created this row. Update it with
+        // the wrap-up instead of creating a second "manual" call log (the old
+        // behaviour made every DooCTI call appear twice in Call Logs).
+        await _callsRepo.updateCallStatus(
+          callId: callLogId,
+          callStatus: _canonicalCallStatus,
+          durationSeconds: duration,
+          notes: _completionNotes,
+        );
+      } else {
+        // The initiate response carried no row id (offline or older server).
+        // Fall back to one manual row so the call is not lost.
+        await _callsRepo.logManualCall(
+          customerPhone: widget.phone,
+          customerNumber: widget.phone,
+          callStatus: _canonicalCallStatus,
+          durationSeconds: duration,
+          leadId: widget.leadId,
+          customerPocId: widget.customerPocId,
+          notes: _completionNotes,
+        );
+      }
 
       if (mounted) {
         // Trigger provider refresh so CRM call logs reflect immediately

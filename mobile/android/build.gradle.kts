@@ -1,3 +1,15 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    if (file("app/google-services.json").exists()) {
+        dependencies {
+            classpath("com.google.gms:google-services:4.4.4")
+        }
+    }
+}
+
 allprojects {
     repositories {
         google()

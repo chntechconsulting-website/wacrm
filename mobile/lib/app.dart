@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'core/constants/app_theme.dart';
 import 'core/widgets/loading_indicator.dart';
 import 'core/widgets/pingo_mascot_widget.dart';
+import 'core/services/mobile_remote_call_service.dart';
 import 'features/activities/providers/activities_provider.dart';
 import 'features/auth/presentation/landing_welcome_screen.dart';
 import 'features/auth/presentation/login_screen.dart';
@@ -30,6 +31,7 @@ class WaCrmApp extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (_) => AuthProvider()..initAuth()),
+        ChangeNotifierProvider.value(value: MobileRemoteCallService.instance),
         ChangeNotifierProvider(create: (_) => DashboardProvider()),
         ChangeNotifierProvider(create: (_) => LeadsProvider()),
         ChangeNotifierProvider(create: (_) => CustomersProvider()),

@@ -78,6 +78,10 @@ class CallLog(TenantMixin, Base):
     native_call_reference = Column(
         String(100), nullable=True, unique=True, index=True
     )
+    # Additive origin metadata for calls started from the web through an
+    # employee's Android Office SIM. Existing PBX/mobile rows keep NULL here.
+    call_origin = Column(String(50), nullable=True)
+    remote_call_request_id = Column(String(80), nullable=True, index=True)
     created_at = Column(DateTime, default=get_ist_now, nullable=False, index=True)
 
     lead = relationship("Lead", backref="call_logs")

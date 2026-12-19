@@ -4,6 +4,7 @@ import '../../../core/constants/api_endpoints.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_exceptions.dart';
 import '../../../core/network/token_storage.dart';
+import '../../../core/services/mobile_remote_call_service.dart';
 import '../../../core/services/office_sim_service.dart';
 import '../data/auth_repository.dart';
 import '../models/user_model.dart';
@@ -69,6 +70,9 @@ class AuthProvider extends ChangeNotifier {
         // If token invalid, unauthenticate; if network error, keep cached user
         if (e.toString().contains('401') || e.toString().contains('expired')) {
           await TokenStorage.clearSession();
+          try {
+            await MobileRemoteCallService.instance.clearLocalSession();
+          } catch (_) {}
           await OfficeSimService.clearLocalCache();
           _currentUser = null;
           _status = AuthStatus.unauthenticated;
@@ -183,6 +187,11 @@ class AuthProvider extends ChangeNotifier {
     _status = AuthStatus.loading;
     notifyListeners();
 
+    // Revoke this phone for remote calling while the session token is still
+    // valid, then clear the local session and Office SIM cache.
+    try {
+      await MobileRemoteCallService.instance.handleLogout();
+    } catch (_) {}
     await _repository.logout();
     await OfficeSimService.clearLocalCache();
     _currentUser = null;

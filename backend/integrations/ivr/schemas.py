@@ -27,6 +27,8 @@ class CallLogResponse(BaseModel):
     # filters/integrations keep working, while every client can rely on this
     # field to show exactly MOBILE or DOOCTI.
     call_source: Optional[str] = None
+    call_origin: Optional[str] = None
+    remote_call_request_id: Optional[str] = None
     native_call_reference: Optional[str] = None
     from_number: str
     to_number: str

@@ -451,6 +451,9 @@ class ManualCallLogRequest(BaseModel):
     # only for device-history sync, so retries cannot create duplicates and a
     # history row can be reconciled with an already tracked in-app call.
     native_call_reference: Optional[str] = None
+    # Additive origin metadata for Web -> Mobile SIM remote calls.
+    call_origin: Optional[str] = None
+    remote_call_request_id: Optional[str] = None
 
 class RecordingStatusUpdateRequest(BaseModel):
     status: str
@@ -648,6 +651,8 @@ def build_call_log_response(
         provider=call.provider,
         provider_call_id=call.provider_call_id,
         call_source=call_source,
+        call_origin=getattr(call, "call_origin", None),
+        remote_call_request_id=getattr(call, "remote_call_request_id", None),
         native_call_reference=(
             (getattr(call, "native_call_reference", None) or "").strip()
             or (
@@ -871,6 +876,8 @@ def update_call_status_endpoint(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Call log '{call_id}' not found."
         )
+
+    return build_call_log_response(updated_log, db)
 
 @router.post("/calls/{call_id}/disconnect", response_model=CallLogResponse)
 @router.post("/calls/{call_id}/terminate", response_model=CallLogResponse)
@@ -1143,6 +1150,8 @@ def log_manual_call_endpoint(
                 sim_phone_number=body.sim_phone_number,
                 call_source=body.call_source,
                 native_call_reference=body.native_call_reference,
+                call_origin=body.call_origin,
+                remote_call_request_id=body.remote_call_request_id,
             )
         return build_call_log_response(call_log, db)
     except HTTPException:

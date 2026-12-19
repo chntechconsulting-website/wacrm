@@ -242,7 +242,9 @@ void main() {
     // Sub nav tabs
     expect(find.text('Overview'), findsOneWidget);
     expect(find.text('Activities'), findsOneWidget);
-    expect(find.text('Quotes'), findsOneWidget);
+    // Quotations are permission-gated; an unauthenticated test user sees the
+    // Business Development document tab instead.
+    expect(find.text('Documents'), findsOneWidget);
     expect(find.text('Files'), findsOneWidget);
 
     // Basic information
@@ -283,7 +285,7 @@ void main() {
     expect(find.text('Dashboard'), findsOneWidget);
     expect(find.text('Leads Management'), findsOneWidget);
     expect(find.text('Follow-ups & Reminders'), findsOneWidget);
-    expect(find.text('Customers'), findsOneWidget);
+    // Customers is hidden for users without the customers:view permission.
     expect(find.text('Sign Out'), findsOneWidget);
 
     // Tap Sign Out in the pinned drawer footer opens confirmation dialog
@@ -422,7 +424,7 @@ void main() {
 
     // 7. App Version
     expect(find.text('App Version'), findsOneWidget);
-    expect(find.text('v1.0.0 (Build 100)'), findsOneWidget);
+    expect(find.text('v1.0.2 (Build 102)'), findsOneWidget);
 
     // 8. Logout
     expect(find.text('Logout'), findsOneWidget);

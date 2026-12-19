@@ -185,6 +185,8 @@ class ApiEndpoints {
   static String get manualCall => '$apiPrefix/ivr/manual-call';
   static String get manualCallLegacy => '$apiPrefix/ivr/calls/manual';
   static String ivrCallById(int id) => '$apiPrefix/ivr/calls/$id';
+  static String ivrCallUpdateStatus(int id) =>
+      '$apiPrefix/ivr/calls/$id/update-status';
   static String ivrCallRecording(int id) =>
       '$apiPrefix/ivr/calls/$id/recording';
   static String ivrCallRecordingStatus(int id) =>
@@ -198,6 +200,35 @@ class ApiEndpoints {
   static String get officeSimSyncProgress =>
       '$apiPrefix/office-sim/sync/progress';
   static String disconnectCall(int id) => '$apiPrefix/ivr/calls/$id/disconnect';
+
+  // Remote Mobile SIM calls (Web CRM -> FastAPI -> FCM -> Android Office SIM)
+  static String get mobileCallDeviceRegister =>
+      '$apiPrefix/mobile-calls/devices/register';
+  static String get mobileCallDeviceToken =>
+      '$apiPrefix/mobile-calls/devices/token';
+  static String get mobileCallDeviceHeartbeat =>
+      '$apiPrefix/mobile-calls/devices/heartbeat';
+  static String get mobileCallDeviceUnregister =>
+      '$apiPrefix/mobile-calls/devices/unregister';
+  static String get mobileCallDeviceRevoke =>
+      '$apiPrefix/mobile-calls/devices/revoke';
+  static String get mobileCallDevices => '$apiPrefix/mobile-calls/devices';
+  static String get mobileCallContext => '$apiPrefix/mobile-calls/context';
+  static String get mobileCallRequests => '$apiPrefix/mobile-calls/requests';
+  static String mobileCallRequest(String requestId) =>
+      '$apiPrefix/mobile-calls/requests/${Uri.encodeComponent(requestId)}';
+  static String mobileCallRequestCancel(String requestId) =>
+      '$apiPrefix/mobile-calls/requests/${Uri.encodeComponent(requestId)}/cancel';
+  static String mobileCallRequestEnd(String requestId) =>
+      '$apiPrefix/mobile-calls/requests/${Uri.encodeComponent(requestId)}/end';
+  static String mobileCallRequestInteraction(String requestId) =>
+      '$apiPrefix/mobile-calls/requests/${Uri.encodeComponent(requestId)}/interaction';
+  static String mobileCallRequestReceived(String requestId) =>
+      '$apiPrefix/mobile-calls/requests/${Uri.encodeComponent(requestId)}/received';
+  static String mobileCallRequestStatus(String requestId) =>
+      '$apiPrefix/mobile-calls/requests/${Uri.encodeComponent(requestId)}/status';
+  static String mobileCallRequestResult(String requestId) =>
+      '$apiPrefix/mobile-calls/requests/${Uri.encodeComponent(requestId)}/result';
 
   // DooCTI Telephony
   static String get dooctiAgentExtension => '$apiPrefix/doocti/agent-extension';

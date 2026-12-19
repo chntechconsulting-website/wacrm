@@ -28,6 +28,10 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- Remote Mobile SIM calling: Tap-to-Call notification (Android 13+). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Optional: enables the web End Call command on Android 9+ when granted. -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
 
     <queries>
         <!-- Support calling via tel: URI scheme -->
@@ -114,6 +118,22 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <!--
+          Remote Mobile SIM calling: optional Firebase Messaging service.
+          Enabled only when app/google-services.json exists (build placeholder).
+        -->
+        <service
+            android:name=".firebase.RemoteCallFirebaseService"
+            android:enabled="${remoteCallFirebaseEnabled}"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <!-- Cancel action on the pre-dial Tap-to-Call notification. -->
+        <receiver
+            android:name=".RemoteCallActionReceiver"
+            android:exported="false" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

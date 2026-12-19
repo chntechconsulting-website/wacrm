@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import API from '../services/api';
+import { registerCrmDialFallback } from '../utils/dialHandlerRegistry';
 
 const DialerContext = createContext(null);
 
@@ -347,17 +348,13 @@ export const DialerProvider = ({ children }) => {
     };
 
     window.addEventListener('crm-dial-lead', handleCrmDialEvent);
-    window.crmDial = (phone, contact) => {
-      if (window.dooctiDial && phone) {
-        window.dooctiDial(phone, contact);
-        return;
-      }
+    const unregisterFallback = registerCrmDialFallback((phone, contact) => {
       openDialer(phone, contact);
-    };
+    });
 
     return () => {
       window.removeEventListener('crm-dial-lead', handleCrmDialEvent);
-      delete window.crmDial;
+      unregisterFallback();
     };
   }, [selectedCountryCode]);
 

@@ -25,6 +25,7 @@ from models.business_development import BdAccessGrant
 from models.document_sign import BdDocumentSign, BdDocumentSignEvent
 from models.sales_target import SalesTarget
 from models.office_sim import OfficeSimMapping
+from models.mobile_call import MobileDevice, MobileCallRequest
 from models.team import Team
 from models.chat import (
     ChatChannel,
@@ -138,6 +139,8 @@ __all__ = [
     "WorkflowTimelineEvent",
     "SalesTarget",
     "OfficeSimMapping",
+    "MobileDevice",
+    "MobileCallRequest",
     "Team",
     "ChatChannel",
     "ChatChannelMember",

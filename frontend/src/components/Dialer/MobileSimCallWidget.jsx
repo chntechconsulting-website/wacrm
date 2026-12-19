@@ -1,0 +1,1748 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  FileText,
+  Loader2,
+  Minus,
+  PhoneCall,
+  PhoneOff,
+  RefreshCw,
+  Save,
+  Smartphone,
+  User,
+  X
+} from 'lucide-react';
+import API from '../../services/api';
+import {
+  dialViaDooctiDirect,
+  hasDooctiHandler,
+  registerCallMethodChooser,
+  subscribeDialRegistry
+} from '../../utils/dialHandlerRegistry';
+import './MobileSimCallWidget.css';
+
+const TERMINAL_STATUSES = new Set([
+  'CALL_ENDED',
+  'CALL_FAILED',
+  'DEVICE_OFFLINE',
+  'REQUEST_EXPIRED',
+  'CANCELLED'
+]);
+
+const STATUS_META = {
+  SENDING: {
+    label: 'Sending call request',
+    tone: 'is-pending',
+    description: 'Sending the call request securely to your registered Android device.'
+  },
+  REQUEST_RECEIVED: {
+    label: 'Request received',
+    tone: 'is-pending',
+    description: 'Your Android phone received the request and is checking permissions and the Office SIM.'
+  },
+  WAITING_CONFIRMATION: {
+    label: 'Waiting for mobile confirmation',
+    tone: 'is-pending',
+    description: 'Android requires confirmation. Tap the call notification on the phone to start dialling.'
+  },
+  DIALLING: {
+    label: 'Dialling',
+    tone: 'is-dialing',
+    description: 'Your phone is dialling the customer through the Office SIM. Connection is not confirmed yet.'
+  },
+  CONNECTED: {
+    label: 'Call connected',
+    tone: 'is-connected',
+    description: 'Android confirmed the call is connected. Duration is measured from the confirmed connect time.'
+  },
+  CALL_ENDED: {
+    label: 'Call ended',
+    tone: 'is-ended',
+    description: 'The call has ended and the result was confirmed by Android.'
+  },
+  CALL_FAILED: {
+    label: 'Call failed',
+    tone: 'is-error',
+    description: 'The call could not be completed. See the details below.'
+  },
+  DEVICE_OFFLINE: {
+    label: 'Device offline',
+    tone: 'is-error',
+    description: 'The registered Android device is offline or could not be reached. No call was placed.'
+  },
+  REQUEST_EXPIRED: {
+    label: 'Request expired',
+    tone: 'is-error',
+    description: 'The request expired before the phone confirmed dialling. No call was placed.'
+  },
+  CANCELLED: {
+    label: 'Call cancelled',
+    tone: 'is-ended',
+    description: 'The pending call request was cancelled before dialling.'
+  }
+};
+
+const FAILURE_GUIDANCE = {
+  INVALID_PHONE:
+    'Enter a valid customer phone number (7 to 15 digits, with optional +, spaces, hyphens or brackets).',
+  NO_REGISTERED_DEVICE:
+    'Open WA Plus CRM on your Android phone, sign in, accept the remote-calling consent prompt and allow the requested permissions.',
+  DEVICE_REVOKED:
+    'Your phone was unregistered or revoked (for example after logout). Sign in again on the mobile app and enable Remote Calling.',
+  CONSENT_REQUIRED:
+    'Open the mobile app, go to Settings → Remote Calling and accept the employee consent prompt.',
+  FCM_TOKEN_MISSING:
+    'Open the mobile app with internet access and allow notifications so it can register for push messages.',
+  PUSH_DISABLED:
+    'Enable CRM notifications for the mobile app in Android settings and set battery usage to Unrestricted.',
+  DEVICE_OFFLINE:
+    'Open the mobile app and check the phone’s internet connection. The device must check in within the last 2 minutes.',
+  DEVICE_BUSY:
+    'The phone is already on a call or another remote call request is active. Finish or cancel it before trying again.',
+  OFFICE_SIM_NOT_CONFIGURED:
+    'Select and verify your Office SIM in the mobile app (Office SIM settings) before using Call via Mobile SIM.',
+  OFFICE_SIM_UNVERIFIED:
+    'Open the mobile app and verify the configured Office SIM again.',
+  OFFICE_SIM_UNAVAILABLE:
+    'Insert and enable the registered Office SIM in the phone. The call was blocked and was not placed.',
+  OFFICE_SIM_MISMATCH:
+    'The selected SIM is not the configured Office SIM. Re-verify the Office SIM in the mobile app — the call was blocked.',
+  OFFICE_SIM_CHANGED:
+    'The Office SIM configuration changed after this request was created. Start a new call request.',
+  PERMISSION_DENIED:
+    'Allow Phone, Phone state/SIM, Call log and Notifications permissions for the mobile app, then try again.',
+  FCM_NOT_CONFIGURED:
+    'Firebase Cloud Messaging is not configured on the server. Ask your administrator to add the Firebase service account credentials.',
+  FCM_TOKEN_INVALID:
+    'The phone’s push token expired. Open the mobile app, sign in again and allow notifications, then retry.',
+  FCM_SEND_FAILED:
+    'The server could not reach Firebase Cloud Messaging. Check the server’s internet connection and try again.',
+  REQUEST_EXPIRED:
+    'The request expired before the phone confirmed dialling. No call was placed. Start a new request.',
+  CANCELLED_BY_EMPLOYEE:
+    'The pending request was cancelled from the web. No call was placed.',
+  CANCELLED_ON_DEVICE:
+    'The request was declined or cancelled on the phone. No call was placed.',
+  DIAL_AUTHORIZATION_FAILED:
+    'The phone could not confirm authorization with the server, so it did not dial. Check connectivity and start a new request.',
+  DIAL_START_FAILED:
+    'Android could not start the call through the Office SIM. Unlock the phone, check call permissions and try again.',
+  CALL_FAILED_ON_DEVICE:
+    'The call could not be completed on the phone. Check the number, network signal and Office SIM.',
+  CALL_LOG_UNAVAILABLE:
+    'Android could not confirm a connected call from the call log, so the call was recorded as failed. No connected duration was confirmed.',
+  CALL_LOG_CONFLICT:
+    'A conflicting device call log entry was found, so the call result could not be confirmed.',
+  CALL_IN_PROGRESS:
+    'The phone is already tracking another call. Finish it and try again.',
+  INVALID_NUMBER:
+    'The phone rejected the customer number as invalid. Check the number and try again.',
+  BACKGROUND_RESTRICTED:
+    'Android blocked background delivery. Set the mobile app’s battery usage to Unrestricted and allow background activity/autostart.'
+};
+
+const isTerminalStatus = (status) =>
+  TERMINAL_STATUSES.has(String(status || '').toUpperCase());
+
+const parseServerDate = (value) => {
+  if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value;
+  }
+  const text = String(value).trim();
+  if (!text) return null;
+  const hasZone = /([zZ]|[+-]\d{2}:?\d{2})$/.test(text);
+  const normalized = hasZone ? text : `${text}+05:30`;
+  const parsed = new Date(normalized);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+};
+
+const parseServerTs = (value) => {
+  const parsed = parseServerDate(value);
+  return parsed ? parsed.getTime() : 0;
+};
+
+const formatServerTime = (value) => {
+  const parsed = parseServerDate(value);
+  if (!parsed) return '';
+  return parsed.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  });
+};
+
+const formatDuration = (seconds) => {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+};
+
+const extractApiError = (err, fallback) => {
+  if (!err) return fallback;
+  if (!err.response) {
+    return 'No network connection to the CRM server. Check your internet connection and try again.';
+  }
+  const data = err.response.data;
+  const detail = data?.detail;
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        return item?.msg || item?.message || '';
+      })
+      .filter(Boolean);
+    if (messages.length > 0) return messages.join(' ');
+  }
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string') {
+    return detail.message;
+  }
+  if (typeof data?.message === 'string' && data.message.trim()) return data.message;
+  return err.message || fallback;
+};
+
+const normalizeId = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isInteger(num) && num > 0 ? num : null;
+};
+
+const buildCustomerParams = (phone, contact) => {
+  const c = contact || {};
+  const params = {};
+  const leadId = normalizeId(c.lead_id ?? c.leadId ?? c.id);
+  const pocId = normalizeId(c.customer_poc_id ?? c.poc_id ?? c.pocId);
+  const phoneValue = String(phone || c.phone || c.customer_phone || '').trim();
+  if (leadId) params.lead_id = leadId;
+  if (pocId) params.customer_poc_id = pocId;
+  if (phoneValue) params.customer_phone = phoneValue;
+  return params;
+};
+
+const getContactDisplayName = (contact, fallbackPhone) => {
+  const c = contact || {};
+  return (
+    c.name ||
+    c.customer_name ||
+    c.lead_name ||
+    c.poc_name ||
+    fallbackPhone ||
+    'Customer'
+  );
+};
+
+const newRequestId = () => {
+  let randomPart;
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      randomPart = crypto.randomUUID();
+    }
+  } catch {
+    randomPart = null;
+  }
+  if (!randomPart) {
+    randomPart = `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+  }
+  const safe = String(randomPart).replace(/[^a-zA-Z0-9_-]/g, '');
+  return `web_${safe}`.slice(0, 80);
+};
+
+const buildRequestPayload = (requestId, phone, contact, context) => {
+  const c = contact || {};
+  const params = buildCustomerParams(phone, c);
+  const body = { request_id: requestId };
+  const customerPhone = String(
+    context?.customer_phone || params.customer_phone || ''
+  ).trim();
+  if (customerPhone) body.customer_phone = customerPhone;
+  if (context?.lead_id ?? params.lead_id) {
+    body.lead_id = context?.lead_id ?? params.lead_id;
+  }
+  if (context?.customer_poc_id ?? params.customer_poc_id) {
+    body.customer_poc_id = context?.customer_poc_id ?? params.customer_poc_id;
+  }
+  if (!body.lead_id && !body.customer_poc_id) {
+    const name = c.name || c.customer_name || c.lead_name;
+    if (name) body.customer_name = String(name).slice(0, 180);
+  }
+  if (context?.device?.device_id) {
+    body.device_id = context.device.device_id;
+  }
+  return body;
+};
+
+const mergeRequest = (prev, incoming) => {
+  if (!incoming || !incoming.request_id) return prev;
+  if (!prev) return incoming;
+  if (prev.request_id !== incoming.request_id) return prev;
+  const prevTs = parseServerTs(prev.updated_at || prev.created_at);
+  const incomingTs = parseServerTs(incoming.updated_at || incoming.created_at);
+  if (incomingTs && prevTs && incomingTs < prevTs) return prev;
+  const prevHistory = Array.isArray(prev.status_history)
+    ? prev.status_history.length
+    : 0;
+  const incomingHistory = Array.isArray(incoming.status_history)
+    ? incoming.status_history.length
+    : 0;
+  if (incomingHistory < prevHistory && incomingTs <= prevTs) return prev;
+  return { ...prev, ...incoming };
+};
+
+const describeSim = (sim, overrides = {}) => {
+  const info = sim || {};
+  const label =
+    overrides.label || info.display_name || info.carrier_name || '';
+  const hasOverrideSlot =
+    overrides.slot !== undefined && overrides.slot !== null && overrides.slot !== '';
+  const slot = hasOverrideSlot ? overrides.slot : info.sim_slot;
+  const phoneNumber = overrides.phoneNumber || info.phone_number || '';
+  const parts = [];
+  if (label) parts.push(label);
+  if (slot !== null && slot !== undefined && slot !== '') {
+    parts.push(`SIM slot ${slot}`);
+  }
+  if (phoneNumber) parts.push(phoneNumber);
+  return parts.join(' · ') || 'Office SIM';
+};
+
+const DetailRow = ({ label, value, sub, badge, badgeTone }) => (
+  <div className="msc-detail-row">
+    <span className="msc-detail-label">{label}</span>
+    <span className="msc-detail-value">
+      <span className="msc-detail-main">
+        {badge ? (
+          <span className={`msc-mini-badge ${badgeTone || ''}`}>{badge}</span>
+        ) : null}
+        <span>{value}</span>
+      </span>
+      {sub ? <span className="msc-detail-sub">{sub}</span> : null}
+    </span>
+  </div>
+);
+
+const MobileSimCallWidget = () => {
+  const navigate = useNavigate();
+
+  // ---------------------------------------------------------------------
+  // Call-method chooser (opened by global call icons)
+  // ---------------------------------------------------------------------
+  const [chooser, setChooser] = useState(null);
+  const [chooserStep, setChooserStep] = useState('method');
+  const [context, setContext] = useState(null);
+  const [contextLoading, setContextLoading] = useState(false);
+  const [contextError, setContextError] = useState(null);
+  const [startingCall, setStartingCall] = useState(false);
+  const [startError, setStartError] = useState(null);
+  const [hasPendingAttempt, setHasPendingAttempt] = useState(false);
+  const [dooctiAvailable, setDooctiAvailable] = useState(() => hasDooctiHandler());
+  const contextSeqRef = useRef(0);
+  const pendingAttemptRef = useRef(null);
+  const startInFlightRef = useRef(false);
+
+  // ---------------------------------------------------------------------
+  // Live remote call request popup
+  // ---------------------------------------------------------------------
+  const [activeRequest, setActiveRequest] = useState(null);
+  const activeRequestRef = useRef(null);
+  const [popupMinimized, setPopupMinimized] = useState(false);
+  const [actionError, setActionError] = useState(null);
+  const [actionMessage, setActionMessage] = useState('');
+  const [cancelling, setCancelling] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const [endDispatched, setEndDispatched] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [notesDirty, setNotesDirty] = useState(false);
+  const [savingNotes, setSavingNotes] = useState(false);
+  const [showFollowup, setShowFollowup] = useState(false);
+  const [followupDate, setFollowupDate] = useState('');
+  const [followupTime, setFollowupTime] = useState('10:00 AM');
+  const [followupType, setFollowupType] = useState('CALL');
+  const [followupPriority, setFollowupPriority] = useState('MEDIUM');
+  const [followupNotes, setFollowupNotes] = useState('');
+  const [schedulingFollowup, setSchedulingFollowup] = useState(false);
+  const [interactionError, setInteractionError] = useState(null);
+  const [interactionMessage, setInteractionMessage] = useState('');
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const activeRequestId = activeRequest?.request_id || null;
+  const activeStatus = activeRequest?.status ? String(activeRequest.status).toUpperCase() : null;
+
+  useEffect(() => {
+    activeRequestRef.current = activeRequest;
+  }, [activeRequest]);
+
+  useEffect(() => {
+    return subscribeDialRegistry(() => {
+      setDooctiAvailable(hasDooctiHandler());
+    });
+  }, []);
+
+  const resetChooser = useCallback(() => {
+    contextSeqRef.current += 1;
+    pendingAttemptRef.current = null;
+    setHasPendingAttempt(false);
+    setStartingCall(false);
+    setStartError(null);
+    setContext(null);
+    setContextError(null);
+    setContextLoading(false);
+    setChooserStep('method');
+    setChooser(null);
+  }, []);
+
+  const closeChooser = useCallback(() => {
+    if (startInFlightRef.current) return;
+    resetChooser();
+  }, [resetChooser]);
+
+  const openChooser = useCallback((phone, contact) => {
+    if (!phone) return;
+    contextSeqRef.current += 1;
+    pendingAttemptRef.current = null;
+    setHasPendingAttempt(false);
+    setStartError(null);
+    setContext(null);
+    setContextError(null);
+    setContextLoading(false);
+    setChooserStep('method');
+    setChooser({ phone: String(phone), contact: contact || {} });
+  }, []);
+
+  useEffect(() => {
+    const unregister = registerCallMethodChooser(openChooser);
+    return unregister;
+  }, [openChooser]);
+
+  useEffect(() => {
+    if (!chooser) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') closeChooser();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [chooser, closeChooser]);
+
+  const resetInteractionState = useCallback((req) => {
+    setNotes(req?.notes || '');
+    setNotesDirty(false);
+    setSavingNotes(false);
+    setActionError(null);
+    setActionMessage('');
+    setCancelling(false);
+    setEnding(false);
+    setEndDispatched(Boolean(req?.end_command_dispatched));
+    setShowFollowup(false);
+    setFollowupDate('');
+    setFollowupTime('10:00 AM');
+    setFollowupType('CALL');
+    setFollowupPriority('MEDIUM');
+    setFollowupNotes('');
+    setInteractionError(null);
+    setInteractionMessage('');
+    setSchedulingFollowup(false);
+  }, []);
+
+  const applyRequest = useCallback(
+    (incoming, options = {}) => {
+      const { openPopup = false } = options;
+      if (!incoming || !incoming.request_id) return;
+      const current = activeRequestRef.current;
+      if (current && current.request_id === incoming.request_id) {
+        setActiveRequest((prev) => mergeRequest(prev, incoming));
+        if (openPopup) setPopupMinimized(false);
+        return;
+      }
+      if (isTerminalStatus(incoming.status)) {
+        if (!openPopup) return;
+        activeRequestRef.current = incoming;
+        resetInteractionState(incoming);
+        setActiveRequest(incoming);
+        setPopupMinimized(false);
+        return;
+      }
+      if (!openPopup && current && !isTerminalStatus(current.status)) {
+        const currentTs = parseServerTs(current.updated_at || current.created_at);
+        const incomingTs = parseServerTs(incoming.updated_at || incoming.created_at);
+        if (incomingTs && currentTs && incomingTs < currentTs) return;
+      }
+      activeRequestRef.current = incoming;
+      resetInteractionState(incoming);
+      setActiveRequest(incoming);
+      setPopupMinimized(false);
+    },
+    [resetInteractionState]
+  );
+
+  const recoverActiveRequest = useCallback(async () => {
+    try {
+      const res = await API.get('/mobile-calls/requests', {
+        params: { active_only: true, limit: 1 },
+        skipCache: true
+      });
+      const rows = Array.isArray(res.data) ? res.data : [];
+      const current = rows[0];
+      if (!current?.request_id) return;
+      const existing = activeRequestRef.current;
+      if (existing && existing.request_id === current.request_id) {
+        setActiveRequest((prev) => mergeRequest(prev, current));
+        return;
+      }
+      if (existing && !isTerminalStatus(existing.status)) {
+        const existingTs = parseServerTs(existing.updated_at || existing.created_at);
+        const incomingTs = parseServerTs(current.updated_at || current.created_at);
+        if (incomingTs && existingTs && incomingTs < existingTs) return;
+      }
+      activeRequestRef.current = current;
+      resetInteractionState(current);
+      setActiveRequest(current);
+      setPopupMinimized(false);
+    } catch {
+      // Recovery is best-effort; WebSocket and periodic polling retry later.
+    }
+  }, [resetInteractionState]);
+
+  // Real-time status updates over the existing authenticated notifications socket.
+  useEffect(() => {
+    let stopped = false;
+    let reconnectTimer = null;
+    let socket = null;
+    let retryCount = 0;
+
+    const connect = () => {
+      if (stopped) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const scheduleReconnect = () => {
+        if (stopped) return;
+        retryCount += 1;
+        const delay = Math.min(1000 * 2 ** Math.min(retryCount, 5), 30000);
+        reconnectTimer = window.setTimeout(connect, delay);
+      };
+      try {
+        socket = new WebSocket(`${protocol}//${window.location.host}/ws/notifications`);
+      } catch {
+        scheduleReconnect();
+        return;
+      }
+      const currentSocket = socket;
+      currentSocket.onopen = () => {
+        retryCount = 0;
+      };
+      currentSocket.onmessage = (event) => {
+        let message = null;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (message?.type === 'mobile_call_status' && message.request) {
+          applyRequest(message.request);
+        } else if (message?.type === 'connected') {
+          recoverActiveRequest();
+        }
+      };
+      currentSocket.onclose = () => {
+        if (socket === currentSocket) socket = null;
+        scheduleReconnect();
+      };
+      currentSocket.onerror = () => {
+        try {
+          currentSocket.close();
+        } catch {
+          // Socket already closed.
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      stopped = true;
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (socket) {
+        try {
+          socket.close();
+        } catch {
+          // Socket already closed.
+        }
+        socket = null;
+      }
+    };
+  }, [applyRequest, recoverActiveRequest]);
+
+  // Recover in-progress calls after refresh/reconnect and catch requests created
+  // in another tab if the WebSocket is unavailable.
+  useEffect(() => {
+    const initialRecovery = window.setTimeout(() => {
+      recoverActiveRequest();
+    }, 0);
+    const interval = window.setInterval(() => {
+      const current = activeRequestRef.current;
+      if (!document.hidden && (!current || isTerminalStatus(current.status))) {
+        recoverActiveRequest();
+      }
+    }, 10000);
+    const onFocusOrVisible = () => {
+      const current = activeRequestRef.current;
+      if (!document.hidden && (!current || isTerminalStatus(current.status))) {
+        recoverActiveRequest();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.clearTimeout(initialRecovery);
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [recoverActiveRequest]);
+
+  // Polling fallback while a request is active; never invents status changes.
+  useEffect(() => {
+    if (!activeRequestId || !activeStatus || isTerminalStatus(activeStatus)) {
+      return undefined;
+    }
+    let stopped = false;
+    const poll = async () => {
+      if (document.hidden) return;
+      try {
+        const res = await API.get(
+          `/mobile-calls/requests/${encodeURIComponent(activeRequestId)}`,
+          { skipCache: true }
+        );
+        if (!stopped && res.data) {
+          setActiveRequest((prev) => mergeRequest(prev, res.data));
+        }
+      } catch {
+        // Keep current state; WebSocket/reconnect and the next poll will retry.
+      }
+    };
+    const interval = window.setInterval(poll, 2500);
+    const onFocusOrVisible = () => {
+      if (!document.hidden) poll();
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      stopped = true;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [activeRequestId, activeStatus]);
+
+  // Live duration only while Android has confirmed the call as CONNECTED.
+  useEffect(() => {
+    if (activeStatus !== 'CONNECTED' || !activeRequestId) return undefined;
+    const kickoff = window.setTimeout(() => setNowTick(Date.now()), 0);
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => {
+      window.clearTimeout(kickoff);
+      window.clearInterval(timer);
+    };
+  }, [activeRequestId, activeStatus]);
+
+  const loadContext = useCallback(async (phone, contact) => {
+    const seq = ++contextSeqRef.current;
+    pendingAttemptRef.current = null;
+    setHasPendingAttempt(false);
+    setStartError(null);
+    setContext(null);
+    setContextError(null);
+    setContextLoading(true);
+    try {
+      const params = buildCustomerParams(phone, contact);
+      const res = await API.get('/mobile-calls/context', {
+        params,
+        skipCache: true
+      });
+      if (contextSeqRef.current !== seq) return;
+      setContext(res.data || null);
+    } catch (err) {
+      if (contextSeqRef.current !== seq) return;
+      setContext(null);
+      setContextError(
+        extractApiError(err, 'Could not check Mobile SIM calling availability.')
+      );
+    } finally {
+      if (contextSeqRef.current === seq) setContextLoading(false);
+    }
+  }, []);
+
+  const handleChooseDoocti = () => {
+    if (!chooser || startInFlightRef.current) return;
+    const dialed = dialViaDooctiDirect(chooser.phone, chooser.contact);
+    if (!dialed) {
+      setStartError(
+        'DooCTI softphone is not available in this session. Try Mobile SIM or refresh the page.'
+      );
+      return;
+    }
+    resetChooser();
+  };
+
+  const handleSelectMobileSim = () => {
+    if (!chooser) return;
+    setChooserStep('mobile_sim');
+    loadContext(chooser.phone, chooser.contact);
+  };
+
+  const handleBackToMethods = () => {
+    if (startInFlightRef.current) return;
+    contextSeqRef.current += 1;
+    pendingAttemptRef.current = null;
+    setHasPendingAttempt(false);
+    setStartError(null);
+    setContext(null);
+    setContextError(null);
+    setContextLoading(false);
+    setChooserStep('method');
+  };
+
+  const startRemoteCall = async () => {
+    if (!chooser || startInFlightRef.current) return;
+    if (!context?.eligible) return;
+    startInFlightRef.current = true;
+    setStartingCall(true);
+    setStartError(null);
+    try {
+      let attempt = pendingAttemptRef.current;
+      if (!attempt) {
+        const requestId = newRequestId();
+        const payload = buildRequestPayload(
+          requestId,
+          chooser.phone,
+          chooser.contact,
+          context
+        );
+        attempt = { requestId, payload };
+        pendingAttemptRef.current = attempt;
+      }
+      const res = await API.post('/mobile-calls/requests', attempt.payload);
+      pendingAttemptRef.current = null;
+      setHasPendingAttempt(false);
+      resetChooser();
+      if (res.data?.request_id) {
+        applyRequest(res.data, { openPopup: true });
+      }
+    } catch (err) {
+      const status = err?.response?.status;
+      if (err?.response && status && status >= 400 && status < 500) {
+        pendingAttemptRef.current = null;
+        setHasPendingAttempt(false);
+      } else {
+        setHasPendingAttempt(Boolean(pendingAttemptRef.current));
+      }
+      if (!err?.response) {
+        setStartError(
+          'No network connection to the CRM server. Check your internet connection and try again. Retrying safely reuses the same request ID and will not place a duplicate call.'
+        );
+      } else {
+        setStartError(extractApiError(err, 'Could not start the call.'));
+      }
+    } finally {
+      startInFlightRef.current = false;
+      setStartingCall(false);
+    }
+  };
+
+  const refreshRequest = async (requestId) => {
+    if (!requestId) return null;
+    try {
+      const res = await API.get(
+        `/mobile-calls/requests/${encodeURIComponent(requestId)}`,
+        { skipCache: true }
+      );
+      if (res.data) {
+        setActiveRequest((prev) => mergeRequest(prev, res.data));
+      }
+      return res.data || null;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleCancelRequest = async () => {
+    const request = activeRequestRef.current;
+    if (!request?.request_id || cancelling) return;
+    setCancelling(true);
+    setActionError(null);
+    setActionMessage('');
+    try {
+      const res = await API.post(
+        `/mobile-calls/requests/${encodeURIComponent(request.request_id)}/cancel`,
+        { reason: 'Cancelled from web call popup' }
+      );
+      if (res.data) {
+        setActiveRequest((prev) => mergeRequest(prev, res.data));
+      }
+      setActionMessage(
+        'Call request cancelled before dialling. No call will be placed.'
+      );
+    } catch (err) {
+      setActionError(
+        extractApiError(err, 'Could not cancel the call request.')
+      );
+      await refreshRequest(request.request_id);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const handleEndCall = async () => {
+    const request = activeRequestRef.current;
+    if (!request?.request_id || ending) return;
+    if (!request.can_end_call) return;
+    setEnding(true);
+    setActionError(null);
+    setActionMessage('');
+    try {
+      const res = await API.post(
+        `/mobile-calls/requests/${encodeURIComponent(request.request_id)}/end`
+      );
+      const data = res.data || {};
+      if (data.request) {
+        setActiveRequest((prev) => mergeRequest(prev, data.request));
+      }
+      setEndDispatched(Boolean(data.end_command_dispatched));
+      setActionMessage(
+        data.message ||
+          'End-call command sent to the device. Waiting for the phone to confirm the call ended.'
+      );
+    } catch (err) {
+      setActionError(
+        extractApiError(
+          err,
+          'Could not send the end-call command. End the call on the phone.'
+        )
+      );
+      await refreshRequest(request.request_id);
+    } finally {
+      setEnding(false);
+    }
+  };
+
+  const handleSaveNotes = async () => {
+    const request = activeRequestRef.current;
+    if (!request?.request_id || savingNotes) return;
+    setSavingNotes(true);
+    setInteractionError(null);
+    setInteractionMessage('');
+    try {
+      const res = await API.post(
+        `/mobile-calls/requests/${encodeURIComponent(request.request_id)}/interaction`,
+        { notes }
+      );
+      if (res.data) {
+        setActiveRequest((prev) => mergeRequest(prev, res.data));
+        setNotes(res.data.notes || '');
+      }
+      setNotesDirty(false);
+      setInteractionMessage('Call notes saved.');
+    } catch (err) {
+      setInteractionError(extractApiError(err, 'Could not save call notes.'));
+    } finally {
+      setSavingNotes(false);
+    }
+  };
+
+  const handleScheduleFollowup = async () => {
+    const request = activeRequestRef.current;
+    if (!request?.request_id || schedulingFollowup) return;
+    if (!request.lead_id) {
+      setInteractionError(
+        'A linked lead is required to schedule a follow-up for this call.'
+      );
+      return;
+    }
+    if (!followupDate) {
+      setInteractionError('Select a follow-up date.');
+      return;
+    }
+    setSchedulingFollowup(true);
+    setInteractionError(null);
+    setInteractionMessage('');
+    try {
+      const payload = {
+        schedule_followup: true,
+        followup_date: followupDate,
+        followup_time: followupTime.trim() || '10:00 AM',
+        followup_type: followupType,
+        priority: followupPriority
+      };
+      if (notesDirty) payload.notes = notes;
+      if (followupNotes.trim()) payload.followup_notes = followupNotes.trim();
+      const res = await API.post(
+        `/mobile-calls/requests/${encodeURIComponent(request.request_id)}/interaction`,
+        payload
+      );
+      if (res.data) {
+        setActiveRequest((prev) => mergeRequest(prev, res.data));
+        if (notesDirty) {
+          setNotes(res.data.notes || '');
+          setNotesDirty(false);
+        }
+      }
+      setInteractionMessage('Follow-up scheduled.');
+      setShowFollowup(false);
+    } catch (err) {
+      setInteractionError(
+        extractApiError(err, 'Could not schedule the follow-up.')
+      );
+    } finally {
+      setSchedulingFollowup(false);
+    }
+  };
+
+  const closePopup = () => {
+    activeRequestRef.current = null;
+    setActiveRequest(null);
+    setPopupMinimized(false);
+  };
+
+  // ---------------------------------------------------------------------
+  // Derived display values
+  // ---------------------------------------------------------------------
+  const activeMeta = activeStatus
+    ? STATUS_META[activeStatus] || {
+        label: activeRequest?.status_label || activeStatus.replace(/_/g, ' '),
+        tone: 'is-pending',
+        description: ''
+      }
+    : null;
+  const activeStatusLabel =
+    activeRequest?.status_label || activeMeta?.label || activeStatus || '';
+  const activeTerminal = isTerminalStatus(activeStatus);
+
+  let displayDurationSeconds = null;
+  if (activeRequest) {
+    if (activeStatus === 'CONNECTED') {
+      const connectedDate = parseServerDate(activeRequest.connected_at);
+      if (connectedDate) {
+        displayDurationSeconds = Math.max(
+          0,
+          Math.floor((nowTick - connectedDate.getTime()) / 1000)
+        );
+      } else {
+        displayDurationSeconds = Number(activeRequest.duration_seconds) || 0;
+      }
+    } else if (activeStatus === 'CALL_ENDED') {
+      const finalDuration = Number(activeRequest.duration_seconds) || 0;
+      if (finalDuration > 0) displayDurationSeconds = finalDuration;
+    }
+  }
+  const showDuration = displayDurationSeconds !== null;
+
+  const activeFailureCode = activeRequest?.failure_code
+    ? String(activeRequest.failure_code).toUpperCase()
+    : null;
+  const activeFailureGuidance = activeFailureCode
+    ? FAILURE_GUIDANCE[activeFailureCode] || null
+    : null;
+  const showFailurePanel =
+    Boolean(activeRequest?.failure_message || activeFailureCode) &&
+    !['CALL_ENDED'].includes(activeStatus);
+
+  const historyEntries = Array.isArray(activeRequest?.status_history)
+    ? [...activeRequest.status_history].reverse()
+    : [];
+
+  const requestSimText = activeRequest
+    ? describeSim(activeRequest.office_sim, {
+        label: activeRequest.sim_label,
+        slot: activeRequest.sim_slot,
+        phoneNumber: activeRequest.sim_phone_number
+      })
+    : '';
+
+  const chooserPhone = chooser?.phone || '';
+  const chooserName = chooser
+    ? getContactDisplayName(chooser.contact, chooserPhone)
+    : '';
+  const contextDevice = context?.device || null;
+  const contextDeviceName = contextDevice
+    ? contextDevice.device_name ||
+      [contextDevice.manufacturer, contextDevice.model].filter(Boolean).join(' ') ||
+      contextDevice.device_id
+    : 'No Android device registered';
+  const contextSimText = context
+    ? describeSim(context.office_sim || {})
+    : '';
+  const contextGuidance = context?.failure_code
+    ? FAILURE_GUIDANCE[String(context.failure_code).toUpperCase()] || null
+    : null;
+
+  return (
+    <>
+      {/* ---------------------------------------------------------------
+          Call-method chooser: Call via DooCTI / Call via Mobile SIM
+      --------------------------------------------------------------- */}
+      {chooser ? (
+        <div
+          className="msc-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="msc-chooser-title"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeChooser();
+          }}
+        >
+          <div className="msc-chooser-card">
+            <div className="msc-chooser-head">
+              <div className="msc-chooser-head-text">
+                <span className="msc-kicker">
+                  {chooserStep === 'method'
+                    ? 'Outbound call'
+                    : 'Call via Mobile SIM'}
+                </span>
+                <h3 id="msc-chooser-title">
+                  {chooserStep === 'method'
+                    ? 'Choose calling method'
+                    : 'Call via Mobile SIM'}
+                </h3>
+                <p className="msc-customer-line">
+                  <strong>{chooserName}</strong>
+                  {chooserPhone ? <span> · {chooserPhone}</span> : null}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="msc-icon-btn"
+                onClick={closeChooser}
+                disabled={startingCall}
+                aria-label="Close calling method chooser"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {chooserStep === 'method' ? (
+              <div className="msc-body">
+                {startError ? (
+                  <div className="msc-alert is-error">
+                    <AlertCircle size={16} />
+                    <span>{startError}</span>
+                  </div>
+                ) : null}
+                <div className="msc-method-list">
+                  <button
+                    type="button"
+                    className={`msc-method-card ${!dooctiAvailable ? 'is-disabled' : ''}`}
+                    onClick={handleChooseDoocti}
+                    disabled={!dooctiAvailable}
+                    title={
+                      dooctiAvailable
+                        ? 'Open DooCTI softphone and dial'
+                        : 'DooCTI softphone is not configured'
+                    }
+                  >
+                    <span className="msc-method-icon is-doocti">
+                      <PhoneCall size={20} />
+                    </span>
+                    <span className="msc-method-text">
+                      <strong>Call via DooCTI</strong>
+                      <small>
+                        {dooctiAvailable
+                          ? 'Use the existing CRM softphone (WebRTC) with your assigned extension and caller ID.'
+                          : 'DooCTI softphone is not configured or not available for this account.'}
+                      </small>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="msc-method-card"
+                    onClick={handleSelectMobileSim}
+                  >
+                    <span className="msc-method-icon is-mobile">
+                      <Smartphone size={20} />
+                    </span>
+                    <span className="msc-method-text">
+                      <strong>Call via Mobile SIM</strong>
+                      <small>
+                        Rings your registered Android phone and calls the customer through the configured Office SIM.
+                      </small>
+                    </span>
+                  </button>
+                </div>
+                <p className="msc-hint">
+                  DooCTI calling works exactly as before. Mobile SIM requires the WA Plus CRM app signed in on your registered Android phone with the Office SIM verified.
+                </p>
+              </div>
+            ) : (
+              <div className="msc-body">
+                <button
+                  type="button"
+                  className="msc-back-btn"
+                  onClick={handleBackToMethods}
+                  disabled={startingCall}
+                >
+                  <ArrowLeft size={14} /> Change calling method
+                </button>
+
+                {contextLoading ? (
+                  <div className="msc-loading">
+                    <Loader2 size={20} className="msc-spin" />
+                    <span>
+                      Checking your registered device, Office SIM and call eligibility…
+                    </span>
+                  </div>
+                ) : contextError ? (
+                  <>
+                    <div className="msc-error-panel">
+                      <AlertCircle size={18} />
+                      <div>
+                        <strong>Could not check Mobile SIM availability</strong>
+                        <p>{contextError}</p>
+                      </div>
+                    </div>
+                    <div className="msc-actions">
+                      <button
+                        type="button"
+                        className="msc-btn-secondary"
+                        onClick={() =>
+                          loadContext(chooser.phone, chooser.contact)
+                        }
+                      >
+                        <RefreshCw size={14} /> Retry check
+                      </button>
+                      {dooctiAvailable ? (
+                        <button
+                          type="button"
+                          className="msc-btn-secondary"
+                          onClick={handleChooseDoocti}
+                        >
+                          <PhoneCall size={14} /> Call via DooCTI
+                        </button>
+                      ) : null}
+                    </div>
+                  </>
+                ) : context ? (
+                  <>
+                    <div className="msc-summary-grid">
+                      <DetailRow
+                        label="Customer"
+                        value={context.customer_name || chooserName}
+                        sub={context.customer_phone || chooserPhone}
+                      />
+                      <DetailRow
+                        label="Employee"
+                        value={context.employee_name || '—'}
+                      />
+                      <DetailRow
+                        label="Calling method"
+                        value={
+                          context.calling_method_label || 'Call via Mobile SIM'
+                        }
+                        sub={context.call_origin || 'Web to Mobile SIM'}
+                      />
+                      <DetailRow
+                        label="Registered device"
+                        value={contextDeviceName}
+                        badge={
+                          contextDevice
+                            ? contextDevice.online
+                              ? 'Online'
+                              : 'Offline'
+                            : 'Not registered'
+                        }
+                        badgeTone={
+                          contextDevice?.online ? 'is-ok' : 'is-warn'
+                        }
+                        sub={
+                          contextDevice
+                            ? [
+                                contextDevice.manufacturer,
+                                contextDevice.model,
+                                contextDevice.call_state &&
+                                !['IDLE', 'UNKNOWN'].includes(
+                                  String(contextDevice.call_state).toUpperCase()
+                                )
+                                  ? `Phone state: ${contextDevice.call_state}`
+                                  : null
+                              ]
+                                .filter(Boolean)
+                                .join(' · ') || contextDevice.device_id
+                            : 'Sign in on the mobile app to register.'
+                        }
+                      />
+                      <DetailRow
+                        label="Office SIM"
+                        value={contextSimText}
+                        badge={
+                          context.office_sim?.status ||
+                          (context.office_sim?.configured
+                            ? 'Configured'
+                            : 'Not configured')
+                        }
+                        badgeTone={
+                          String(context.office_sim?.status || '').toUpperCase() ===
+                          'VERIFIED'
+                            ? 'is-ok'
+                            : 'is-warn'
+                        }
+                        sub={
+                          context.office_sim?.phone_account_id
+                            ? 'Fixed Office SIM — never switches to a personal SIM.'
+                            : null
+                        }
+                      />
+                    </div>
+
+                    {context.eligible ? (
+                      <div className="msc-ready-panel">
+                        <CheckCircle2 size={18} />
+                        <div>
+                          <strong>Ready to call</strong>
+                          <p>
+                            The request will be sent to your Android phone. Android will dial only through the configured Office SIM. If Android blocks automatic dialling, tap the call notification on the phone to confirm; otherwise the request expires without dialling.
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="msc-error-panel">
+                        <AlertCircle size={18} />
+                        <div>
+                          <strong>
+                            {context.failure_code
+                              ? `Cannot place call (${context.failure_code})`
+                              : 'Cannot place call'}
+                          </strong>
+                          <p>
+                            {context.failure_message ||
+                              'This device is not ready for Mobile SIM calling.'}
+                          </p>
+                          {contextGuidance ? (
+                            <p className="msc-guidance">{contextGuidance}</p>
+                          ) : null}
+                        </div>
+                      </div>
+                    )}
+
+                    {startError ? (
+                      <div className="msc-alert is-error">
+                        <AlertCircle size={16} />
+                        <span>
+                          {startError}
+                          {hasPendingAttempt ? (
+                            <em className="msc-retry-note">
+                              Press Retry start request to safely reuse the same request ID.
+                            </em>
+                          ) : null}
+                        </span>
+                      </div>
+                    ) : null}
+
+                    <div className="msc-actions">
+                      <button
+                        type="button"
+                        className="msc-btn-secondary"
+                        onClick={() =>
+                          loadContext(chooser.phone, chooser.contact)
+                        }
+                        disabled={startingCall || contextLoading}
+                      >
+                        <RefreshCw size={14} /> Refresh status
+                      </button>
+                      <button
+                        type="button"
+                        className="msc-btn-primary"
+                        onClick={startRemoteCall}
+                        disabled={
+                          !context.eligible || startingCall || contextLoading
+                        }
+                      >
+                        {startingCall ? (
+                          <>
+                            <Loader2 size={16} className="msc-spin" />{' '}
+                            Sending request…
+                          </>
+                        ) : hasPendingAttempt ? (
+                          <>
+                            <RefreshCw size={16} /> Retry start request
+                          </>
+                        ) : (
+                          <>
+                            <PhoneCall size={16} /> Start call
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {!context.eligible && dooctiAvailable ? (
+                      <button
+                        type="button"
+                        className="msc-btn-link"
+                        onClick={handleChooseDoocti}
+                      >
+                        Call via DooCTI instead
+                      </button>
+                    ) : null}
+
+                    {!context.eligible ? (
+                      <p className="msc-hint">
+                        Troubleshooting: open WA Plus CRM on your Android phone → Settings → Remote Calling to check consent, permissions, notifications, battery optimisation and the verified Office SIM.
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {/* ---------------------------------------------------------------
+          Minimized live status pill
+      --------------------------------------------------------------- */}
+      {activeRequest && popupMinimized ? (
+        <button
+          type="button"
+          className="msc-pill"
+          onClick={() => setPopupMinimized(false)}
+          title="Open remote call status"
+        >
+          <span className={`msc-pill-dot ${activeMeta?.tone || 'is-pending'}`} />
+          <span className="msc-pill-info">
+            <strong>
+              {activeRequest.customer_name ||
+                activeRequest.customer_phone ||
+                'Mobile SIM call'}
+            </strong>
+            <small>
+              {activeStatusLabel}
+              {showDuration
+                ? ` · ${formatDuration(displayDurationSeconds)}`
+                : ''}
+            </small>
+          </span>
+          <ChevronDown size={16} />
+        </button>
+      ) : null}
+
+      {/* ---------------------------------------------------------------
+          Live call status popup
+      --------------------------------------------------------------- */}
+      {activeRequest && !popupMinimized ? (
+        <aside
+          className="msc-popup"
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby="msc-popup-title"
+        >
+          <header className="msc-popup-head">
+            <div className="msc-popup-head-title">
+              <span className={`msc-popup-icon ${activeMeta?.tone || 'is-pending'}`}>
+                <PhoneCall size={18} />
+              </span>
+              <div className="msc-popup-head-text">
+                <span className="msc-kicker">Call via Mobile SIM</span>
+                <h3 id="msc-popup-title">
+                  {activeRequest.customer_name ||
+                    activeRequest.customer_phone ||
+                    'Customer'}
+                </h3>
+                <span className="msc-popup-phone">
+                  {activeRequest.customer_phone}
+                </span>
+              </div>
+            </div>
+            {activeTerminal ? (
+              <button
+                type="button"
+                className="msc-icon-btn"
+                onClick={closePopup}
+                aria-label="Close call status popup"
+              >
+                <X size={18} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="msc-icon-btn"
+                onClick={() => setPopupMinimized(true)}
+                aria-label="Minimize call status popup"
+                title="Minimize"
+              >
+                <Minus size={18} />
+              </button>
+            )}
+          </header>
+
+          <div className="msc-status-block">
+            <div className="msc-status-line">
+              <span className={`msc-status-badge ${activeMeta?.tone || 'is-pending'}`}>
+                {activeStatusLabel}
+              </span>
+              {showDuration ? (
+                <span className="msc-duration">
+                  <Clock size={14} />
+                  {activeTerminal ? 'Talk time ' : ''}
+                  {formatDuration(displayDurationSeconds)}
+                </span>
+              ) : null}
+            </div>
+            {activeMeta?.description ? (
+              <p className="msc-status-desc">{activeMeta.description}</p>
+            ) : null}
+
+            {showFailurePanel ? (
+              <div
+                className={`msc-failure-panel ${
+                  activeStatus === 'CANCELLED' ? 'is-neutral' : ''
+                }`}
+              >
+                <AlertCircle size={16} />
+                <div>
+                  {activeFailureCode ? (
+                    <span className="msc-failure-code">{activeFailureCode}</span>
+                  ) : null}
+                  {activeRequest.failure_message ? (
+                    <p>{activeRequest.failure_message}</p>
+                  ) : null}
+                  {activeFailureGuidance ? (
+                    <p className="msc-guidance">{activeFailureGuidance}</p>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="msc-details">
+            <DetailRow
+              label="Employee"
+              value={activeRequest.employee_name || '—'}
+            />
+            <DetailRow
+              label="Calling method"
+              value={
+                activeRequest.calling_method_label || 'Call via Mobile SIM'
+              }
+              sub={activeRequest.call_origin || 'Web to Mobile SIM'}
+            />
+            <DetailRow
+              label="Registered device"
+              value={
+                activeRequest.device_label ||
+                activeRequest.device_id ||
+                '—'
+              }
+              sub={activeRequest.device_id || null}
+            />
+            <DetailRow
+              label="Office SIM"
+              value={requestSimText}
+            />
+          </div>
+
+          {historyEntries.length > 0 ? (
+            <details className="msc-history">
+              <summary>
+                Status history ({historyEntries.length})
+                <ChevronDown size={14} />
+              </summary>
+              <ul>
+                {historyEntries.map((entry, index) => {
+                  const entryStatus = String(entry?.status || '').toUpperCase();
+                  const entryLabel =
+                    entry?.label ||
+                    STATUS_META[entryStatus]?.label ||
+                    entryStatus.replace(/_/g, ' ');
+                  return (
+                    <li
+                      key={`${entryStatus}-${entry?.at || index}-${index}`}
+                      className="msc-history-item"
+                    >
+                      <span className="msc-history-dot" />
+                      <span className="msc-history-label">
+                        {entryLabel}
+                        {entry?.failure_code ? (
+                          <code>{entry.failure_code}</code>
+                        ) : null}
+                      </span>
+                      <span className="msc-history-time">
+                        {formatServerTime(entry?.at)}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+          ) : null}
+
+          {actionError ? (
+            <div className="msc-alert is-error msc-inline-alert">
+              <AlertCircle size={15} />
+              <span>{actionError}</span>
+            </div>
+          ) : null}
+          {actionMessage ? (
+            <div className="msc-alert is-success msc-inline-alert">
+              <CheckCircle2 size={15} />
+              <span>{actionMessage}</span>
+            </div>
+          ) : null}
+
+          <div className="msc-popup-actions">
+            {activeRequest.can_cancel ? (
+              <button
+                type="button"
+                className="msc-btn-danger"
+                onClick={handleCancelRequest}
+                disabled={cancelling}
+              >
+                {cancelling ? (
+                  <>
+                    <Loader2 size={15} className="msc-spin" /> Cancelling…
+                  </>
+                ) : (
+                  <>
+                    <PhoneOff size={15} /> Cancel request
+                  </>
+                )}
+              </button>
+            ) : null}
+
+            {activeRequest.can_end_call ? (
+              <button
+                type="button"
+                className="msc-btn-danger"
+                onClick={handleEndCall}
+                disabled={ending}
+              >
+                {ending ? (
+                  <>
+                    <Loader2 size={15} className="msc-spin" /> Sending end
+                    command…
+                  </>
+                ) : (
+                  <>
+                    <PhoneOff size={15} />{' '}
+                    {endDispatched ? 'End Call (sent)' : 'End Call'}
+                  </>
+                )}
+              </button>
+            ) : null}
+
+            {!activeTerminal &&
+            ['DIALLING', 'CONNECTED'].includes(activeStatus) &&
+            !activeRequest.can_end_call ? (
+              <span className="msc-end-note">
+                End Call is not available from the web on this Android device —
+                end the call on the phone.
+              </span>
+            ) : null}
+
+            {activeTerminal && activeRequest.call_log_id ? (
+              <button
+                type="button"
+                className="msc-btn-secondary"
+                onClick={() => {
+                  closePopup();
+                  navigate('/communication/calls');
+                }}
+              >
+                View Call Logs
+              </button>
+            ) : null}
+          </div>
+
+          {endDispatched && !activeTerminal ? (
+            <p className="msc-hint msc-end-hint">
+              End-call command sent to the device. The call is marked ended only
+              after the phone confirms it.
+            </p>
+          ) : null}
+
+          <section className="msc-section">
+            <label className="msc-section-title" htmlFor="msc-call-notes">
+              <FileText size={14} /> Call notes
+            </label>
+            <textarea
+              id="msc-call-notes"
+              className="msc-textarea"
+              rows={2}
+              value={notes}
+              onChange={(event) => {
+                setNotes(event.target.value);
+                setNotesDirty(true);
+              }}
+              placeholder="Add call outcome, customer requirement or next step…"
+            />
+            <div className="msc-section-actions">
+              {notesDirty ? (
+                <span className="msc-unsaved">Unsaved changes</span>
+              ) : (
+                <span />
+              )}
+              <button
+                type="button"
+                className="msc-btn-secondary msc-btn-sm"
+                onClick={handleSaveNotes}
+                disabled={savingNotes}
+              >
+                {savingNotes ? (
+                  <>
+                    <Loader2 size={14} className="msc-spin" /> Saving…
+                  </>
+                ) : (
+                  <>
+                    <Save size={14} /> Save notes
+                  </>
+                )}
+              </button>
+            </div>
+          </section>
+
+          <section className="msc-section msc-followup-section">
+            <div className="msc-followup-head">
+              <span className="msc-section-title">
+                <Calendar size={14} /> Follow-up
+              </span>
+              {!activeRequest.followup_scheduled &&
+              activeRequest.lead_id ? (
+                <button
+                  type="button"
+                  className="msc-btn-link"
+                  onClick={() => setShowFollowup((value) => !value)}
+                >
+                  {showFollowup ? 'Hide' : 'Schedule follow-up'}
+                </button>
+              ) : null}
+            </div>
+
+            {activeRequest.followup_scheduled ? (
+              <div className="msc-success-inline">
+                <CheckCircle2 size={14} />
+                <span>
+                  Follow-up scheduled
+                  {activeRequest.followup_id
+                    ? ` (#${activeRequest.followup_id})`
+                    : ''}
+                  .
+                </span>
+              </div>
+            ) : !activeRequest.lead_id ? (
+              <p className="msc-hint">
+                Follow-up can be scheduled when the call is linked to a lead.
+              </p>
+            ) : null}
+
+            {showFollowup &&
+            !activeRequest.followup_scheduled &&
+            activeRequest.lead_id ? (
+              <div className="msc-followup-form">
+                <div className="msc-form-row">
+                  <label>
+                    Date
+                    <input
+                      type="date"
+                      value={followupDate}
+                      onChange={(event) => setFollowupDate(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Time
+                    <input
+                      type="text"
+                      value={followupTime}
+                      onChange={(event) => setFollowupTime(event.target.value)}
+                      placeholder="10:00 AM"
+                      maxLength={30}
+                    />
+                  </label>
+                </div>
+                <div className="msc-form-row">
+                  <label>
+                    Type
+                    <select
+                      value={followupType}
+                      onChange={(event) => setFollowupType(event.target.value)}
+                    >
+                      <option value="CALL">Call</option>
+                      <option value="WHATSAPP">WhatsApp</option>
+                      <option value="EMAIL">Email</option>
+                      <option value="MEETING">Meeting</option>
+                    </select>
+                  </label>
+                  <label>
+                    Priority
+                    <select
+                      value={followupPriority}
+                      onChange={(event) =>
+                        setFollowupPriority(event.target.value)
+                      }
+                    >
+                      <option value="LOW">Low</option>
+                      <option value="MEDIUM">Medium</option>
+                      <option value="HIGH">High</option>
+                    </select>
+                  </label>
+                </div>
+                <label className="msc-full-field">
+                  Follow-up notes
+                  <textarea
+                    className="msc-textarea"
+                    rows={2}
+                    value={followupNotes}
+                    onChange={(event) => setFollowupNotes(event.target.value)}
+                    placeholder="Optional objective for the follow-up…"
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="msc-btn-primary msc-btn-sm"
+                  onClick={handleScheduleFollowup}
+                  disabled={schedulingFollowup || !followupDate}
+                >
+                  {schedulingFollowup ? (
+                    <>
+                      <Loader2 size={14} className="msc-spin" /> Scheduling…
+                    </>
+                  ) : (
+                    <>
+                      <Calendar size={14} /> Schedule follow-up
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : null}
+
+            {interactionError ? (
+              <div className="msc-alert is-error">
+                <AlertCircle size={15} />
+                <span>{interactionError}</span>
+              </div>
+            ) : null}
+            {interactionMessage ? (
+              <div className="msc-alert is-success">
+                <CheckCircle2 size={15} />
+                <span>{interactionMessage}</span>
+              </div>
+            ) : null}
+          </section>
+
+          <div className="msc-popup-foot">
+            <span>
+              <User size={13} /> {activeRequest.employee_name || 'Employee'}
+            </span>
+            <span>Source: {activeRequest.call_origin || 'Web to Mobile SIM'}</span>
+          </div>
+        </aside>
+      ) : null}
+    </>
+  );
+};
+
+export default MobileSimCallWidget;
