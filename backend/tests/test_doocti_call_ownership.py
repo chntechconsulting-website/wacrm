@@ -112,6 +112,10 @@ class DooctiCallOwnershipTest(unittest.TestCase):
                 "admin_extension": "1282",
                 "agent_extensions": ["1283", "1286"],
                 "extension_mapping": extension_mapping,
+                "provider_station_mapping": {
+                    "113": 19,
+                    "114": 6,
+                },
                 # Fail fast instead of reaching Oracle from unit tests.
                 "recording_base_url": "http://127.0.0.1:9/doocti",
             }),
@@ -388,6 +392,102 @@ class DooctiCallOwnershipTest(unittest.TestCase):
             "call_direction": "OUTBOUND",
         })
 
+        self.assertEqual(self._log(call_id).employee_id, 19)
+
+    def test_direct_provider_station_on_main_did_assigns_dharshini(self):
+        call_id = "test_owner_direct_station_113_main_did"
+        self._push({
+            "uniqueid": call_id,
+            "phone_number": "7530071145",
+            "station": "113",
+            "destination": DID,
+            "agent": {"identity": "user", "value": "itsales@chnindia.com"},
+            "did_number": "7969659985",
+            "status": "Answered",
+            "duration": 12,
+            "call_direction": "INBOUND",
+        })
+
+        log = self._log(call_id)
+        self.assertIsNotNone(log)
+        self.assertEqual(log.call_direction, "INBOUND")
+        self.assertEqual(log.employee_id, 19)
+        self.assertNotEqual(log.employee_id, 5)
+
+    def test_direct_provider_station_on_main_did_assigns_shalini(self):
+        call_id = "test_owner_direct_station_114_main_did"
+        self._push({
+            "uniqueid": call_id,
+            "phone_number": "7530071146",
+            "station": "114",
+            "destination": DID,
+            "agent": {"identity": "user", "value": "sales@chnindia.com"},
+            "did_number": "7969659985",
+            "status": "Answered",
+            "duration": 15,
+            "call_direction": "OUTBOUND",
+        })
+
+        log = self._log(call_id)
+        self.assertIsNotNone(log)
+        self.assertEqual(log.employee_id, 6)
+        self.assertNotEqual(log.employee_id, 5)
+
+    def test_provider_station_alias_without_did_assigns_owner(self):
+        self.assertEqual(
+            resolve_employee_for_call(
+                self.db,
+                station="113",
+                agent_name="itsales@chnindia.com",
+            ),
+            19,
+        )
+        self.assertEqual(
+            resolve_employee_for_call(
+                self.db,
+                station="114",
+                agent_name="sales@chnindia.com",
+            ),
+            6,
+        )
+
+    def test_assigned_did_precedes_provider_station_alias(self):
+        self.assertEqual(
+            resolve_employee_for_call(
+                self.db,
+                station="114",
+                agent_name="sales@chnindia.com",
+                did_number="07969671855",
+            ),
+            1,
+        )
+
+    def test_direct_provider_station_update_keeps_dharshini_ownership(self):
+        call_id = "test_owner_direct_station_113_update"
+        phone = "7530071147"
+        self._push({
+            "uniqueid": call_id,
+            "phone_number": phone,
+            "station": "113",
+            "destination": DID,
+            "did_number": "7969659985",
+            "agent": {"identity": "user", "value": "itsales@chnindia.com"},
+            "status": "Answered",
+            "duration": 8,
+            "call_direction": "INBOUND",
+        })
+        self.assertEqual(self._log(call_id).employee_id, 19)
+
+        self._push({
+            "uniqueid": call_id,
+            "phone_number": phone,
+            "station": "113",
+            "agent": {"identity": "user", "value": "itsales@chnindia.com"},
+            "did_number": "7969659985",
+            "status": "Answered",
+            "duration": 20,
+            "call_direction": "OUTBOUND",
+        })
         self.assertEqual(self._log(call_id).employee_id, 19)
 
 

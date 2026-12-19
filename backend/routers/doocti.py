@@ -186,6 +186,10 @@ def get_doocti_config(db: Session) -> Dict[str, Any]:
     if ext_map is None:
         ext_map = {}
 
+    provider_station_map = data.get("provider_station_mapping")
+    if not isinstance(provider_station_map, dict):
+        provider_station_map = {}
+
     admin_ext = data.get("admin_extension") or ADMIN_EXTENSION
     agent_exts = data.get("agent_extensions") or AGENT_EXTENSIONS
     if isinstance(agent_exts, str):
@@ -198,6 +202,7 @@ def get_doocti_config(db: Session) -> Dict[str, Any]:
         "admin_extension": admin_ext,
         "agent_extensions": agent_exts,
         "extension_mapping": ext_map,
+        "provider_station_mapping": provider_station_map,
         "api_url": (data.get("api_url") or "").strip() or "https://beta3-app.doocti.com/",
         "account_id": (data.get("account_id") or "").strip() or "chntechnolog",
         "recording_base_url": data.get("recording_base_url", "https://bmxrx2cviyka.compat.objectstorage.ap-mumbai-1.oraclecloud.com/doocti/cti_chntechnolog_20261009"),
@@ -272,6 +277,7 @@ def _resolve_employee_for_call_with_source(
     explicit_emp_id: Optional[Any] = None,
     extension_map: Optional[Dict[str, Any]] = None,
     did_number: Optional[str] = None,
+    provider_station_map: Optional[Dict[str, Any]] = None,
 ) -> tuple[Optional[int], Optional[str]]:
     """
     Accurately maps a call event to a WA!CRM Employee ID and its source.
@@ -284,9 +290,14 @@ def _resolve_employee_for_call_with_source(
     3. Configured DID ownership. A DID assigned to exactly one mapped employee
        identifies that employee even when the provider reports a shared login
        email or an unmapped internal station.
-    4. Employee email.
-    5. Employee username/phone matching the station.
-    6. Agent name only when exactly one employee matches.
+    4. Configured provider station ownership. Direct DooCTI calls from a
+       physical desk can report an internal PBX station (for example 113/114)
+       and a shared provider login email. This mapping runs after DID ownership
+       so an assigned DID (for example the admin DID) still wins, and before
+       shared-login email matching so a colliding CRM username cannot steal it.
+    5. Employee email.
+    6. Employee username/phone matching the station.
+    7. Agent name only when exactly one employee matches.
 
     The lead owner is never consulted here: seeing a lead does not mean its
     owner received or placed the call.
@@ -296,9 +307,13 @@ def _resolve_employee_for_call_with_source(
     else:
         explicit_id = None
 
-    ext_mapping = extension_map if extension_map is not None else get_doocti_config(db).get("extension_mapping", {})
+    cfg = get_doocti_config(db) if (extension_map is None or provider_station_map is None) else {}
+    ext_mapping = extension_map if extension_map is not None else cfg.get("extension_mapping", {})
     if not isinstance(ext_mapping, dict):
         ext_mapping = {}
+    provider_aliases = provider_station_map if provider_station_map is not None else cfg.get("provider_station_mapping", {})
+    if not isinstance(provider_aliases, dict):
+        provider_aliases = {}
     st_clean = str(station).strip() if station else ""
     st_digits = "".join(filter(str.isdigit, st_clean))
 
@@ -345,14 +360,41 @@ def _resolve_employee_for_call_with_source(
             )
             return None, None
 
-    # 4. Match from agent_email
+    # 4. Configured provider station ownership (direct DooCTI desk calls).
+    if provider_aliases and (st_clean or st_digits):
+        alias_emp_ids = set()
+        for alias_key, alias_val in provider_aliases.items():
+            alias_clean = str(alias_key or "").strip()
+            alias_digits = "".join(filter(str.isdigit, alias_clean))
+            if not alias_clean:
+                continue
+            if st_clean != alias_clean and not (st_digits and alias_digits and st_digits == alias_digits):
+                continue
+            if isinstance(alias_val, dict):
+                mapped_emp_id = alias_val.get("employee_id")
+            else:
+                mapped_emp_id = alias_val
+            if mapped_emp_id is not None and str(mapped_emp_id).strip().isdigit():
+                alias_emp_ids.add(int(str(mapped_emp_id).strip()))
+        if len(alias_emp_ids) == 1:
+            emp = db.query(Employee).filter(Employee.id == next(iter(alias_emp_ids))).first()
+            if emp:
+                return emp.id, "provider_station_mapping"
+        elif len(alias_emp_ids) > 1:
+            logger.warning(
+                f"⚠️ [DOOCTI] Ambiguous provider station mapping for '{station}' matches "
+                f"Employee IDs {sorted(alias_emp_ids)}; leaving owner unresolved."
+            )
+            return None, None
+
+    # 5. Match from agent_email
     if agent_email:
         clean_email = agent_email.strip().lower()
         emp = db.query(Employee).filter(Employee.email.ilike(clean_email)).first()
         if emp:
             return emp.id, "agent_email"
 
-    # 5. Match from station / extension in Employee table (phone or username)
+    # 6. Match from station / extension in Employee table (phone or username)
     if st_clean:
         clean_st = clean_phone(st_clean)
         emp = db.query(Employee).filter(
@@ -365,7 +407,7 @@ def _resolve_employee_for_call_with_source(
         if emp:
             return emp.id, "station_employee_field"
 
-    # 6. Match from agent_name only when unambiguous. A partial name such as
+    # 7. Match from agent_name only when unambiguous. A partial name such as
     #    "Shalini" must never pick one of several employees arbitrarily.
     if agent_name:
         name_clean = agent_name.strip()
@@ -402,6 +444,7 @@ def resolve_employee_for_call(
     explicit_emp_id: Optional[Any] = None,
     extension_map: Optional[Dict[str, Any]] = None,
     did_number: Optional[str] = None,
+    provider_station_map: Optional[Dict[str, Any]] = None,
 ) -> Optional[int]:
     """Backward-compatible owner-only wrapper used by call ingestion."""
     emp_id, _source = _resolve_employee_for_call_with_source(
@@ -412,6 +455,7 @@ def resolve_employee_for_call(
         explicit_emp_id=explicit_emp_id,
         extension_map=extension_map,
         did_number=did_number,
+        provider_station_map=provider_station_map,
     )
     return emp_id
 
@@ -1025,6 +1069,7 @@ def _process_doocti_call_log(
     doocti_cfg = get_doocti_config(db)
     configured_dids = doocti_cfg.get("did_numbers") or DOOCTI_DIDS
     ext_mapping = doocti_cfg.get("extension_mapping") or {}
+    provider_station_map = doocti_cfg.get("provider_station_mapping") or {}
     valid_extensions = list(ext_mapping.keys()) or ALL_EXTENSIONS
 
     # Optional webhook token authentication if secret_token is explicitly configured in Doocti
@@ -1487,6 +1532,7 @@ def _process_doocti_call_log(
         explicit_emp_id=explicit_emp_id,
         extension_map=ext_mapping,
         did_number=matched_did or did_val or None,
+        provider_station_map=provider_station_map,
     )
 
     # 11. Resolve the exact Point of Contact and the parent Lead.
@@ -1885,6 +1931,7 @@ def _process_doocti_call_log(
                 "extension_mapping",
                 "explicit_employee_id",
                 "did_mapping",
+                "provider_station_mapping",
             }
             provider_status_upper = explicit_status_raw.upper()
             provider_reports_unanswered = any(
@@ -2632,6 +2679,7 @@ class DooctiConfigUpdatePayload(BaseModel):
     admin_extension: Optional[str] = None
     agent_extensions: Optional[List[str]] = None
     extension_mapping: Optional[Dict[str, Any]] = None
+    provider_station_mapping: Optional[Dict[str, Any]] = None
     api_url: Optional[str] = None
     account_id: Optional[str] = None
     recording_base_url: Optional[str] = None
@@ -2714,6 +2762,8 @@ def update_doocti_telephony_config(
         data["agent_extensions"] = [str(e).strip() for e in payload.agent_extensions if str(e).strip()]
     if payload.extension_mapping is not None:
         data["extension_mapping"] = payload.extension_mapping
+    if payload.provider_station_mapping is not None:
+        data["provider_station_mapping"] = payload.provider_station_mapping
     if payload.api_url is not None:
         data["api_url"] = payload.api_url
     if payload.account_id is not None:
