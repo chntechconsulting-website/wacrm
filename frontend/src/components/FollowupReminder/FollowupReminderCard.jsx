@@ -14,6 +14,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { useFollowupReminder } from '../../context/FollowupReminderContext';
+import { handlePhoneLinkClick } from '../../utils/callActions';
 
 const FollowupReminderCard = () => {
   const { 
@@ -267,6 +268,15 @@ const FollowupReminderCard = () => {
             <Phone size={14} style={{ color: '#2563eb', flexShrink: 0 }} />
             <a 
               href={`tel:${currentReminder.lead_phone}`} 
+              onClick={(e) =>
+                handlePhoneLinkClick(e, currentReminder.lead_phone, {
+                  id: currentReminder.lead_id,
+                  lead_id: currentReminder.lead_id,
+                  name: currentReminder.lead_name,
+                  phone: currentReminder.lead_phone,
+                  entity_type: 'Leads'
+                })
+              }
               style={{ fontWeight: 600, color: '#2563eb', textDecoration: 'none' }}
               title="Click to call"
             >

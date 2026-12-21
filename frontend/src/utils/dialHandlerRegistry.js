@@ -10,6 +10,9 @@
 //   existing `if (window.dooctiDial)` checks remain truthful.
 // - Explicit DooCTI buttons use `dialViaDooctiDirect()` and bypass the chooser.
 // - `window.crmDial()` without a phone number keeps opening the CRM dialer.
+// - When the chooser is unavailable and DooCTI cannot visibly handle the call
+//   (no active extension/DID and no mounted DooCTI window), phone calls fall
+//   back to the CRM dialer instead of being silently swallowed by DooCTI.
 
 let dooctiHandler = null;
 let crmFallbackHandler = null;
@@ -68,14 +71,32 @@ const notifyIfChanged = () => {
   });
 };
 
+// Route a phone call to DooCTI when it can actually handle or visibly report
+// the call; otherwise use the CRM dialer fallback. Returns true when a handler
+// was invoked.
+const invokeDooctiOrFallback = (phone, contact) => {
+  if (isDooctiCallable() || (dooctiWidgetMounted && dooctiHandler)) {
+    dooctiHandler(String(phone), contact || {});
+    return true;
+  }
+  if (crmFallbackHandler) {
+    crmFallbackHandler(phone, contact);
+    return true;
+  }
+  if (dooctiHandler) {
+    dooctiHandler(String(phone), contact || {});
+    return true;
+  }
+  return false;
+};
+
 const openChooserOrFallback = (phone, contact) => {
   if (phone) {
     if (chooserOpener) {
       chooserOpener(String(phone), contact || {});
       return;
     }
-    if (dooctiHandler) {
-      dooctiHandler(String(phone), contact || {});
+    if (invokeDooctiOrFallback(phone, contact)) {
       return;
     }
   }
@@ -85,15 +106,15 @@ const openChooserOrFallback = (phone, contact) => {
 };
 
 const dooctiDialWrapper = (phone, contact) => {
-  if (phone && chooserOpener) {
-    chooserOpener(String(phone), contact || {});
+  if (phone) {
+    if (chooserOpener) {
+      chooserOpener(String(phone), contact || {});
+      return;
+    }
+    invokeDooctiOrFallback(phone, contact);
     return;
   }
-  if (phone && isDooctiCallable()) {
-    dooctiHandler(String(phone), contact || {});
-    return;
-  }
-  if (!phone && crmFallbackHandler) {
+  if (crmFallbackHandler) {
     crmFallbackHandler(phone, contact);
   }
 };

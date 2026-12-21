@@ -3,6 +3,7 @@ import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { formatDateDDMMYYYY, formatLeadReceivedFull } from '../../utils/dateUtils';
 import IVRCallModal from '../../components/IVR/IVRCallModal';
+import { startCrmCall } from '../../utils/callActions';
 import PingoPopupService from '../../services/pingoPopupService';
 import CustomerPurchaseDetails from '../../components/Support/CustomerPurchaseDetails';
 import './Workflow.css';
@@ -169,9 +170,7 @@ const SupportQueuePage = () => {
       company: ticket.company_name
     };
 
-    if (window.crmDial) {
-      window.crmDial(ticket.phone, contactPayload);
-    } else {
+    if (!startCrmCall(ticket.phone, contactPayload)) {
       setSelectedCallLead(contactPayload);
       setShowCallModal(true);
     }

@@ -43,6 +43,7 @@ import {
   subscribeDialRegistry
 } from '../../utils/dialHandlerRegistry';
 import PingoEmptyState from '../../components/Common/PingoEmptyState';
+import { startCrmCall } from '../../utils/callActions';
 import './CallLogsPage.css';
 
 // Only one call recording may play at a time. Every player listens for this
@@ -817,32 +818,23 @@ const CallLogsPage = () => {
     const displayName = log.lead_name
       ? (log.poc_name ? `${log.lead_name} — ${log.poc_name}` : log.lead_name)
       : (log.poc_name || 'Lead #' + (log.lead_id || ''));
-    if (window.dooctiDial) {
-      window.dooctiDial(phone, {
-        id: log.lead_id,
-        lead_id: log.lead_id,
-        name: displayName,
-        phone: phone,
-        customer_poc_id: log.customer_poc_id || null,
-        entity_type: 'Leads'
-      });
-    } else if (window.crmDial) {
-      window.crmDial(phone, {
-        id: log.lead_id,
-        lead_id: log.lead_id,
-        name: displayName,
-        phone: phone,
-        customer_poc_id: log.customer_poc_id || null,
-        entity_type: 'Leads'
-      });
-    } else {
-      setSelectedCallTarget({
-        id: log.lead_id,
-        name: displayName,
-        phone: phone
-      });
-      setShowCallModal(true);
+    const contactPayload = {
+      id: log.lead_id,
+      lead_id: log.lead_id,
+      name: displayName,
+      phone: phone,
+      customer_poc_id: log.customer_poc_id || null,
+      entity_type: 'Leads'
+    };
+    if (startCrmCall(phone, contactPayload)) {
+      return;
     }
+    setSelectedCallTarget({
+      id: log.lead_id,
+      name: displayName,
+      phone: phone
+    });
+    setShowCallModal(true);
   };
 
   const handleCopyText = (text, id) => {
@@ -944,12 +936,11 @@ const CallLogsPage = () => {
             className="btn-primary-dial"
             title={
               dooctiReadiness.status === 'checking'
-                ? 'Checking available calling method…'
+                ? 'Open dialer'
                 : mobileSimOnlyCalling
                   ? 'Call via Mobile SIM'
                   : 'Open In-App Doocti Dialer'
             }
-            disabled={dooctiReadiness.status === 'checking'}
           >
             {mobileSimOnlyCalling ? <Smartphone size={16} /> : <PhoneCall size={16} />}
             <span>{mobileSimOnlyCalling ? 'Call via Mobile SIM' : 'Click-to-Call'}</span>

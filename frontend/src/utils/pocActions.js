@@ -1,6 +1,7 @@
 // Shared Customer POC actions used by the Support screens, the dialer history
 // and the incoming-call panel. These helpers never store or overwrite the
 // customer's main contact number; they always act on the selected POC.
+import { dialViaTelUri, startCrmCall } from './callActions';
 
 const digitsOnly = (value) => String(value || '').replace(/[^0-9]/g, '');
 
@@ -36,26 +37,14 @@ export const pocCallContact = (leadId, lead, poc) => {
 
 /**
  * Place a call to the selected POC using the existing CRM dialer.
- * Order: DooCTI in-app dialer -> DialerContext -> device tel: fallback.
+ * Order: shared call-method chooser / CRM dialer -> device tel: fallback.
  */
 export const dialPoc = (leadId, lead, poc) => {
   const number = pocCallNumber(poc);
   if (!number) return false;
   const contact = pocCallContact(leadId, lead, poc);
-
-  if (typeof window !== 'undefined' && typeof window.dooctiDial === 'function') {
-    window.dooctiDial(number, contact);
-    return true;
-  }
-  if (typeof window !== 'undefined' && typeof window.crmDial === 'function') {
-    window.crmDial(number, contact);
-    return true;
-  }
-  if (typeof window !== 'undefined') {
-    window.location.href = `tel:${number}`;
-    return true;
-  }
-  return false;
+  if (startCrmCall(number, contact)) return true;
+  return dialViaTelUri(number);
 };
 
 export const openPocEmail = (poc) => {

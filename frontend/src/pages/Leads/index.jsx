@@ -67,6 +67,7 @@ import {
   formatISTDateTime
 } from '../../utils/dateUtils';
 import { formatPhoneDisplay, phoneDialTarget } from '../../utils/phoneDisplay';
+import { handlePhoneLinkClick, startCrmCall } from '../../utils/callActions';
 import { quotationFilename, readDownloadFilename } from '../../utils/documentFilename';
 
 // ---------------------------------------------------------------------------
@@ -805,12 +806,15 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
   };
 
   const handleTriggerCall = (leadToCall) => {
-    if (window.crmDial) {
-      window.crmDial(leadToCall?.phone, leadToCall);
-    } else {
-      setSelectedCallLead(leadToCall);
-      setShowCallModal(true);
+    if (leadToCall?.phone) {
+      if (startCrmCall(leadToCall.phone, leadToCall)) return;
+    } else if (typeof window !== 'undefined' && typeof window.crmDial === 'function') {
+      // No phone on the record: open the CRM dialer for manual entry.
+      window.crmDial();
+      return;
     }
+    setSelectedCallLead(leadToCall);
+    setShowCallModal(true);
   };
 
   // Comprehensive Form State
@@ -3559,9 +3563,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                               className="btn-table-dial"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                if (window.crmDial) {
-                                  window.crmDial(lead.phone, lead);
-                                }
+                                handleTriggerCall(lead);
                               }}
                               title={`Dial ${lead.name || lead.phone}`}
                             >
@@ -4350,6 +4352,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', marginTop: '10px', paddingTop: '10px', borderTop: '1px solid #f1f5f9', fontSize: '0.82rem' }}>
                       <a 
                         href={`tel:${phoneDialTarget(selectedLead.phone)}`} 
+                        onClick={(e) => handlePhoneLinkClick(e, selectedLead.phone, selectedLead)}
                         style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#2563eb', fontWeight: '600', textDecoration: 'none' }}
                         title="Click to dial"
                       >

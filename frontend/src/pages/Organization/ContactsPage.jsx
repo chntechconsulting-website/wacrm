@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import IVRCallModal from '../../components/IVR/IVRCallModal';
+import { startCrmCall } from '../../utils/callActions';
 import { 
   UserCheck, 
   Search, 
@@ -44,6 +45,14 @@ const ContactsPage = () => {
   };
 
   const handleTriggerCall = (contact) => {
+    const started = startCrmCall(contact?.phone, {
+      id: contact?.id,
+      name: contact?.name,
+      phone: contact?.phone,
+      company: contact?.company,
+      entity_type: 'Contacts'
+    });
+    if (started) return;
     setSelectedCallContact(contact);
     setShowCallModal(true);
   };

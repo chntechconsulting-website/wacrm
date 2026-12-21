@@ -6,6 +6,8 @@ import {
   getDooctiReadiness,
   isDooctiCallable,
   openMobileDial,
+  registerCallMethodChooser,
+  registerCrmDialFallback,
   registerDooctiDialHandler,
   registerMobileDialOpener,
   setDooctiReadiness,
@@ -110,5 +112,103 @@ test('readiness changes notify dial registry subscribers', () => {
   } finally {
     unregister();
     unsubscribe();
+  }
+});
+
+test('call icons open the call-method chooser before DooCTI or the CRM dialer', () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = {};
+  const calls = { chooser: [], doocti: [], fallback: [] };
+  const unregisterDoocti = registerDooctiDialHandler((phone, contact) => {
+    calls.doocti.push({ phone, contact });
+  });
+  const unregisterFallback = registerCrmDialFallback((phone, contact) => {
+    calls.fallback.push({ phone, contact });
+  });
+  const unregisterChooser = registerCallMethodChooser((phone, contact) => {
+    calls.chooser.push({ phone, contact });
+  });
+  try {
+    setDooctiReadiness(true);
+    assert.equal(typeof globalThis.window.crmDial, 'function');
+    assert.equal(typeof globalThis.window.dooctiDial, 'function');
+
+    globalThis.window.crmDial('9344640682', { id: 7 });
+    globalThis.window.dooctiDial(9876543210, { id: 8 });
+
+    assert.deepEqual(calls.chooser, [
+      { phone: '9344640682', contact: { id: 7 } },
+      { phone: '9876543210', contact: { id: 8 } }
+    ]);
+    assert.equal(calls.doocti.length, 0);
+    assert.equal(calls.fallback.length, 0);
+  } finally {
+    unregisterChooser();
+    unregisterDoocti();
+    unregisterFallback();
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test('calls fall back to the CRM dialer when no chooser is mounted and DooCTI is unavailable', () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = {};
+  const calls = { doocti: [], fallback: [] };
+  const unregisterDoocti = registerDooctiDialHandler((phone, contact) => {
+    calls.doocti.push({ phone, contact });
+  });
+  const unregisterFallback = registerCrmDialFallback((phone, contact) => {
+    calls.fallback.push({ phone, contact });
+  });
+  try {
+    setDooctiWidgetMounted(false);
+    setDooctiReadiness(false, 'No WebRTC extension is assigned to your user account.');
+
+    globalThis.window.crmDial('9344640682', { id: 9 });
+    globalThis.window.dooctiDial('9876543210', { id: 10 });
+    globalThis.window.crmDial();
+
+    assert.equal(calls.doocti.length, 0);
+    assert.equal(calls.fallback.length, 3);
+    assert.equal(calls.fallback[0].phone, '9344640682');
+    assert.deepEqual(calls.fallback[0].contact, { id: 9 });
+    assert.equal(calls.fallback[1].phone, '9876543210');
+    assert.equal(calls.fallback[2].phone, undefined);
+    assert.equal(calls.fallback[2].contact, undefined);
+  } finally {
+    unregisterDoocti();
+    unregisterFallback();
+    setDooctiWidgetMounted(false);
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
+test('DooCTI keeps handling calls when its widget is mounted even if it cannot dial', () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = {};
+  const calls = { doocti: [], fallback: [] };
+  const unregisterDoocti = registerDooctiDialHandler((phone, contact) => {
+    calls.doocti.push({ phone, contact });
+  });
+  const unregisterFallback = registerCrmDialFallback((phone, contact) => {
+    calls.fallback.push({ phone, contact });
+  });
+  try {
+    setDooctiWidgetMounted(true);
+    setDooctiReadiness(false, 'Extension is active but no outbound DID is assigned.');
+
+    globalThis.window.crmDial('9344640682', { id: 11 });
+
+    assert.equal(calls.doocti.length, 1);
+    assert.equal(calls.doocti[0].phone, '9344640682');
+    assert.equal(calls.fallback.length, 0);
+  } finally {
+    unregisterDoocti();
+    unregisterFallback();
+    setDooctiWidgetMounted(false);
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
   }
 });

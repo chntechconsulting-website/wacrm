@@ -24,6 +24,7 @@ import { formatDateDDMMYYYY, formatTime12Hour } from '../../utils/dateUtils';
 import PingoMascot from '../../components/Common/PingoMascot';
 import PingoEmptyState from '../../components/Common/PingoEmptyState';
 import TimePickerSelect from '../../components/Common/TimePickerSelect';
+import { dialViaTelUri, startCrmCall } from '../../utils/callActions';
 
 const PRIORITIES = ['LOW', 'MEDIUM', 'HIGH'];
 const STATUSES = ['Pending', 'Completed', 'Cancelled'];
@@ -536,8 +537,15 @@ const Followups = () => {
                               type="button"
                               className="btn-table-dial"
                               onClick={() => {
-                                if (window.crmDial) {
-                                  window.crmDial(f.lead_phone, { name: f.lead_name, phone: f.lead_phone, id: f.lead_id });
+                                const contact = {
+                                  id: f.lead_id,
+                                  lead_id: f.lead_id,
+                                  name: f.lead_name,
+                                  phone: f.lead_phone,
+                                  entity_type: 'Leads'
+                                };
+                                if (!startCrmCall(f.lead_phone, contact)) {
+                                  dialViaTelUri(f.lead_phone);
                                 }
                               }}
                               title={`Dial ${f.lead_name}`}

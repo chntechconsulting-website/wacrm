@@ -7,6 +7,7 @@ import CustomerPurchaseDetails from '../../components/Support/CustomerPurchaseDe
 import CustomerPOCSection from '../../components/Support/CustomerPOCSection';
 import SupportInteractionTimeline from '../../components/Support/SupportInteractionTimeline';
 import { dialPoc } from '../../utils/pocActions';
+import { handlePhoneLinkClick } from '../../utils/callActions';
 import './SupportAssignedLeadsPage.css';
 
 import {
@@ -943,7 +944,20 @@ export default function SupportAssignedLeadsPage() {
                       <td>
                         <div className="contact-links-cell">
                           {lead.phone && (
-                            <a href={`tel:${lead.phone}`} className="contact-link">
+                            <a
+                              href={`tel:${lead.phone}`}
+                              className="contact-link"
+                              onClick={(e) =>
+                                handlePhoneLinkClick(e, lead.phone, {
+                                  id: lead.id,
+                                  lead_id: lead.id,
+                                  name: lead.contact_person || lead.name || 'Customer',
+                                  phone: lead.phone,
+                                  company: lead.company_name || lead.company || '',
+                                  entity_type: 'Leads'
+                                })
+                              }
+                            >
                               <Phone size={12} />
                               <span>{lead.phone}</span>
                             </a>
