@@ -36,6 +36,12 @@ import {
 import { formatLocalDateTime, formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { formatPhoneDisplay } from '../../utils/phoneDisplay.js';
 import { isUsableDuration, probeAudioDuration, rewindAfterProbe } from '../../utils/audioUtils';
+import {
+  getDooctiReadiness,
+  isDooctiCallable,
+  openMobileDial,
+  subscribeDialRegistry
+} from '../../utils/dialHandlerRegistry';
 import PingoEmptyState from '../../components/Common/PingoEmptyState';
 import './CallLogsPage.css';
 
@@ -444,6 +450,14 @@ const CallLogsPage = () => {
   // Click-To-Call Modal
   const [showCallModal, setShowCallModal] = useState(false);
   const [selectedCallTarget, setSelectedCallTarget] = useState(null);
+  // Calling method routing: DooCTI is only used when the signed-in user has a
+  // mapped WebRTC extension + DID; everyone else gets the Mobile SIM dialer.
+  const [dooctiReadiness, setDooctiReadinessState] = useState(() => getDooctiReadiness());
+  const mobileSimOnlyCalling = dooctiReadiness.status === 'unavailable';
+  useEffect(
+    () => subscribeDialRegistry(() => setDooctiReadinessState(getDooctiReadiness())),
+    []
+  );
 
   // AI Call Summary Modal
   const [selectedCallLog, setSelectedCallLog] = useState(null);
@@ -780,17 +794,22 @@ const CallLogsPage = () => {
   }, [statusFilter, directionFilter, employeeFilter, departmentFilter, providerFilter, startDateFilter, endDateFilter, search, currentPage, pageSize, user?.bd_access]);
 
   const handleInitiateNewCall = () => {
-    if (window.expandDoocti) {
+    if (isDooctiCallable() && window.expandDoocti) {
       window.expandDoocti();
-    } else if (window.crmDial) {
-      window.crmDial();
-    } else {
-      setSelectedCallTarget({
-        name: 'Direct Call Target',
-        phone: '+919876543210'
-      });
-      setShowCallModal(true);
+      return;
     }
+    if (openMobileDial()) {
+      return;
+    }
+    if (window.crmDial) {
+      window.crmDial();
+      return;
+    }
+    setSelectedCallTarget({
+      name: 'Direct Call Target',
+      phone: '+919876543210'
+    });
+    setShowCallModal(true);
   };
 
   const handleCallBackTarget = (log) => {
@@ -923,10 +942,17 @@ const CallLogsPage = () => {
           <button 
             onClick={handleInitiateNewCall} 
             className="btn-primary-dial"
-            title="Open In-App Doocti Dialer"
+            title={
+              dooctiReadiness.status === 'checking'
+                ? 'Checking available calling method…'
+                : mobileSimOnlyCalling
+                  ? 'Call via Mobile SIM'
+                  : 'Open In-App Doocti Dialer'
+            }
+            disabled={dooctiReadiness.status === 'checking'}
           >
-            <PhoneCall size={16} />
-            <span>Click-to-Call</span>
+            {mobileSimOnlyCalling ? <Smartphone size={16} /> : <PhoneCall size={16} />}
+            <span>{mobileSimOnlyCalling ? 'Call via Mobile SIM' : 'Click-to-Call'}</span>
           </button>
         </div>
       </div>
@@ -1598,7 +1624,7 @@ const CallLogsPage = () => {
                             type="button"
                             onClick={() => handleCallBackTarget(log)} 
                             className="btn-table-action btn-table-call"
-                            title="Call this contact back via Doocti"
+                            title="Call this contact back"
                           >
                             <PhoneCall size={12} />
                             <span>Call Back</span>

@@ -34,7 +34,7 @@ import './DooctiInAppDialer.css';
 import { formatLeadReceived } from '../../utils/dateUtils';
 import { getCurrentEmployeeId } from '../../utils/incomingCallRouting';
 import PingoMascot from '../Common/PingoMascot';
-import { registerDooctiDialHandler } from '../../utils/dialHandlerRegistry';
+import { registerDooctiDialHandler, setDooctiReadiness } from '../../utils/dialHandlerRegistry';
 
 // Default configuration loaded dynamically from server with verified DooCTI defaults
 const DEFAULT_DOOCTI_CONFIG = {
@@ -235,9 +235,16 @@ const DooctiInAppDialer = () => {
   // Dynamic user extension resolution based on logged-in user and extension mapping from Admin page
   // Sync agent extension and assigned DID dynamically from backend database mapping
   const [didErrorNotice, setDidErrorNotice] = useState(null);
+  // 'checking' | 'ready' | 'unavailable'. The DooCTI WebPhone is only mounted
+  // for ready accounts so unassigned users never see its login screen.
+  const [dooctiAssignment, setDooctiAssignment] = useState('checking');
 
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setDooctiAssignment('unavailable');
+      setDooctiReadiness(false, 'Sign in to check DooCTI calling access.');
+      return;
+    }
     API.get('/doocti/config')
       .then(res => {
         if (res.data?.status === 'success') {
@@ -273,16 +280,27 @@ const DooctiInAppDialer = () => {
           let assignedDid = matchedData?.did_number || null;
           let isExtActive = matchedData ? matchedData.is_active !== false : true;
 
+          let assignmentReason = null;
+          let assignmentNotice = null;
           if (!matchedExt) {
             console.warn('[Doocti] Employee/Extension mapping unavailable: No WebRTC extension found for user', { userId: user.id, employeeId: user.employee_id, username: user.username, availableExtensions: Object.keys(mapping) });
-            setDidErrorNotice('No WebRTC extension is assigned to your user account. Please contact Administrator to map an extension in Settings → Integrations.');
+            assignmentReason = 'No WebRTC extension is assigned to your user account.';
+            assignmentNotice = 'No WebRTC extension is assigned to your user account. Please contact Administrator to map an extension in Settings → Integrations.';
           } else if (!isExtActive) {
-            setDidErrorNotice(`WebRTC extension ${matchedExt} is currently deactivated. Please contact Administrator.`);
+            assignmentReason = `WebRTC extension ${matchedExt} is currently deactivated.`;
+            assignmentNotice = `WebRTC extension ${matchedExt} is currently deactivated. Please contact Administrator.`;
           } else if (!assignedDid) {
-            setDidErrorNotice(`Extension ${matchedExt} does not have an outbound DID assigned. Outbound calls are disabled until an Admin assigns a DID in Settings.`);
-          } else {
-            setDidErrorNotice(null);
+            assignmentReason = `Extension ${matchedExt} does not have an outbound DID assigned.`;
+            assignmentNotice = `Extension ${matchedExt} does not have an outbound DID assigned. Outbound calls are disabled until an Admin assigns a DID in Settings.`;
           }
+          const ready = !assignmentReason;
+          const hasActiveExtension = Boolean(matchedExt && isExtActive);
+          setDidErrorNotice(assignmentNotice);
+          // Keep the WebPhone available to active extensions (inbound may still
+          // work when no DID is assigned), but only expose outbound DooCTI
+          // calling to accounts with an active extension + assigned DID.
+          setDooctiAssignment(hasActiveExtension ? 'ready' : 'unavailable');
+          setDooctiReadiness(ready, assignmentReason);
 
           setConfig(prev => {
             const nextExt = matchedExt || prev.userNumber || '';
@@ -299,9 +317,16 @@ const DooctiInAppDialer = () => {
             localStorage.setItem('doocti_config', JSON.stringify(updated));
             return updated;
           });
+        } else {
+          setDidErrorNotice(null);
+          setDooctiAssignment('unavailable');
+          setDooctiReadiness(false, 'DooCTI is not configured for this workspace.');
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        setDooctiAssignment('unavailable');
+        setDooctiReadiness(false, 'DooCTI settings could not be loaded for this account.');
+      });
   }, [user, currentEmployeeId]);
 
   // Keypad & Number State
@@ -1471,6 +1496,11 @@ const DooctiInAppDialer = () => {
   const missedCount = useMemo(() => {
     return recentCalls.filter(c => ['MISSED', 'NO_ANSWER', 'FAILED', 'BUSY'].includes((c.call_status || '').toUpperCase())).length;
   }, [recentCalls]);
+
+  // Users without a mapped active extension + DID must never see/open the
+  // DooCTI WebPhone (it only shows its own login screen). Mobile SIM accounts
+  // use the MobileSimCallWidget chooser instead.
+  if (dooctiAssignment !== 'ready') return null;
 
   return (
     <div className="doocti-container">

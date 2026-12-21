@@ -14,23 +14,42 @@
 let dooctiHandler = null;
 let crmFallbackHandler = null;
 let chooserOpener = null;
+let mobileDialOpener = null;
+// DooCTI is only callable when the signed-in user has an active WebRTC
+// extension mapped to an outbound DID. `checking` covers the window before
+// DooctiInAppDialer finishes reading `/doocti/config`.
+let dooctiStatus = 'checking'; // 'checking' | 'ready' | 'unavailable'
+let dooctiReason = null;
 const listeners = new Set();
-let lastSnapshot = { hasDoocti: false, hasFallback: false, hasChooser: false };
+let lastSnapshot = {
+  hasDoocti: false,
+  dooctiStatus: 'checking',
+  dooctiReason: null,
+  hasFallback: false,
+  hasChooser: false,
+  hasMobileDial: false
+};
 
 const hasWindow = () => typeof window !== 'undefined';
 
 const snapshot = () => ({
   hasDoocti: Boolean(dooctiHandler),
+  dooctiStatus,
+  dooctiReason,
   hasFallback: Boolean(crmFallbackHandler),
   hasChooser: Boolean(chooserOpener),
+  hasMobileDial: Boolean(mobileDialOpener),
 });
 
 const notifyIfChanged = () => {
   const next = snapshot();
   if (
     next.hasDoocti === lastSnapshot.hasDoocti &&
+    next.dooctiStatus === lastSnapshot.dooctiStatus &&
+    next.dooctiReason === lastSnapshot.dooctiReason &&
     next.hasFallback === lastSnapshot.hasFallback &&
-    next.hasChooser === lastSnapshot.hasChooser
+    next.hasChooser === lastSnapshot.hasChooser &&
+    next.hasMobileDial === lastSnapshot.hasMobileDial
   ) {
     return;
   }
@@ -66,7 +85,7 @@ const dooctiDialWrapper = (phone, contact) => {
     chooserOpener(String(phone), contact || {});
     return;
   }
-  if (phone && dooctiHandler) {
+  if (phone && isDooctiCallable()) {
     dooctiHandler(String(phone), contact || {});
     return;
   }
@@ -103,14 +122,38 @@ const syncGlobals = () => {
 export const registerDooctiDialHandler = (handler) => {
   if (typeof handler !== 'function') return () => {};
   dooctiHandler = handler;
+  dooctiStatus = 'checking';
+  dooctiReason = null;
   syncGlobals();
   return () => {
     if (dooctiHandler === handler) {
       dooctiHandler = null;
+      dooctiStatus = 'unavailable';
+      dooctiReason = null;
       syncGlobals();
     }
   };
 };
+
+/**
+ * Update whether the current user can actually place DooCTI WebRTC calls
+ * (active extension mapping + assigned outbound DID). Called by
+ * DooctiInAppDialer after `/doocti/config` resolves.
+ */
+export const setDooctiReadiness = (ready, reason = null) => {
+  dooctiStatus = ready ? 'ready' : 'unavailable';
+  dooctiReason = ready ? null : (reason ? String(reason) : null);
+  syncGlobals();
+};
+
+export const isDooctiCallable = () =>
+  typeof dooctiHandler === 'function' && dooctiStatus === 'ready';
+
+export const getDooctiReadiness = () => ({
+  status: dooctiStatus,
+  ready: isDooctiCallable(),
+  reason: dooctiReason
+});
 
 /**
  * Register the CRM dialer fallback (from DialerContext). Handles no-phone
@@ -144,11 +187,33 @@ export const registerCallMethodChooser = (opener) => {
 };
 
 /**
+ * Register the manual Mobile SIM dialer opener (from MobileSimCallWidget).
+ */
+export const registerMobileDialOpener = (opener) => {
+  if (typeof opener !== 'function') return () => {};
+  mobileDialOpener = opener;
+  syncGlobals();
+  return () => {
+    if (mobileDialOpener === opener) {
+      mobileDialOpener = null;
+      syncGlobals();
+    }
+  };
+};
+
+export const openMobileDial = () => {
+  if (typeof mobileDialOpener !== 'function') return false;
+  mobileDialOpener();
+  return true;
+};
+
+/**
  * Dial directly through DooCTI without showing the call-method chooser.
  * Returns true when the DooCTI handler was invoked.
  */
 export const dialViaDooctiDirect = (phone, contact) => {
   if (typeof dooctiHandler !== 'function') return false;
+  if (!isDooctiCallable()) return false;
   if (!phone) return false;
   dooctiHandler(String(phone), contact || {});
   return true;

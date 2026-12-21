@@ -958,6 +958,42 @@
   align-self: flex-start;
 }
 
+.msc-manual-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.msc-manual-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #475569;
+}
+
+.msc-manual-form input {
+  width: 100%;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.9rem;
+  color: #0f172a;
+  background: #ffffff;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.msc-manual-form input:focus {
+  border-color: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+}
+
+.msc-manual-form .msc-actions {
+  margin-top: 2px;
+}
+
 .msc-followup-section .msc-alert {
   margin-top: 8px;
 }

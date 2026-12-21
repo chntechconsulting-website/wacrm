@@ -21,8 +21,9 @@ import {
 import API from '../../services/api';
 import {
   dialViaDooctiDirect,
-  hasDooctiHandler,
+  getDooctiReadiness,
   registerCallMethodChooser,
+  registerMobileDialOpener,
   subscribeDialRegistry
 } from '../../utils/dialHandlerRegistry';
 import './MobileSimCallWidget.css';
@@ -340,13 +341,17 @@ const MobileSimCallWidget = () => {
   // ---------------------------------------------------------------------
   const [chooser, setChooser] = useState(null);
   const [chooserStep, setChooserStep] = useState('method');
+  const [manualPhone, setManualPhone] = useState('');
   const [context, setContext] = useState(null);
   const [contextLoading, setContextLoading] = useState(false);
   const [contextError, setContextError] = useState(null);
   const [startingCall, setStartingCall] = useState(false);
   const [startError, setStartError] = useState(null);
   const [hasPendingAttempt, setHasPendingAttempt] = useState(false);
-  const [dooctiAvailable, setDooctiAvailable] = useState(() => hasDooctiHandler());
+  const [dooctiReadiness, setDooctiReadinessState] = useState(() =>
+    getDooctiReadiness()
+  );
+  const dooctiAvailable = dooctiReadiness.ready;
   const contextSeqRef = useRef(0);
   const pendingAttemptRef = useRef(null);
   const startInFlightRef = useRef(false);
@@ -385,7 +390,7 @@ const MobileSimCallWidget = () => {
 
   useEffect(() => {
     return subscribeDialRegistry(() => {
-      setDooctiAvailable(hasDooctiHandler());
+      setDooctiReadinessState(getDooctiReadiness());
     });
   }, []);
 
@@ -395,6 +400,7 @@ const MobileSimCallWidget = () => {
     setHasPendingAttempt(false);
     setStartingCall(false);
     setStartError(null);
+    setManualPhone('');
     setContext(null);
     setContextError(null);
     setContextLoading(false);
@@ -413,6 +419,7 @@ const MobileSimCallWidget = () => {
     pendingAttemptRef.current = null;
     setHasPendingAttempt(false);
     setStartError(null);
+    setManualPhone('');
     setContext(null);
     setContextError(null);
     setContextLoading(false);
@@ -420,10 +427,29 @@ const MobileSimCallWidget = () => {
     setChooser({ phone: String(phone), contact: contact || {} });
   }, []);
 
+  const openManualDial = useCallback(() => {
+    contextSeqRef.current += 1;
+    pendingAttemptRef.current = null;
+    setHasPendingAttempt(false);
+    setStartingCall(false);
+    setStartError(null);
+    setManualPhone('');
+    setContext(null);
+    setContextError(null);
+    setContextLoading(false);
+    setChooserStep('manual');
+    setChooser({ phone: '', contact: {}, manual: true });
+  }, []);
+
   useEffect(() => {
     const unregister = registerCallMethodChooser(openChooser);
     return unregister;
   }, [openChooser]);
+
+  useEffect(() => {
+    const unregister = registerMobileDialOpener(openManualDial);
+    return unregister;
+  }, [openManualDial]);
 
   useEffect(() => {
     if (!chooser) return undefined;
@@ -680,12 +706,32 @@ const MobileSimCallWidget = () => {
     }
   }, []);
 
+  const handleManualSubmit = (event) => {
+    event?.preventDefault?.();
+    const phone = manualPhone.trim();
+    if (!phone) {
+      setStartError('Enter a customer phone number.');
+      return;
+    }
+    if (phone.replace(/\D/g, '').length < 7) {
+      setStartError('Enter a valid phone number with at least 7 digits.');
+      return;
+    }
+    setStartError(null);
+    const contact = { phone };
+    setChooser({ phone, contact });
+    setChooserStep('mobile_sim');
+    loadContext(phone, contact);
+  };
+
   const handleChooseDoocti = () => {
     if (!chooser || startInFlightRef.current) return;
     const dialed = dialViaDooctiDirect(chooser.phone, chooser.contact);
     if (!dialed) {
       setStartError(
-        'DooCTI softphone is not available in this session. Try Mobile SIM or refresh the page.'
+        dooctiReadiness.reason
+          ? `Call via DooCTI is unavailable: ${dooctiReadiness.reason}`
+          : 'DooCTI softphone is not available in this session. Try Mobile SIM or refresh the page.'
       );
       return;
     }
@@ -1002,19 +1048,28 @@ const MobileSimCallWidget = () => {
             <div className="msc-chooser-head">
               <div className="msc-chooser-head-text">
                 <span className="msc-kicker">
-                  {chooserStep === 'method'
-                    ? 'Outbound call'
-                    : 'Call via Mobile SIM'}
+                  {chooserStep === 'mobile_sim'
+                    ? 'Call via Mobile SIM'
+                    : 'Outbound call'}
                 </span>
                 <h3 id="msc-chooser-title">
                   {chooserStep === 'method'
                     ? 'Choose calling method'
                     : 'Call via Mobile SIM'}
                 </h3>
-                <p className="msc-customer-line">
-                  <strong>{chooserName}</strong>
-                  {chooserPhone ? <span> · {chooserPhone}</span> : null}
-                </p>
+                {chooserStep === 'manual' ? (
+                  <p className="msc-customer-line">
+                    <span>
+                      Enter a customer phone number to check your registered
+                      Android device and Office SIM.
+                    </span>
+                  </p>
+                ) : (
+                  <p className="msc-customer-line">
+                    <strong>{chooserName}</strong>
+                    {chooserPhone ? <span> · {chooserPhone}</span> : null}
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -1027,7 +1082,51 @@ const MobileSimCallWidget = () => {
               </button>
             </div>
 
-            {chooserStep === 'method' ? (
+            {chooserStep === 'manual' ? (
+              <div className="msc-body">
+                <form className="msc-manual-form" onSubmit={handleManualSubmit}>
+                  <label className="msc-manual-label" htmlFor="msc-manual-phone">
+                    Customer phone number
+                    <input
+                      id="msc-manual-phone"
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="off"
+                      placeholder="e.g. 98765 43210 or +91 98765 43210"
+                      value={manualPhone}
+                      onChange={(event) => {
+                        setManualPhone(event.target.value);
+                        if (startError) setStartError(null);
+                      }}
+                      autoFocus
+                    />
+                  </label>
+                  {startError ? (
+                    <div className="msc-alert is-error">
+                      <AlertCircle size={16} />
+                      <span>{startError}</span>
+                    </div>
+                  ) : null}
+                  <div className="msc-actions">
+                    <button
+                      type="button"
+                      className="msc-btn-secondary"
+                      onClick={closeChooser}
+                    >
+                      Cancel
+                    </button>
+                    <button type="submit" className="msc-btn-primary">
+                      Check availability
+                    </button>
+                  </div>
+                  <p className="msc-hint">
+                    The request is sent only after you check availability and
+                    press Start call. Calls use your registered Android device
+                    and configured Office SIM.
+                  </p>
+                </form>
+              </div>
+            ) : chooserStep === 'method' ? (
               <div className="msc-body">
                 {startError ? (
                   <div className="msc-alert is-error">
@@ -1044,7 +1143,8 @@ const MobileSimCallWidget = () => {
                     title={
                       dooctiAvailable
                         ? 'Open DooCTI softphone and dial'
-                        : 'DooCTI softphone is not configured'
+                        : (dooctiReadiness.reason ||
+                          'DooCTI calling is not available for this account')
                     }
                   >
                     <span className="msc-method-icon is-doocti">
@@ -1055,7 +1155,10 @@ const MobileSimCallWidget = () => {
                       <small>
                         {dooctiAvailable
                           ? 'Use the existing CRM softphone (WebRTC) with your assigned extension and caller ID.'
-                          : 'DooCTI softphone is not configured or not available for this account.'}
+                          : dooctiReadiness.status === 'checking'
+                            ? 'Checking whether DooCTI calling is assigned to this account…'
+                            : (dooctiReadiness.reason ||
+                              'DooCTI calling is not assigned to this account.')}
                       </small>
                     </span>
                   </button>
