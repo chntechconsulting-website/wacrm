@@ -40,20 +40,15 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
 
     final savedUrl = await TokenStorage.getServerUrl();
-    if (savedUrl != null &&
-        savedUrl.isNotEmpty &&
-        !savedUrl.contains('10.0.2.2')) {
-      var url = savedUrl.trim().replaceAll(RegExp(r'/+$'), '');
-      if (url.endsWith('/api')) {
-        url = url.substring(0, url.length - 4);
-      }
-      if (url.startsWith('http://www.wapluscrm.in')) {
-        url = url.replaceFirst('http://', 'https://');
-      }
-      ApiEndpoints.baseUrl = url;
+    final normalizedSaved = ApiEndpoints.normalizeServerUrl(savedUrl ?? '');
+    if (normalizedSaved.isNotEmpty &&
+        !normalizedSaved.contains('10.0.2.2')) {
+      ApiEndpoints.baseUrl = normalizedSaved;
     } else {
-      ApiEndpoints.baseUrl = ApiEndpoints.productionBaseUrl;
-      await TokenStorage.saveServerUrl(ApiEndpoints.productionBaseUrl);
+      ApiEndpoints.baseUrl = ApiEndpoints.liveServerBaseUrl;
+      if (ApiEndpoints.liveServerBaseUrl.isNotEmpty) {
+        await TokenStorage.saveServerUrl(ApiEndpoints.liveServerBaseUrl);
+      }
     }
 
     final token = await TokenStorage.getToken();
@@ -201,13 +196,7 @@ class AuthProvider extends ChangeNotifier {
   }
 
   void updateServerUrl(String newUrl) {
-    var url = newUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    if (url.endsWith('/api')) {
-      url = url.substring(0, url.length - 4);
-    }
-    if (url.startsWith('http://www.wapluscrm.in')) {
-      url = url.replaceFirst('http://', 'https://');
-    }
+    final url = ApiEndpoints.normalizeServerUrl(newUrl);
     ApiEndpoints.baseUrl = url;
     TokenStorage.saveServerUrl(url);
     notifyListeners();

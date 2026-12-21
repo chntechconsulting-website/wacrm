@@ -13,11 +13,13 @@ fallback claims it on the next tick (including after the next login).
 """
 
 import asyncio
+import json
 import logging
 import threading
 from typing import Dict, Optional, Set
 
 from fastapi import WebSocket
+from fastapi.encoders import jsonable_encoder
 
 logger = logging.getLogger("notification_ws")
 
@@ -47,12 +49,26 @@ class NotificationWebSocketManager:
                 self._connections.pop(int(user_id), None)
 
     async def _send_to_user(self, user_id: int, message: dict) -> None:
+        # send_json serialises with the standard json module. Encode first so a
+        # datetime (or another rich value) in one hint raises here instead of
+        # inside a socket send, where it would be mistaken for a dead client
+        # and silently detach every healthy connection for the user.
+        try:
+            payload = jsonable_encoder(message)
+            json.dumps(payload)
+        except Exception as exc:
+            logger.warning(
+                "Dropping non-JSON notification WebSocket message for user %s: %s",
+                user_id,
+                exc,
+            )
+            return
         with self._lock:
             sockets = list(self._connections.get(int(user_id), ()))
         stale = []
         for websocket in sockets:
             try:
-                await websocket.send_json(message)
+                await websocket.send_json(payload)
             except Exception:
                 stale.append(websocket)
         for websocket in stale:

@@ -28,9 +28,12 @@ class RemoteCallStore(context: Context) {
         val officeSimJson: String,
         val deviceId: String,
         val registered: Boolean,
+        val pollingEnabled: Boolean = false,
     ) {
         val hasAuthConfig: Boolean
             get() = apiPrefix.isNotBlank() && authToken.isNotBlank() && deviceId.isNotBlank()
+        val shouldPoll: Boolean
+            get() = hasAuthConfig && consent && registered && pollingEnabled
         val officeSim: JSONObject?
             get() = try {
                 if (officeSimJson.isBlank()) null else JSONObject(officeSimJson)
@@ -50,6 +53,7 @@ class RemoteCallStore(context: Context) {
             officeSimJson = prefs.getString(KEY_OFFICE_SIM, "").orEmpty(),
             deviceId = prefs.getString(KEY_DEVICE_ID, "").orEmpty(),
             registered = prefs.getBoolean(KEY_REGISTERED, false),
+            pollingEnabled = prefs.getBoolean(KEY_POLLING_ENABLED, false),
         )
     }
 
@@ -63,6 +67,7 @@ class RemoteCallStore(context: Context) {
         officeSimJson: String,
         deviceId: String,
         registered: Boolean,
+        pollingEnabled: Boolean,
     ) = synchronized(lock) {
         prefs.edit()
             .putString(KEY_API_PREFIX, apiPrefix)
@@ -74,11 +79,16 @@ class RemoteCallStore(context: Context) {
             .putString(KEY_OFFICE_SIM, officeSimJson)
             .putString(KEY_DEVICE_ID, deviceId)
             .putBoolean(KEY_REGISTERED, registered)
+            .putBoolean(KEY_POLLING_ENABLED, pollingEnabled)
             .apply()
     }
 
     fun setRegistered(registered: Boolean) = synchronized(lock) {
         prefs.edit().putBoolean(KEY_REGISTERED, registered).apply()
+    }
+
+    fun setPollingEnabled(enabled: Boolean) = synchronized(lock) {
+        prefs.edit().putBoolean(KEY_POLLING_ENABLED, enabled).apply()
     }
 
     fun clearAll() = synchronized(lock) {
@@ -275,6 +285,7 @@ class RemoteCallStore(context: Context) {
         private const val KEY_OFFICE_SIM = "office_sim_json"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_REGISTERED = "registered"
+        private const val KEY_POLLING_ENABLED = "polling_enabled"
         private const val KEY_CACHED_FCM_TOKEN = "cached_fcm_token"
         private const val KEY_FALLBACK_DEVICE_ID = "fallback_device_id"
         private const val KEY_PENDING_REQUESTS = "pending_requests"

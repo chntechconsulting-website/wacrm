@@ -1,8 +1,9 @@
-# Call via Mobile SIM (Web -> FCM -> Android Office SIM)
+# Call via Mobile SIM (Web -> FCM / Polling -> Android Office SIM)
 
 This document describes the **Call via Mobile SIM** feature in WA Plus CRM, its
-Firebase/Android setup, database changes, API surface, permissions, known
-Android limits, and the physical-device test checklist.
+Firebase/Android setup, tokenless polling fallback, database changes, API
+surface, permissions, known Android limits, and the physical-device test
+checklist.
 
 The feature lets an employee start a customer call from the web CRM on their
 registered Android phone through the configured **Office SIM**:
@@ -10,11 +11,27 @@ registered Android phone through the configured **Office SIM**:
 ```
 Web CRM (chooser + live popup)
   -> FastAPI backend (auth, ownership, Office SIM snapshot, idempotency, audit)
-  -> Firebase Cloud Messaging (data-only, high priority)
+  -> Firebase Cloud Messaging (preferred) OR tokenless background polling fallback
   -> Flutter app (foreground) / native Kotlin service (background/locked)
   -> Android Telecom + Office SIM
   -> Customer
 ```
+
+**Delivery modes**
+
+- **FCM mode (preferred):** when the backend has a Firebase service account and
+  the installed Android build includes `google-services.json`, the backend sends
+  data-only, high-priority FCM messages and the device uses a 30-second Flutter
+  heartbeat.
+- **Polling fallback mode:** builds without Firebase configuration cannot obtain
+  an FCM token. They advertise the `background_polling` capability and run a
+  low-priority foreground `dataSync` service that sends an authenticated
+  heartbeat about every 5 seconds while the app is backgrounded or the screen is
+  locked. The backend queues requests for the device's next heartbeat and the
+  native coordinator applies the same foreground auto-dial / background
+  Tap-to-Call routing and dedupe claims as FCM. Requests include `expires_at_ms`
+  in the heartbeat response. Web **End Call** stays unavailable in polling mode
+  because it requires live FCM delivery.
 
 Existing **Call via DooCTI** calling, ordinary mobile SIM calling, incoming call
 tracking, call logs, notes/follow-ups, and the existing recording import
@@ -93,7 +110,8 @@ shows a clear `FCM_NOT_CONFIGURED` failure in the web popup; no call is dialled.
      optional Kotlin source set `src/firebase/kotlin` is compiled, and
      `.firebase.RemoteCallFirebaseService` is enabled in the manifest.
    - When absent, the app still compiles/runs, the service stays disabled,
-     Firebase is reported unavailable, and remote calling cannot be enabled.
+     Firebase is reported unavailable, and remote calling uses the tokenless
+     background polling fallback (see section 8.8).
 4. No Flutter `firebase_core` or `firebase_messaging` package is required.
    The Flutter layer talks to the native Kotlin bridge over the
    `com.wacrm.mobile/remote_call` MethodChannel.
@@ -102,13 +120,20 @@ FCM messages are **data-only, high priority** and expire at the request
 deadline. Types:
 
 - `MOBILE_CALL_REQUEST` — new remote call request with customer, employee,
-  Office SIM snapshot and `expires_at_ms`.
+  Office SIM snapshot, request status and `expires_at_ms`.
 - `MOBILE_CALL_CANCEL` — sent only while the request is still pre-dial.
 - `MOBILE_CALL_END` — sent only when the registered device advertised
-  `can_end_call` and the request is `DIALLING`/`CONNECTED`.
+  `can_end_call`, the request is `DIALLING`/`CONNECTED`, and FCM delivery is
+  ready (End Call is not dispatched in polling fallback mode).
 
 FCM acceptance never marks a call as received, connected, ended, or failed on
 its own; those states require authenticated mobile/Android callbacks.
+
+If Firebase is not configured (or the device has no usable FCM token),
+requests for polling-capable Android devices are queued with audit action
+`MOBILE_CALL_REQUEST_QUEUED_POLLING`. A queued request stays `SENDING` until
+the device confirms receipt through an authenticated heartbeat or callback.
+No call is ever reported as delivered just because it was queued.
 
 ---
 
@@ -155,7 +180,7 @@ device belongs to the authenticated employee.
 | --- | --- | --- |
 | `POST` | `/devices/register` | Register/replace the employee's active Android device. Requires `consent_granted=true`; cancels pending requests on the replaced device. |
 | `POST` | `/devices/token` | Update/clear the encrypted FCM token and push-enabled flag. |
-| `POST` | `/devices/heartbeat` | Report online state/call state/capabilities/permissions/SIM and return only unexpired pending work. |
+| `POST` | `/devices/heartbeat` | Report online state/call state/capabilities/permissions/SIM and return only unexpired pending work (`pending_requests` + `active_request`). Also the polling fallback transport. |
 | `POST` | `/devices/unregister` | Revoke this device and cancel pending requests. |
 | `POST` | `/devices/revoke` | Revoke/deactivate a device. |
 | `GET` | `/devices` | List the employee's devices (tokens never returned). |
@@ -234,15 +259,22 @@ and finalization.
 4. Grant the requested Android permissions and verify the Office SIM, device,
    notification, battery and Firebase status shown on the screen.
 5. Tap **Enable remote calling**. The app registers the device ID, employee,
-   FCM token (encrypted on the server), capabilities, permissions and SIM state,
-   then sends heartbeats while signed in.
-6. Keep WACRM installed, signed in and allowed to run in the background. If
-   the device is replaced, re-register; the previous active device is revoked
-   and its pending requests are cancelled.
+   capabilities, permissions and SIM state (plus an encrypted FCM token when
+   Firebase is available), then sends heartbeats while signed in.
+   - With usable FCM, heartbeats run every 30 seconds.
+   - In polling fallback mode (no FCM token / Firebase unavailable), the app
+     registers with `background_polling=true`, starts the persistent
+     low-priority **"Remote calling is on"** foreground notification, and sends
+     a heartbeat about every 5 seconds (Flutter while the app is open; the
+     native foreground service while backgrounded or locked).
+6. Keep WACRM installed, signed in and allowed to run in the background. Set
+   battery usage to **Unrestricted** so Android does not stop the polling
+   service. If the device is replaced, re-register; the previous active device
+   is revoked and its pending requests are cancelled.
 7. Logging out, disabling remote calling, or revoking the device clears local
-   remote-call config/notifications and invalidates the device server-side on a
-   best-effort basis. Stale FCM messages received after logout/revocation are
-   discarded and cannot dial.
+   remote-call config/notifications, stops the polling service and invalidates
+   the device server-side on a best-effort basis. Stale FCM messages/heartbeat
+   responses received after logout/revocation are discarded and cannot dial.
 
 ---
 
@@ -258,12 +290,21 @@ Declared in `mobile/android/app/src/main/AndroidManifest.xml`:
 | `READ_PHONE_NUMBERS` | Optional display/verification of SIM numbers on Android 8+. |
 | `READ_MEDIA_AUDIO` (Android 13+) / `READ_EXTERNAL_STORAGE` (≤ Android 12) | Optional: import recordings already produced by the OEM dialer/recorder through the existing recording pipeline. WACRM never records calls itself. |
 | `POST_NOTIFICATIONS` (Android 13+) | High-priority Tap-to-Call fallback notification and cancellation action. |
-| `ANSWER_PHONE_CALLS` (Android 9+) | Optional: enables the web **End Call** command via `TelecomManager.endCall()` where the OS/OEM allows it. Without it the app reports `can_end_call=false` and hides End Call. |
+| `ANSWER_PHONE_CALLS` (Android 9+) | Optional: enables the web **End Call** command via `TelecomManager.endCall()` where the OS/OEM allows it. Without it (or in polling mode) the app reports `can_end_call=false` and hides End Call. |
+| `FOREGROUND_SERVICE` | Required for the tokenless background polling fallback foreground service (Android 9+). |
+| `FOREGROUND_SERVICE_DATA_SYNC` | Required on Android 14+ for the polling fallback's `dataSync` foreground service type. |
+| `WAKE_LOCK` | Lets the polling service hold a partial wake lock so heartbeats continue briefly while the screen is off/locked. |
 
 Existing permissions (internet, network state, location, boot-completed) are
 unchanged. Runtime permission requests and status are reported back to the
 settings screen; denied required permissions prevent enabling/dialling with an
-explicit `PERMISSION_DENIED`-style error.
+explicit `PERMISSION_DENIED`-style error. On Android 13+ the persistent
+polling notification can still be posted without `POST_NOTIFICATIONS` on some
+builds, but the Tap-to-Call fallback notification requires notification
+permission (and an enabled channel). Android 15+ limits `dataSync` foreground
+services to a cumulative daily runtime; if the system stops the service, the
+settings screen shows background polling as not running until the app is
+reopened/full charge resets the allowance.
 
 ### Battery / OEM background settings
 
@@ -307,8 +348,11 @@ switching SIMs.
 
 3. **End Call availability**
    - Web End Call is sent only when the device reported `can_end_call` (API 28+
-     and `ANSWER_PHONE_CALLS` granted) and the request is `DIALLING`/`CONNECTED`.
-     Some OEMs still reject `TelecomManager.endCall()`; the UI only dispatches
+     and `ANSWER_PHONE_CALLS` granted), the request is `DIALLING`/`CONNECTED`,
+     and FCM delivery is ready. In polling fallback mode End Call is
+     intentionally unavailable and the settings screen/web capability reports
+     `device_can_end_call=false`; end the call on the phone.
+   - Some OEMs still reject `TelecomManager.endCall()`; the UI only dispatches
      the command and waits for the real mobile result. The final status is
      never faked from FCM acceptance.
 
@@ -347,6 +391,30 @@ switching SIMs.
    - Offline device/no internet shows `DEVICE_OFFLINE` or failed delivery with
      clear web guidance; no status is guessed.
 
+8. **Tokenless background polling fallback (no Firebase config)**
+   - When the backend has no FCM sender configured or the device has no usable
+     FCM token, a device that advertises `background_polling=true` remains
+     eligible. The backend queues the request and returns it in the device's
+     next authenticated `/devices/heartbeat` response (about 5 seconds).
+   - The native `RemoteCallPollingService` is an ongoing `dataSync` foreground
+     service with a low-importance persistent notification. It acquires a
+     partial wake lock, polls while the app is backgrounded or the screen is
+     locked, skips network polls while Flutter's foreground heartbeat is active,
+     and stops on logout/disable/401/403/404 or inactive config.
+   - Polled requests go through the same `RemoteCallRuntime` route as FCM:
+     unlocked foreground requests auto-dial after backend `DIALLING`
+     authorization; background or locked requests post the high-priority
+     **Tap to Call** notification and dial only after the user taps it while the
+     request is still valid.
+   - FCM remains preferred: when a usable FCM token and backend sender are both
+     available, the backend uses FCM and ignores polling fallback. Enabling
+     polling uses more battery than FCM; battery optimization/autostart settings
+     must be relaxed, and OEMs may still stop the service under extreme battery
+     savers. The device is treated offline after
+     `MOBILE_CALL_DEVICE_OFFLINE_SECONDS` without heartbeat.
+   - Web End Call (`MOBILE_CALL_END`) requires live FCM delivery, so
+     `device_can_end_call` is false in polling mode.
+
 ---
 
 ## 9. Device compatibility matrix
@@ -381,53 +449,179 @@ General checks for every OEM:
 
 ---
 
-## 10. Local verification performed
+## 10. Verification performed (2026-12-21)
 
-- Backend: `python -m unittest tests.test_mobile_remote_calls ...` (new remote
-  call suite plus existing office-sim, mobile-call, recording, notes,
-  interaction, auth security suites) — **141 tests passed**.
-- Mobile: `flutter analyze` on the new/modified remote-calling files — **no
-  issues**; `flutter test` — **113 tests passed**.
-- Frontend: `npm run build` succeeded; scoped `oxlint` shows no new warnings
-  from the new remote-calling files/registry (existing pre-existing warnings in
-  `CRMDialer.jsx` and other legacy files remain untouched); `dialHandlerRegistry`
-  behavior test passed.
-- Android Kotlin: `gradlew :app:compileDebugKotlin --offline` succeeded without
-  `google-services.json` (main source set compiled). The optional
-  `src/firebase/kotlin/RemoteCallFirebaseService.kt` and live Firebase
-  dependencies were **not compiled** locally because `google-services.json` and
-  Google Maven access were not available in this environment. No APK was built
-  or released.
+Verification ran against an **isolated local backend and SQLite database**
+(`http://127.0.0.1:8000`, reachable from the phone via
+`adb reverse tcp:8000 tcp:8000`), never against production data. Device:
+Samsung SM-E135F (`RZ8W904AJHV`), Android 14, app version 1.0.3
+(versionCode 4), Office SIM Airtel FastLane (`subId:1`, slot 1). Test account:
+`support@chnindia.com`; only test number: `9344640682`. Firebase/FCM was not
+configured locally, so the live runs exercised the **tokenless background
+polling fallback**.
 
-### Not yet verified (requires Firebase + physical devices)
+### Automated checks
 
-- Real FCM HTTP v1 send/receive with a live service account and
-  `google-services.json`, including token refresh and invalid-token handling.
-- Physical-device tests on Samsung, Redmi/Xiaomi, Vivo, Oppo, Realme and
-  OnePlus for:
-  - foreground auto-dial through the Office SIM;
-  - background app and locked screen (automatic vs Tap-to-Call fallback);
-  - battery optimization / autostart / MIUI-Vivo-Oppo-Realme background policies;
-  - dual-SIM selection, Office SIM unavailable/replaced mismatch, busy device;
-  - Android-confirmed call-log result, duration, failed/unanswered outcome and
-    End Call capability;
-  - notifications permission denied, FCM token expired, no network, invalid
-    number, expired request, stale reconnect;
-  - recording import through the existing OEM/Google Phone path.
+- Backend (re-run after the final concurrency fix):
+  `python -m unittest tests.test_mobile_remote_calls
+  tests.test_mobile_call_attempt tests.test_mobile_call_dedupe
+  tests.test_mobile_recording tests.test_lead_assignment_notifications
+  tests.test_office_sim tests.test_support_team_call_logs
+  tests.test_support_history_coverage` — **157 tests passed** (39
+  remote-calling tests + 118 related regression tests).
+- Earlier implementation checks: `flutter analyze` on the modified
+  remote-calling files, `flutter test` (113 tests), frontend `npm run build`
+  and scoped `oxlint` for the remote-calling files. A release APK
+  (1.0.3 / versionCode 4) was built and installed on the test device.
+- `src/firebase/kotlin/RemoteCallFirebaseService.kt` was not compiled or
+  exercised locally because `google-services.json` / Google Maven were not
+  available.
+
+### Live end-to-end results
+
+**PASS**
+
+- **Foreground auto-dial through Office SIM** (`e2e-fg-1`, `e2e-fg-2`):
+  app open and foregrounded; request delivered, Android confirmed dialling,
+  connected and ended, and the app posted results automatically. `e2e-fg-2`:
+  create 10:50:28.862 -> received 10:50:33.830 -> dialling 10:50:33.911 ->
+  connected 10:50:45.506 -> ended 10:50:49.506 -> `CALL_ENDED` 10:50:51.296,
+  duration 4 s, call log 2 `COMPLETED`. Office SIM used:
+  `subId:1` / slot 1 / Airtel FastLane. Live WebSocket events for user 7:
+  `sending -> request_received -> dialling -> connected -> call_ended`; no
+  events for user 8.
+- **Background fallback while unlocked** (`e2e-bg-2`): app backgrounded on the
+  launcher. Request stayed `WAITING_CONFIRMATION`
+  (`ANDROID_BACKGROUND_OR_LOCKED`) with no dial and no call log for ~39 s until
+  the ADB tap on the notification. Tap at 10:57:21.605 -> `DIALLING`
+  10:57:22.302 -> connected 10:57:27.186 -> ended 10:57:29.186 (2 s) ->
+  `CALL_ENDED` 10:57:30.968, call log 4 `COMPLETED`. Exactly one WebSocket
+  event per transition and one audit entry per transition; both native and Dart
+  `/result` posts returned 200 but produced one finalisation.
+- **Locked-screen fallback** (`e2e-lock-2`): device dozing with
+  `mDreamingLockscreen=true` and a secure keyguard (`secure=true`). Request was
+  created while locked, reached `WAITING_CONFIRMATION`, and did **not**
+  auto-dial. The lock-screen notification showed "Call via Mobile SIM -
+  Chandra Mohan", "E2E Test Customer - 9344640682", and **Tap to Call** /
+  **Cancel** actions. Because the keyguard is secure, ADB-injected input was
+  ignored; a physical finger tap on the lock-screen notification triggered
+  `REMOTE_CALL_LAUNCH` -> dialling 11:01:33.346 -> connected 11:01:37.442 ->
+  ended 11:01:44.442 (7 s) -> `CALL_ENDED`, call log 6 `COMPLETED`, Office SIM
+  `subId:1`. The device was not unlocked and did not auto-dial on its own. An
+  earlier run (`e2e-lock-1`) confirmed the same distinction: its dial was
+  preceded by a kernel `Btn_touch` physical tap, not ADB input.
+- **Tokenless polling fallback delivery**: foreground service
+  `RemoteCallPollingService` kept a low-priority notification and polled about
+  every 5 s while paused/backgrounded/locked. `/context` reported
+  `push_configured=false`, `background_polling=true`, `online=true`,
+  `eligible=true`, `can_place_call=true`. Request delivery took about 3-5 s.
+- **Duplicate `request_id` idempotency**: creating the same `request_id` again
+  returned **200** (not 201) with the same row id and `created_at`, regardless
+  of whether the request was still `SENDING`, `WAITING_CONFIRMATION`,
+  `CANCELLED`, or terminal. No duplicate audit rows, requests, or dials were
+  created.
+- **Web cancel before dial** (`e2e-cancel-2`): first create 201 / duplicate
+  200, device reached `WAITING_CONFIRMATION` at 11:04:39.565; web `/cancel`
+  returned 200 at 11:04:39.608 -> `CANCELLED`, failure code
+  `CANCELLED_BY_EMPLOYEE`, `can_cancel=false`. Repeat cancel and re-create
+  both returned 200 `CANCELLED`; DB had one request row, zero call logs, and
+  exactly one each of `REQUESTED`, `QUEUED_POLLING`, `WAITING_CONFIRMATION`,
+  and `CANCELLED` audits. A later physical tap on the stale notification at
+  11:04:43.956 made the app fetch the request, see `CANCELLED`, clear the
+  notification, and **not dial**. Only that stale notification remains until
+  tapped or its expiry timeout fires; polling mode does not proactively remove
+  it on web cancel.
+- **End Call / cancel gating**: polling mode advertises
+  `device_can_end_call=false` and the settings UI shows "End Call from web:
+  Unavailable in polling mode - end on phone". `/end` on a live or completed
+  request returned **409** with "Push notifications are unavailable on the
+  device, so the end command cannot be delivered. End the call on the phone."
+  (or "Only a call that is currently dialling or connected can be ended from
+  the web." for completed/cancelled requests). `/cancel` on an in-progress call
+  returned **409**; `/cancel` on an already finished request returned **409**;
+  `/cancel` on a cancelled request is idempotent **200**.
+- **Request expiry and late callbacks** (`e2e-expire-1`, run with temporary
+  local settings `MOBILE_CALL_REQUEST_TTL_SECONDS=10`,
+  `MOBILE_CALL_DEVICE_OFFLINE_SECONDS=12`): created while locked at
+  11:06:37.706 -> `WAITING_CONFIRMATION` 11:06:42.498 -> `REQUEST_EXPIRED`
+  11:06:50.034, no dial, no call log. Device notification auto-timed out at
+  11:06:47.800 and the lock-screen shade contained no remote-call card. Late
+  `/received` and `/status` calls returned 200 `accepted=false`,
+  `reason=REQUEST_EXPIRED`, `should_dial=false`; late `/result` returned
+  **409**; DB remained `REQUEST_EXPIRED` with zero call logs.
+- **Device offline** (temporary 12 s threshold): app force-stopped at
+  11:07:29.683 (last heartbeat 11:07:27.903); create at 11:07:49.952 returned
+  201 `DEVICE_OFFLINE` with `failure_code=DEVICE_OFFLINE`, message "The
+  registered Android device is offline. Open the mobile app and check its
+  internet connection.", `can_cancel=false`, no dial/call log, and single
+  `MOBILE_CALL_REQUESTED` / `MOBILE_CALL_REQUEST_BLOCKED` audits. The app was
+  then reopened and came back online with a fresh heartbeat; backend was
+  restored to defaults (TTL 60 s, offline threshold 120 s).
+- **Cross-employee isolation**: second employee (`crosscheck@example.test`,
+  user 8) received 403 for every access/cancel/end/interaction attempt on
+  support's requests and context, 403 for using support's device in heartbeat,
+  token, revoke, unregister, `received`, `status`, `result`, and create
+  attempts, 403 creating a request against support's lead, 409 reusing
+  support's `request_id`, and empty lists for their own requests/devices.
+  Zero requests/audits were created for user 8 and support's device row was
+  unchanged.
+- **Status sync, duration and call history**: request status history and
+  real-time WebSocket events matched device callbacks; call logs recorded
+  `MOBILE_SIM` / `Web to Mobile SIM`, Office SIM `subId:1` / slot 1, native
+  call references, `COMPLETED`/`NO_ANSWER`, and durations. **Limitation:** a
+  later device call-history sync can overwrite the call log's `started_at`,
+  `answered_at`, `ended_at`, and notes with the device's own timestamps/text;
+  the duration is preserved and the corresponding call request timestamps
+  remain accurate.
+- **Bugs fixed after live testing**:
+  - WebSocket `mobile_call_status` payloads containing `datetime` values could
+    fail serialization; payloads are now JSON-encoded with `jsonable_encoder`
+    and the WS sender drops non-JSON messages without detaching sockets.
+  - Native `/result` posts omitted `device_id` and returned 422; native payloads
+    now include `device_id`.
+  - Concurrent native + Dart `/result` posts could race through finalisation;
+    admin/IVR finalisation now runs under a per-employee ingestion lock
+    (`mobile_call_ingestion_lock`: RLock for SQLite/non-MySQL, MySQL
+    `GET_LOCK`). Subsequent dual-post runs returned 200 on both posts with one
+    finalisation, one audit sequence, and one call log.
+
+**NOT VERIFIED**
+
+- **Live FCM delivery, FCM cancel/end, and End Call via FCM** — requires a real
+  Firebase project, live service account, and `google-services.json`.
+  Polling mode intentionally disables web End Call.
+- **Call recording import** — the app reported `recordingUrl=null` /
+  `RECORDING_UNAVAILABLE` on this build/device and the UI showed pending /
+  unavailable. Samsung's "Call recorded / Recording saved in internal storage"
+  notification comes from the OEM dialer recorder and was not imported by the
+  app.
+- **True long-conversation / customer-answer semantics** — the only allowed
+  test number (`9344640682`) is the Office SIM's own caller ID, so test calls
+  were self-calls that ended after 2-7 s or `NO_ANSWER`. These verify dial
+  routing and native result/status callbacks, not a sustained answered call
+  with another party.
+- **Other OEMs and device-restriction scenarios** — Redmi/Xiaomi, Vivo, Oppo,
+  Realme, OnePlus, Google Phone; reboot persistence; battery saver/autostart
+  kills; revoked/unverified/mismatched Office SIM; busy device; permission
+  denied at runtime; token expiry. Several are unit-covered only.
+- **Production rollout** — production database, endpoints, and deployment were
+  not touched; no commit, push, or deploy was performed. The working tree
+  includes pre-existing Support Manager changes and `.tmp_ops_inspect.yml` and
+  all new changes remain uncommitted.
 
 ### Physical test checklist
 
 1. Register device with consent and all required permissions; confirm settings
-   screen shows device, Office SIM, Firebase available, token present,
-   notifications, battery optimization status.
+   screen shows device, Office SIM, Firebase availability, token present,
+   notifications, battery optimization status, and delivery mode.
 2. Start a web call with the phone unlocked and app foregrounded: expect
    `Sending -> Request received -> Dialling -> Connected (only when Android
    confirms) -> Call ended`, one call-log row with source `Web to Mobile SIM`.
 3. Repeat with app backgrounded, then locked: confirm Tap-to-Call notification,
    no automatic dial until tapped, notification expiry/cancel works.
 4. Repeat after applying OEM battery/autostart settings and after reboot.
-5. Test cancel while pending, End Call (if capability shown), notes/follow-up,
-   call log link, and recording availability.
+5. Test cancel while pending, End Call (only when capability shown; requires
+   FCM), notes/follow-up, call log link, and recording availability.
 6. Test failure cases: device offline/airplane mode, revoked/logged-out device,
    unconfigured/mismatched Office SIM, device on another call, denied
    permissions, notification channel disabled, expired request (wait past TTL),

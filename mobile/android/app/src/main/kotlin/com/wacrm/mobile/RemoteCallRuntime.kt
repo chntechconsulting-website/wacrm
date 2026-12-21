@@ -39,6 +39,9 @@ object RemoteCallRuntime {
     @Volatile
     private var emitter: Emitter? = null
 
+    @Volatile
+    private var pollingAuthFailed: Boolean = false
+
     private val terminalStatuses = setOf(
         "CALL_ENDED",
         "CALL_FAILED",
@@ -100,18 +103,67 @@ object RemoteCallRuntime {
             officeSimJson = officeSimJson,
             deviceId = args["deviceId"]?.toString()?.trim().orEmpty(),
             registered = args["registered"] == true,
+            pollingEnabled = args["pollingEnabled"] == true,
         )
+        pollingAuthFailed = false
+        syncPollingService(context)
     }
 
     fun clearConfig(context: Context) {
         init(context)
-        getStore(context).clearAll()
-        RemoteCallNotifications.cancelAll(context)
+        val app = context.applicationContext
+        pollingAuthFailed = false
+        RemoteCallPollingService.stop(app)
+        getStore(app).clearAll()
+        RemoteCallNotifications.cancelAll(app)
     }
 
     fun setRegistered(context: Context, registered: Boolean) {
         init(context)
         getStore(context).setRegistered(registered)
+        syncPollingService(context)
+    }
+
+    fun setPollingEnabled(context: Context, enabled: Boolean) {
+        init(context)
+        getStore(context).setPollingEnabled(enabled)
+        syncPollingService(context)
+    }
+
+    /**
+     * Starts or stops the tokenless background polling service to match the
+     * currently saved native config. Safe to call repeatedly from foreground
+     * lifecycle hooks; never starts without explicit consent, registration and
+     * polling mode.
+     */
+    fun syncPollingService(context: Context) {
+        init(context)
+        val app = context.applicationContext
+        val shouldRun = getStore(app).loadConfig().shouldPoll
+        if (shouldRun && !pollingAuthFailed) {
+            RemoteCallPollingService.start(app)
+        } else {
+            RemoteCallPollingService.stop(app)
+        }
+    }
+
+    /**
+     * True while Flutter is resumed, its listener is ready, and the device is
+     * unlocked/interactive. In that state Flutter handles pending requests on
+     * its shorter foreground heartbeat; the native poll loop skips the network
+     * call to avoid duplicate heartbeats while still staying warm for pause.
+     */
+    fun isForegroundForPolling(context: Context): Boolean =
+        foreground && listenerReady && isDeviceInteractive(context.applicationContext)
+
+    fun onPollingStopped(context: Context, statusCode: Int) {
+        if (statusCode == 401 || statusCode == 403 || statusCode == 404) {
+            pollingAuthFailed = true
+        }
+        emitOnMain(
+            "onRemotePollingStopped",
+            mapOf("status_code" to statusCode),
+        )
     }
 
     private fun emitOnMain(method: String, arguments: Any?): Boolean {
@@ -149,6 +201,34 @@ object RemoteCallRuntime {
             "MOBILE_CALL_END" -> handleEndHint(app, requestId)
             else -> Unit
         }
+    }
+
+    /**
+     * Delivers a pending request returned by an authenticated polling
+     * heartbeat. Uses the same foreground auto-dial / background Tap-to-Call
+     * routing and dedupe claims as a Firebase data message.
+     */
+    fun handlePolledRequest(context: Context, request: JSONObject) {
+        init(context)
+        val app = context.applicationContext
+        val sto = getStore(app)
+        val requestId = request.optString("request_id").trim()
+        if (requestId.isEmpty()) return
+        val data = mutableMapOf<String, String>()
+        val keys = request.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = request.opt(key)
+            if (value == null || value == JSONObject.NULL) continue
+            data[key] = value.toString()
+        }
+        // Polling has no FCM message id; acknowledgement still references the
+        // request id. Preserve only pre-dial requests for safety.
+        val status = data["status"].orEmpty().trim().uppercase()
+        if (status.isNotEmpty() && status !in setOf("SENDING", "REQUEST_RECEIVED")) {
+            return
+        }
+        handleIncomingRequest(app, sto, requestId, data)
     }
 
     private fun handleIncomingRequest(
@@ -352,12 +432,15 @@ object RemoteCallRuntime {
         worker.execute {
             val config = sto.loadConfig()
             if (!config.hasAuthConfig) return@execute
-            val payload = nativeResultPayload(resultMap)
+            val payload = nativeResultPayload(resultMap, config.deviceId)
             RemoteCallApi.postResult(config, requestId, payload)
         }
     }
 
-    fun nativeResultPayload(resultMap: Map<String, Any?>): JSONObject {
+    fun nativeResultPayload(
+        resultMap: Map<String, Any?>,
+        deviceId: String,
+    ): JSONObject {
         val nativeStatus = resultMap["callStatus"]?.toString()?.trim()?.uppercase().orEmpty()
         val accuracy = resultMap["durationAccuracy"]?.toString()?.trim()?.lowercase().orEmpty()
         val duration = (resultMap["durationSeconds"] as? Number)?.toInt()
@@ -400,6 +483,9 @@ object RemoteCallRuntime {
         }
 
         return JSONObject().apply {
+            // Required by MobileCallResultRequest; the Dart retry sends the
+            // same field, so omitting it here only produced a wasted 422.
+            put("device_id", deviceId)
             put("call_status", outcome)
             put("duration_seconds", payloadDuration)
             putStringIfPresent("started_at", resultMap["startedAt"]?.toString())

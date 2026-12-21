@@ -32,6 +32,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Optional: enables the web End Call command on Android 9+ when granted. -->
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <!-- Tokenless polling fallback: persistent foreground data-sync service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <queries>
         <!-- Support calling via tel: URI scheme -->
@@ -134,6 +138,11 @@
         <receiver
             android:name=".RemoteCallActionReceiver"
             android:exported="false" />
+        <!-- Tokenless polling fallback when Firebase Cloud Messaging is absent. -->
+        <service
+            android:name=".RemoteCallPollingService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

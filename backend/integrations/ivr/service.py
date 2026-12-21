@@ -3,7 +3,8 @@ import datetime
 import json
 import logging
 import contextlib
-from typing import Optional, Dict, Any, List
+import threading
+from typing import Dict, Optional, Any, List
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -25,6 +26,19 @@ from .schemas import (
 
 logger = logging.getLogger(__name__)
 
+_LOCAL_CALL_LOCKS_GUARD = threading.Lock()
+_LOCAL_CALL_LOCKS: Dict[int, threading.RLock] = {}
+
+
+def _local_call_lock(employee_id: int) -> threading.RLock:
+    key = int(employee_id)
+    with _LOCAL_CALL_LOCKS_GUARD:
+        lock = _LOCAL_CALL_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _LOCAL_CALL_LOCKS[key] = lock
+        return lock
+
 
 @contextlib.contextmanager
 def mobile_call_ingestion_lock(db: Session, employee_id: Optional[int]):
@@ -39,8 +53,14 @@ def mobile_call_ingestion_lock(db: Session, employee_id: Optional[int]):
     row" and insert. The lock is deliberately scoped to the employee, so
     unrelated calls are never merged and call volume remains low-contention.
     """
-    if employee_id is None or db.get_bind().dialect.name != "mysql":
+    if employee_id is None:
         yield
+        return
+    if db.get_bind().dialect.name != "mysql":
+        # SQLite/dev/test backends have no GET_LOCK; serialise in-process so
+        # concurrent result reports still see each other's committed state.
+        with _local_call_lock(int(employee_id)):
+            yield
         return
 
     bind = db.get_bind()

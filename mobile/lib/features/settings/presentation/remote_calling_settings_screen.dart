@@ -200,7 +200,10 @@ class _RemoteCallingSettingsScreenState
             ],
             _buildStatusCard(service, user.name),
             const SizedBox(height: 14),
-            if (service.fcmAvailable == false || !service.tokenPresent)
+            if (service.backgroundPollingSupported && service.pollingDeliveryMode)
+              _buildPollingCard(service),
+            if (!service.backgroundPollingSupported &&
+                (service.fcmAvailable == false || !service.tokenPresent))
               _buildFirebaseWarning(service),
             if (_isAndroid && !service.permissionReady)
               _buildPermissionCard(service),
@@ -410,6 +413,25 @@ class _RemoteCallingSettingsScreenState
           if (service.appVersion.isNotEmpty)
             _detailRow('App version', service.appVersion),
           _detailRow(
+            'Delivery',
+            !configured
+                ? 'Not active'
+                : service.pollingDeliveryMode
+                ? 'Background polling fallback'
+                : service.fcmAvailable && service.tokenPresent
+                ? 'Firebase push (FCM)'
+                : 'Unavailable',
+          ),
+          if (service.backgroundPollingSupported)
+            _detailRow(
+              'Polling service',
+              !service.pollingDeliveryMode
+                  ? 'Off (FCM preferred)'
+                  : service.backgroundPollingActive
+                  ? 'Active (foreground notification)'
+                  : 'Not running — reopen the app',
+            ),
+          _detailRow(
             'Push (FCM)',
             !service.fcmAvailable
                 ? 'Firebase not configured on this build'
@@ -419,9 +441,81 @@ class _RemoteCallingSettingsScreenState
           ),
           _detailRow(
             'End Call from web',
-            service.canEndCall
+            service.pollingDeliveryMode
+                ? 'Unavailable in polling mode — end on phone'
+                : service.canEndCall
                 ? 'Supported on this device'
                 : 'Not supported — end on phone',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPollingCard(MobileRemoteCallService service) {
+    final active = service.backgroundPollingActive;
+    final color = active ? AppColors.info : AppColors.warning;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                active ? Icons.sync_rounded : Icons.sync_problem_rounded,
+                size: 18,
+                color: color,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  active
+                      ? 'Background polling fallback is active'
+                      : 'Background polling service is not running',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.textMain,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            active
+                ? 'Push notifications are unavailable on this build, so WACRM '
+                      'keeps a low-priority “Remote calling is on” notification '
+                      'and checks the CRM for call requests about every 5 seconds '
+                      'while remote calling is enabled. This uses more battery '
+                      'than push notifications. Keep battery usage Unrestricted '
+                      'so Android does not stop the service. Foreground requests '
+                      'can auto-dial; background or locked requests show Tap to '
+                      'Call. End Call from the web is not available in polling '
+                      'mode yet.'
+                : 'Push notifications are unavailable on this build, so WACRM '
+                      'uses a foreground polling service instead. Reopen WACRM '
+                      'from the launcher and set battery usage to Unrestricted. '
+                      'Until the polling service is running, background or '
+                      'locked call requests may not arrive.',
+            style: const TextStyle(
+              fontSize: 11.5,
+              height: 1.45,
+              color: AppColors.textMuted,
+            ),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () => service.openBatteryOptimizationSettings(),
+            icon: const Icon(Icons.battery_saver_rounded, size: 18),
+            label: const Text('Battery settings'),
           ),
         ],
       ),
@@ -722,6 +816,20 @@ class _RemoteCallingSettingsScreenState
               color: AppColors.textMuted,
             ),
           ),
+          if (service.backgroundPollingSupported) ...[
+            const SizedBox(height: 6),
+            const Text(
+              'If push notifications are unavailable on this build, a '
+              'low-priority foreground polling service keeps this phone '
+              'reachable while remote calling is enabled. The same foreground '
+              'auto-dial and background/locked Tap to Call rules apply.',
+              style: TextStyle(
+                fontSize: 11.5,
+                height: 1.45,
+                color: AppColors.textMuted,
+              ),
+            ),
+          ],
           if (!service.notificationsEnabled) ...[
             const SizedBox(height: 8),
             const Text(

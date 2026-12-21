@@ -32,11 +32,13 @@ from services.mobile_call_flow import (
     clear_device_fcm_token,
     device_label,
     evaluate_eligibility,
+    fcm_delivery_ready,
     fcm_request_data,
     get_authorized_lead,
     get_owned_request,
     request_ttl_seconds,
     resolve_customer_context,
+    should_deliver_via_polling,
 )
 from services.mobile_call_service import (
     ACTIVE_STATUSES,
@@ -51,6 +53,7 @@ from services.mobile_call_service import (
     STATUS_SENDING,
     audit_mobile_call,
     device_capabilities,
+    device_supports_polling,
     expire_due_requests,
     expire_request_if_needed,
     publish_request,
@@ -225,7 +228,10 @@ def create_mobile_call_request(
         device_id=device.device_id if device is not None else None,
         mobile_device_pk=device.id if device is not None else None,
         device_label=device_label(device),
-        device_can_end_call=bool(caps.get("can_end_call")),
+        device_can_end_call=(
+            bool(caps.get("can_end_call"))
+            and fcm_delivery_ready(device, bool(sender.is_configured))
+        ),
         lead_id=customer["lead_id"],
         customer_poc_id=customer["customer_poc_id"],
         lead_name=customer["lead_name"],
@@ -297,13 +303,49 @@ def create_mobile_call_request(
         )
         return serialize_request(request)
 
-    # Status SENDING is emitted before FCM dispatch so multiple tabs/popup
+    # Status SENDING is emitted before dispatch so multiple tabs/popup
     # viewers see the request immediately. This is only "Sending call request",
     # never a claim that the device received the push.
     publish_request(request, "sending")
 
+    if should_deliver_via_polling(device, bool(sender.is_configured)):
+        # Polling-capable devices without usable FCM receive the request on
+        # their next authenticated heartbeat. Keep SENDING until the device
+        # confirms receipt; never claim delivery from queueing alone.
+        audit_mobile_call(
+            db,
+            request,
+            "MOBILE_CALL_REQUEST_QUEUED_POLLING",
+            (
+                f"Remote call request {request_id} queued for background "
+                f"polling delivery on device {device.device_id if device else '-'} "
+                "(FCM unavailable on this device/server)."
+            ),
+            user_id=current_user.id,
+            username=current_user.username,
+        )
+        return serialize_request(request)
+
     token = decrypt_fcm_token(device.fcm_token_encrypted)
     if not token:
+        if device_supports_polling(device):
+            clear_device_fcm_token(
+                device, error="Stored FCM token could not be decrypted", now=now
+            )
+            db.commit()
+            db.refresh(request)
+            audit_mobile_call(
+                db,
+                request,
+                "MOBILE_CALL_REQUEST_FCM_FALLBACK_POLLING",
+                (
+                    f"Remote call request {request_id} fell back to background "
+                    "polling: stored FCM token could not be decrypted."
+                ),
+                user_id=current_user.id,
+                username=current_user.username,
+            )
+            return serialize_request(request)
         clear_device_fcm_token(
             device, error="Stored FCM token could not be decrypted", now=now
         )
@@ -363,6 +405,40 @@ def create_mobile_call_request(
 
     request.fcm_error_code = (result.error_code or "FCM_SEND_FAILED")[:80]
     request.fcm_error_message = (result.error_message or "")[:2000] or None
+    if device_supports_polling(device):
+        if result.invalid_token:
+            clear_device_fcm_token(
+                device,
+                error=result.error_message or "FCM rejected the registration token",
+                now=now,
+            )
+        db.commit()
+        db.refresh(request)
+        publish_request(request, "sending")
+        audit_mobile_call(
+            db,
+            request,
+            "MOBILE_CALL_REQUEST_FCM_FALLBACK_POLLING",
+            (
+                f"Remote call request {request_id} fell back to background "
+                f"polling after FCM failure: {request.fcm_error_code} "
+                f"({result.error_code})"
+            ),
+            user_id=current_user.id,
+            username=current_user.username,
+        )
+        if result.invalid_token:
+            log_audit(
+                db=db,
+                user_id=current_user.id,
+                username=current_user.username,
+                action="MOBILE_DEVICE_TOKEN_INVALID",
+                entity_type="MOBILE_DEVICE",
+                entity_id=device.device_id if device else None,
+                details="FCM rejected the stored registration token; token cleared. Request queued for polling.",
+            )
+        return serialize_request(request)
+
     if (result.error_code or "") == "FCM_NOT_CONFIGURED" or not sender.is_configured:
         failure_code = "FCM_NOT_CONFIGURED"
         failure_message = (

@@ -20,7 +20,7 @@ class AutomaticCallSyncService {
     try {
       final serverUrl = (await TokenStorage.getServerUrl())?.trim();
       if (serverUrl != null && serverUrl.isNotEmpty) {
-        ApiEndpoints.baseUrl = serverUrl;
+        ApiEndpoints.baseUrl = ApiEndpoints.normalizeServerUrl(serverUrl);
       }
 
       final token = (await TokenStorage.getToken())?.trim();

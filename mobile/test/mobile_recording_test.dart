@@ -32,6 +32,14 @@ void main() {
   });
 
   group('resolveRecordingUrl', () {
+    setUp(() {
+      ApiEndpoints.baseUrl = 'https://crm.example.test';
+    });
+
+    tearDown(() {
+      ApiEndpoints.baseUrl = ApiEndpoints.liveServerBaseUrl;
+    });
+
     test('returns null when no recording URL is stored', () {
       expect(MobileRecordingService.resolveRecordingUrl(null), isNull);
       expect(MobileRecordingService.resolveRecordingUrl('   '), isNull);
@@ -39,30 +47,30 @@ void main() {
 
     test('keeps an absolute API media URL', () {
       final resolved = MobileRecordingService.resolveRecordingUrl(
-        'https://www.wapluscrm.in/api/ivr/media/recordings/12/call.m4a',
+        'https://crm.example.test/api/ivr/media/recordings/12/call.m4a',
       );
       expect(
         resolved,
-        'https://www.wapluscrm.in/api/ivr/media/recordings/12/call.m4a',
+        'https://crm.example.test/api/ivr/media/recordings/12/call.m4a',
       );
     });
 
     test('rewrites legacy /uploads recording links onto the API media route', () {
       final resolved = MobileRecordingService.resolveRecordingUrl(
-        'https://www.wapluscrm.in/uploads/recordings/12/call.m4a',
+        'https://crm.example.test/uploads/recordings/12/call.m4a',
       );
       expect(
         resolved,
-        'https://www.wapluscrm.in/api/ivr/media/recordings/12/call.m4a',
+        'https://crm.example.test/api/ivr/media/recordings/12/call.m4a',
       );
     });
 
     test('rebases managed uploads onto the configured backend', () {
       ApiEndpoints.baseUrl = 'http://192.168.1.20:8000';
-      addTearDown(() => ApiEndpoints.baseUrl = ApiEndpoints.productionBaseUrl);
+      addTearDown(() => ApiEndpoints.baseUrl = ApiEndpoints.liveServerBaseUrl);
 
       final resolved = MobileRecordingService.resolveRecordingUrl(
-        'https://www.wapluscrm.in/uploads/recordings/12/call.m4a',
+        'https://crm.example.test/uploads/recordings/12/call.m4a',
       );
       expect(
         resolved,

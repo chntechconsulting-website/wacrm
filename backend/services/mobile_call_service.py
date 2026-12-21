@@ -8,6 +8,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -15,7 +16,7 @@ from models.employee import Employee
 from models.mobile_call import MobileCallRequest, MobileDevice
 from services.audit import log_audit
 from services.notification_ws_manager import notification_ws_manager
-from utils.timezone import get_ist_now
+from utils.timezone import IST_TIMEZONE, get_ist_now
 
 logger = logging.getLogger("mobile_call_service")
 
@@ -107,6 +108,19 @@ def device_capabilities(device: Optional[MobileDevice]) -> Dict[str, Any]:
     return caps if isinstance(caps, dict) else {}
 
 
+def device_supports_polling(device: Optional[MobileDevice]) -> bool:
+    """Whether the device can safely receive requests through heartbeat polling.
+
+    Used only as a fallback when FCM delivery is unavailable (no token, push
+    disabled or Firebase not configured). FCM remains preferred when ready.
+    """
+    if device is None or not device.is_active:
+        return False
+    if str(device.platform or "android").strip().lower() != "android":
+        return False
+    return bool(device_capabilities(device).get("background_polling"))
+
+
 def serialize_device(
     device: MobileDevice,
     *,
@@ -132,6 +146,7 @@ def serialize_device(
         "fcm_registered": bool(device.fcm_token_encrypted and device.fcm_token_valid),
         "push_enabled": bool(device.push_enabled),
         "push_configured": bool(fcm_configured),
+        "background_polling": device_supports_polling(device),
         "consent_granted": bool(device.consent_granted),
         "consent_version": device.consent_version,
         "consent_at": device.consent_at,
@@ -208,6 +223,13 @@ def serialize_request(request: MobileCallRequest) -> Dict[str, Any]:
         "can_end_call": can_end,
         "end_command_dispatched": False,
         "expires_at": request.expires_at,
+        "expires_at_ms": (
+            int(
+                request.expires_at.replace(tzinfo=IST_TIMEZONE).timestamp() * 1000
+            )
+            if request.expires_at is not None
+            else None
+        ),
         "received_at": request.received_at,
         "waiting_confirmation_at": request.waiting_confirmation_at,
         "dialing_at": request.dialing_at,
@@ -266,7 +288,9 @@ def publish_request(request: MobileCallRequest, event: Optional[str] = None) -> 
             {
                 "type": "mobile_call_status",
                 "event": event or request.status,
-                "request": serialize_request(request),
+                # Starlette's send_json uses plain json.dumps; encode datetimes
+                # here so live status hints never fail WebSocket delivery.
+                "request": jsonable_encoder(serialize_request(request)),
             },
         )
     except Exception as exc:  # pragma: no cover - best-effort transport

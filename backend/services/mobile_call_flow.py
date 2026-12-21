@@ -29,6 +29,7 @@ from services.mobile_call_service import (
     STATUS_DEVICE_OFFLINE,
     device_capabilities,
     device_is_online,
+    device_supports_polling,
     expire_due_requests,
     expire_request_if_needed,
 )
@@ -262,18 +263,20 @@ def evaluate_eligibility(
                 "DEVICE_BUSY",
                 "Another call request or call is already active. Finish or cancel it before starting a new call.",
             )
-    if not (device.fcm_token_encrypted and device.fcm_token_valid):
-        return (
-            STATUS_DEVICE_OFFLINE,
-            "FCM_TOKEN_MISSING",
-            "Push notifications are not registered on the device. Open the mobile app, allow notifications and try again.",
-        )
-    if not device.push_enabled:
-        return (
-            STATUS_DEVICE_OFFLINE,
-            "PUSH_DISABLED",
-            "Notifications are disabled on the registered device. Enable CRM notifications and battery unrestricted access in Android settings.",
-        )
+    polling = device_supports_polling(device)
+    if not polling:
+        if not (device.fcm_token_encrypted and device.fcm_token_valid):
+            return (
+                STATUS_DEVICE_OFFLINE,
+                "FCM_TOKEN_MISSING",
+                "Push notifications are not registered on the device. Open the mobile app, allow notifications and try again.",
+            )
+        if not device.push_enabled:
+            return (
+                STATUS_DEVICE_OFFLINE,
+                "PUSH_DISABLED",
+                "Notifications are disabled on the registered device. Enable CRM notifications and battery unrestricted access in Android settings.",
+            )
     if not device_is_online(device, now):
         return (
             STATUS_DEVICE_OFFLINE,
@@ -299,13 +302,34 @@ def evaluate_eligibility(
             "OFFICE_SIM_UNVERIFIED",
             "The configured Office SIM requires verification on the registered Android device. Re-verify it in the mobile app.",
         )
-    if not fcm_configured:
+    if not polling and not fcm_configured:
         return (
             STATUS_CALL_FAILED,
             "FCM_NOT_CONFIGURED",
             "Remote calling is not configured on the server (Firebase Cloud Messaging credentials missing).",
         )
     return None
+
+
+def fcm_delivery_ready(device: Optional[MobileDevice], fcm_configured: bool) -> bool:
+    """True when the device has a usable FCM token and Firebase is configured."""
+    if device is None or not device.is_active:
+        return False
+    return bool(
+        fcm_configured
+        and device.fcm_token_encrypted
+        and device.fcm_token_valid
+        and device.push_enabled
+    )
+
+
+def should_deliver_via_polling(
+    device: Optional[MobileDevice], fcm_configured: bool
+) -> bool:
+    """Choose polling fallback only for polling-capable devices without FCM."""
+    if not device_supports_polling(device):
+        return False
+    return not fcm_delivery_ready(device, fcm_configured)
 
 
 def mapping_matches_request_snapshot(

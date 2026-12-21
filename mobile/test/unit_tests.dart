@@ -180,27 +180,44 @@ void main() {
     });
   });
 
-  group('Production Backend Endpoints & WhatsApp Tests', () {
-    test('Default base URL targets production wapluscrm.in', () {
-      expect(ApiEndpoints.productionBaseUrl, equals('https://www.wapluscrm.in'));
-      expect(ApiEndpoints.baseUrl, equals('https://www.wapluscrm.in'));
-      expect(ApiEndpoints.apiPrefix, equals('https://www.wapluscrm.in/api'));
-      expect(ApiEndpoints.login, equals('https://www.wapluscrm.in/api/auth/login'));
-      expect(ApiEndpoints.me, equals('https://www.wapluscrm.in/api/auth/me'));
-      expect(ApiEndpoints.leads, equals('https://www.wapluscrm.in/api/leads'));
-      expect(ApiEndpoints.dashboardStats, equals('https://www.wapluscrm.in/api/reports/dashboard'));
-      expect(ApiEndpoints.followups, equals('https://www.wapluscrm.in/api/followups'));
-      expect(ApiEndpoints.customers, equals('https://www.wapluscrm.in/api/customers'));
-      expect(ApiEndpoints.manualCall, equals('https://www.wapluscrm.in/api/ivr/manual-call'));
-      expect(ApiEndpoints.initiateCall, equals('https://www.wapluscrm.in/api/ivr/call'));
-      expect(ApiEndpoints.whatsappConversations, equals('https://www.wapluscrm.in/api/whatsapp/conversations'));
-      expect(ApiEndpoints.whatsappSendMessage, equals('https://www.wapluscrm.in/api/whatsapp/send-message'));
+  group('Configured Backend Endpoints & WhatsApp Tests', () {
+    const testBaseUrl = 'https://live.example.test';
+    setUp(() {
+      ApiEndpoints.baseUrl = testBaseUrl;
+    });
+    tearDown(() {
+      ApiEndpoints.baseUrl = ApiEndpoints.liveServerBaseUrl;
+    });
+
+    test('Live server URL comes from build configuration, not a literal', () {
+      expect(
+        ApiEndpoints.configuredLiveServerBaseUrl,
+        equals(const String.fromEnvironment('LIVE_SERVER_URL')),
+      );
+      expect(
+        ApiEndpoints.normalizeServerUrl('  $testBaseUrl/api///  '),
+        equals(testBaseUrl),
+      );
+    });
+
+    test('Builds endpoints from configured server URL', () {
+      expect(ApiEndpoints.apiPrefix, equals('$testBaseUrl/api'));
+      expect(ApiEndpoints.login, equals('$testBaseUrl/api/auth/login'));
+      expect(ApiEndpoints.me, equals('$testBaseUrl/api/auth/me'));
+      expect(ApiEndpoints.leads, equals('$testBaseUrl/api/leads'));
+      expect(ApiEndpoints.dashboardStats, equals('$testBaseUrl/api/reports/dashboard'));
+      expect(ApiEndpoints.followups, equals('$testBaseUrl/api/followups'));
+      expect(ApiEndpoints.customers, equals('$testBaseUrl/api/customers'));
+      expect(ApiEndpoints.manualCall, equals('$testBaseUrl/api/ivr/manual-call'));
+      expect(ApiEndpoints.initiateCall, equals('$testBaseUrl/api/ivr/call'));
+      expect(ApiEndpoints.whatsappConversations, equals('$testBaseUrl/api/whatsapp/conversations'));
+      expect(ApiEndpoints.whatsappSendMessage, equals('$testBaseUrl/api/whatsapp/send-message'));
     });
 
     test('Field Visit endpoints and serialization', () {
-      expect(ApiEndpoints.fieldVisits, equals('https://www.wapluscrm.in/api/field-visits'));
-      expect(ApiEndpoints.fieldVisitById(42), equals('https://www.wapluscrm.in/api/field-visits/42'));
-      expect(ApiEndpoints.employeeFieldVisits(7), equals('https://www.wapluscrm.in/api/employee-monitoring/7/field-visits'));
+      expect(ApiEndpoints.fieldVisits, equals('$testBaseUrl/api/field-visits'));
+      expect(ApiEndpoints.fieldVisitById(42), equals('$testBaseUrl/api/field-visits/42'));
+      expect(ApiEndpoints.employeeFieldVisits(7), equals('$testBaseUrl/api/employee-monitoring/7/field-visits'));
 
       final visit = FieldVisitModel.fromJson({
         'id': 10,

@@ -96,7 +96,8 @@ class MobileRemoteCallService extends ChangeNotifier {
   static const String _pendingResultsKeyPrefix =
       'wacrm_remote_pending_results_v1_';
   static const String _consentVersion = 'v1';
-  static const Duration _heartbeatInterval = Duration(seconds: 30);
+  static const Duration _fcmHeartbeatInterval = Duration(seconds: 30);
+  static const Duration _pollingHeartbeatInterval = Duration(seconds: 5);
 
   UserModel? _user;
   String? _userId;
@@ -117,8 +118,10 @@ class MobileRemoteCallService extends ChangeNotifier {
   String? _lastError;
   String? _statusMessage;
   Timer? _heartbeatTimer;
+  Duration? _activeHeartbeatInterval;
   bool _heartbeatInFlight = false;
   bool _processingPending = false;
+  bool? _lastSyncedPollingEnabled;
 
   final Set<String> _handledRequestIds = <String>{};
   final Set<String> _cancelledRequestIds = <String>{};
@@ -149,6 +152,30 @@ class MobileRemoteCallService extends ChangeNotifier {
   bool get tokenPresent =>
       _deviceInfo?['cachedFcmTokenPresent'] == true ||
       ((_deviceInfo?['fcmTokenPresent'] ?? false) == true);
+  bool get backgroundPollingSupported =>
+      isSupported && _deviceInfo?['backgroundPollingAvailable'] == true;
+  bool get backgroundPollingActive =>
+      backgroundPollingSupported && _deviceInfo?['backgroundPollingActive'] == true;
+  bool get _fcmDeliveryReady {
+    final device = _lastDevice;
+    if (device == null) return false;
+    return device['fcm_registered'] == true &&
+        device['push_enabled'] == true &&
+        device['push_configured'] == true;
+  }
+
+  /// True when this registered device relies on the tokenless polling
+  /// fallback instead of usable Firebase Cloud Messaging delivery.
+  bool get pollingDeliveryMode => _desiredPollingServiceEnabled;
+
+  bool get _desiredPollingServiceEnabled {
+    if (!backgroundPollingSupported || !_registered || _authInvalid) return false;
+    if (_consent != RemoteCallConsent.granted) return false;
+    final device = _lastDevice;
+    if (device == null) return !tokenPresent;
+    return device['background_polling'] == true && !_fcmDeliveryReady;
+  }
+
   bool get notificationsEnabled => _permissions?.postNotifications == true;
   bool get batteryOptimizationIgnored =>
       _deviceInfo?['batteryOptimizationIgnored'] != false;
@@ -243,6 +270,7 @@ class MobileRemoteCallService extends ChangeNotifier {
       await _flushPendingResults();
       await heartbeatNow(processPending: false);
     }
+    await _refreshDeviceInfo();
     notifyListeners();
   }
 
@@ -292,20 +320,26 @@ class MobileRemoteCallService extends ChangeNotifier {
       }
       await _refreshOfficeSimMapping();
       final token = await _fetchFcmToken();
-      if (token == null || token.isEmpty) {
+      final hasToken = token != null && token.isNotEmpty;
+      if (!hasToken && !backgroundPollingSupported) {
         _lastError = _fcmUnavailableMessage;
         _statusMessage = null;
         return false;
       }
-      _statusMessage = 'Registering this device...';
+      _statusMessage = hasToken
+          ? 'Registering this device...'
+          : 'Registering for background polling...';
       notifyListeners();
-      final ok = await _registerDevice(token: token);
+      final ok = await _registerDevice(token: hasToken ? token : null);
       if (!ok) {
         return false;
       }
       await syncNativeConfig(registered: true);
       await syncNativeConfig();
-      _statusMessage = 'Remote calling is enabled on this device.';
+      _statusMessage = pollingDeliveryMode
+          ? 'Remote calling is enabled using background polling. Keep the '
+                'WACRM notification visible and allow background activity.'
+          : 'Remote calling is enabled on this device.';
       _startHeartbeatTimer();
       await _flushPendingResults();
       await heartbeatNow(processPending: false);
@@ -363,12 +397,13 @@ class MobileRemoteCallService extends ChangeNotifier {
       await _refreshDeviceInfo();
       await _refreshOfficeSimMapping();
       final token = await _fetchFcmToken();
-      if (token == null || token.isEmpty) {
+      final hasToken = token != null && token.isNotEmpty;
+      if (!hasToken && !backgroundPollingSupported) {
         _lastError = _fcmUnavailableMessage;
         _statusMessage = null;
         return false;
       }
-      final ok = await _registerDevice(token: token);
+      final ok = await _registerDevice(token: hasToken ? token : null);
       if (!ok) return false;
       await syncNativeConfig(registered: true);
       await syncNativeConfig();
@@ -529,6 +564,22 @@ class MobileRemoteCallService extends ChangeNotifier {
             unawaited(_pushRefreshedToken(token));
           }
           break;
+        case 'onRemotePollingStopped':
+          final args = _stringKeyedMap(call.arguments);
+          final code = _asInt(args?['status_code']);
+          if (code == 401) {
+            _authInvalid = true;
+            _lastError =
+                'Session expired. Sign in again to enable remote calling.';
+            _stopHeartbeatTimer();
+          } else if (code == 403 || code == 404) {
+            await _markUnregistered();
+            if (_consent == RemoteCallConsent.granted && !_authInvalid) {
+              unawaited(_ensureRegistered());
+            }
+          }
+          notifyListeners();
+          break;
       }
     } catch (error) {
       debugPrint('[RemoteCall] native event failed: $error');
@@ -570,6 +621,7 @@ class MobileRemoteCallService extends ChangeNotifier {
     try {
       final token = await TokenStorage.getToken() ?? '';
       final mapping = _officeSimMapping ?? await OfficeSimService.cached();
+      final pollingEnabled = _desiredPollingServiceEnabled;
       await _channel.invokeMethod('syncConfig', {
         'apiPrefix': ApiEndpoints.apiPrefix,
         'authToken': token,
@@ -580,7 +632,9 @@ class MobileRemoteCallService extends ChangeNotifier {
         'officeSim': mapping == null ? '' : jsonEncode(mapping.toJson()),
         'deviceId': _deviceId ?? '',
         'registered': registered ?? _registered,
+        'pollingEnabled': pollingEnabled,
       });
+      _lastSyncedPollingEnabled = pollingEnabled;
     } catch (_) {
       // Native channel may be unavailable during hot restart; retried on resume.
     }
@@ -589,13 +643,15 @@ class MobileRemoteCallService extends ChangeNotifier {
   Future<bool> _ensureRegistered() async {
     if (!isSupported || !consentGranted) return false;
     final token = await _fetchFcmToken();
-    if (token == null || token.isEmpty) {
+    final hasToken = token != null && token.isNotEmpty;
+    if (!hasToken && !backgroundPollingSupported) {
       _lastError = _fcmUnavailableMessage;
       return false;
     }
-    final ok = await _registerDevice(token: token);
+    final ok = await _registerDevice(token: hasToken ? token : null);
     if (ok) {
       await syncNativeConfig(registered: true);
+      await syncNativeConfig();
     }
     return ok;
   }
@@ -690,6 +746,10 @@ class MobileRemoteCallService extends ChangeNotifier {
           _lastDevice = Map<String, dynamic>.from(map['device'] as Map);
         }
         _lastError = null;
+        if (_lastSyncedPollingEnabled != _desiredPollingServiceEnabled) {
+          await syncNativeConfig();
+        }
+        _startHeartbeatTimer();
         _activeRequest = map['active_request'] is Map
             ? Map<String, dynamic>.from(map['active_request'] as Map)
             : null;
@@ -741,8 +801,15 @@ class MobileRemoteCallService extends ChangeNotifier {
   }
 
   void _startHeartbeatTimer() {
+    final interval = _desiredPollingServiceEnabled
+        ? _pollingHeartbeatInterval
+        : _fcmHeartbeatInterval;
+    if (_heartbeatTimer != null && _activeHeartbeatInterval == interval) {
+      return;
+    }
     _heartbeatTimer?.cancel();
-    _heartbeatTimer = Timer.periodic(_heartbeatInterval, (_) {
+    _activeHeartbeatInterval = interval;
+    _heartbeatTimer = Timer.periodic(interval, (_) {
       if (!_listenerReady || _user == null) return;
       unawaited(_flushPendingResults());
       unawaited(heartbeatNow());
@@ -752,6 +819,7 @@ class MobileRemoteCallService extends ChangeNotifier {
   void _stopHeartbeatTimer() {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
+    _activeHeartbeatInterval = null;
   }
 
   Future<void> _markUnregistered() async {
@@ -1880,7 +1948,8 @@ class MobileRemoteCallService extends ChangeNotifier {
     return {
       'can_end_call': canEndCall,
       'tap_to_call_fallback': true,
-      'background_fcm': true,
+      'background_fcm': fcmAvailable,
+      'background_polling': backgroundPollingSupported,
       'call_log_evidence': true,
       'platform': 'android',
       if (_deviceInfo?['sdkInt'] != null) 'sdk_int': _deviceInfo!['sdkInt'],
@@ -1971,6 +2040,7 @@ class MobileRemoteCallService extends ChangeNotifier {
     try {
       await _channel.invokeMethod('clearConfig');
     } catch (_) {}
+    _lastSyncedPollingEnabled = null;
     try {
       await _channel.invokeMethod('clearAllRemoteNotifications');
     } catch (_) {}
@@ -1992,6 +2062,7 @@ class MobileRemoteCallService extends ChangeNotifier {
     _handledRequestIds.clear();
     _cancelledRequestIds.clear();
     _inflightRequestIds.clear();
+    _lastSyncedPollingEnabled = null;
     if (!keepUser) {
       _user = null;
       _userId = null;

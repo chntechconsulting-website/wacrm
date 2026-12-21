@@ -1,6 +1,17 @@
 class ApiEndpoints {
-  // Production Base URL (Directly connects to live hosted backend)
-  static const String productionBaseUrl = 'https://www.wapluscrm.in';
+  // Build-time configurable live server URL, never hardcoded in source:
+  //   flutter build apk --release --dart-define=LIVE_SERVER_URL=<url>
+  static const String configuredLiveServerBaseUrl = String.fromEnvironment(
+    'LIVE_SERVER_URL',
+  );
+
+  static String normalizeServerUrl(String rawUrl) {
+    var url = rawUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (url.endsWith('/api')) {
+      url = url.substring(0, url.length - 4);
+    }
+    return url;
+  }
 
   // Development Base URLs
   // For Android Emulator: 10.0.2.2 maps to host machine localhost
@@ -8,16 +19,21 @@ class ApiEndpoints {
   static const String defaultAndroidEmulatorUrl = 'http://10.0.2.2:8000';
   static const String defaultLocalhostUrl = 'http://127.0.0.1:8000';
 
+  static String liveServerBaseUrl = normalizeServerUrl(
+    configuredLiveServerBaseUrl,
+  );
+
   static String get defaultWebUrl {
     final host = Uri.base.host;
     if (host.isNotEmpty && host != 'localhost' && host != '127.0.0.1') {
       return 'http://$host:8000';
     }
-    return productionBaseUrl;
+    return liveServerBaseUrl;
   }
 
-  // Base URL defaults directly to live production backend
-  static String baseUrl = productionBaseUrl;
+  // Base URL defaults to the build-configured live server if supplied;
+  // otherwise the employee configures it from Server Settings.
+  static String baseUrl = liveServerBaseUrl;
 
   // Base API prefix cleanly handles /api suffix and trailing slashes
   static String get apiPrefix {

@@ -765,7 +765,27 @@ def mobile_call_result(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Finalize a remote call from Android-confirmed outcome/duration/timestamps."""
+    """Finalize a remote call from Android-confirmed outcome/duration/timestamps.
+
+    Native Android and Flutter both report the same result idempotently and may
+    arrive concurrently. Hold the per-employee ingestion lock around the whole
+    check+finalize and re-read inside it so only one report writes history,
+    audit entries and WebSocket events.
+    """
+    employee = _require_employee(current_user, db)
+    with mobile_call_ingestion_lock(db, employee.id):
+        # End the transaction opened while loading the employee; MySQL
+        # REPEATABLE READ would otherwise keep a stale pre-lock snapshot.
+        db.rollback()
+        return _finalize_mobile_call_result(request_id, body, db, current_user)
+
+
+def _finalize_mobile_call_result(
+    request_id: str,
+    body: MobileCallResultRequest,
+    db: Session,
+    current_user: User,
+):
     employee = _require_employee(current_user, db)
     device = get_owned_device(db, employee.id, body.device_id, require_active=True)
     request = get_callback_request(db, device, request_id)
@@ -924,32 +944,31 @@ def mobile_call_result(
             device = db.get(MobileDevice, device.id) or device
 
         try:
-            with mobile_call_ingestion_lock(db, employee.id):
-                call_log = IVRService.log_manual_call(
-                    db=db,
-                    lead_id=request.lead_id,
-                    customer_poc_id=request.customer_poc_id,
-                    current_employee_id=employee.id,
-                    customer_phone=request.customer_phone,
-                    employee_phone=employee.phone,
-                    call_status="COMPLETED",
-                    duration_seconds=duration,
-                    notes=request.notes,
-                    client_call_id=request.request_id,
-                    call_direction="OUTBOUND",
-                    started_at=started_at,
-                    answered_at=answered_at,
-                    ended_at=ended_at,
-                    call_source="MOBILE_SIM",
-                    sim_account_id=sim_account,
-                    sim_subscription_id=sim_sub,
-                    sim_label=sim_label,
-                    sim_slot=sim_slot,
-                    sim_phone_number=sim_phone,
-                    native_call_reference=native_ref,
-                    call_origin=CALL_ORIGIN_WEB_TO_MOBILE_SIM,
-                    remote_call_request_id=request.request_id,
-                )
+            call_log = IVRService.log_manual_call(
+                db=db,
+                lead_id=request.lead_id,
+                customer_poc_id=request.customer_poc_id,
+                current_employee_id=employee.id,
+                customer_phone=request.customer_phone,
+                employee_phone=employee.phone,
+                call_status="COMPLETED",
+                duration_seconds=duration,
+                notes=request.notes,
+                client_call_id=request.request_id,
+                call_direction="OUTBOUND",
+                started_at=started_at,
+                answered_at=answered_at,
+                ended_at=ended_at,
+                call_source="MOBILE_SIM",
+                sim_account_id=sim_account,
+                sim_subscription_id=sim_sub,
+                sim_label=sim_label,
+                sim_slot=sim_slot,
+                sim_phone_number=sim_phone,
+                native_call_reference=native_ref,
+                call_origin=CALL_ORIGIN_WEB_TO_MOBILE_SIM,
+                remote_call_request_id=request.request_id,
+            )
         except ValueError as exc:
             db.rollback()
             raise HTTPException(
@@ -1025,32 +1044,31 @@ def mobile_call_result(
         or "The call was not connected."
     )
     try:
-        with mobile_call_ingestion_lock(db, employee.id):
-            call_log = IVRService.log_manual_call(
-                db=db,
-                lead_id=request.lead_id,
-                customer_poc_id=request.customer_poc_id,
-                current_employee_id=employee.id,
-                customer_phone=request.customer_phone,
-                employee_phone=employee.phone,
-                call_status=log_status,
-                duration_seconds=0,
-                notes=request.notes,
-                client_call_id=request.request_id,
-                call_direction="OUTBOUND",
-                started_at=started_at,
-                answered_at=None,
-                ended_at=ended_at,
-                call_source="MOBILE_SIM",
-                sim_account_id=sim_account,
-                sim_subscription_id=sim_sub,
-                sim_label=sim_label,
-                sim_slot=sim_slot,
-                sim_phone_number=sim_phone,
-                native_call_reference=native_ref,
-                call_origin=CALL_ORIGIN_WEB_TO_MOBILE_SIM,
-                remote_call_request_id=request.request_id,
-            )
+        call_log = IVRService.log_manual_call(
+            db=db,
+            lead_id=request.lead_id,
+            customer_poc_id=request.customer_poc_id,
+            current_employee_id=employee.id,
+            customer_phone=request.customer_phone,
+            employee_phone=employee.phone,
+            call_status=log_status,
+            duration_seconds=0,
+            notes=request.notes,
+            client_call_id=request.request_id,
+            call_direction="OUTBOUND",
+            started_at=started_at,
+            answered_at=None,
+            ended_at=ended_at,
+            call_source="MOBILE_SIM",
+            sim_account_id=sim_account,
+            sim_subscription_id=sim_sub,
+            sim_label=sim_label,
+            sim_slot=sim_slot,
+            sim_phone_number=sim_phone,
+            native_call_reference=native_ref,
+            call_origin=CALL_ORIGIN_WEB_TO_MOBILE_SIM,
+            remote_call_request_id=request.request_id,
+        )
     except ValueError as exc:
         db.rollback()
         raise HTTPException(

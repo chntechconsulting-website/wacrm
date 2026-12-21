@@ -5,6 +5,7 @@ captured WebSocket publisher. No real Firebase, MySQL or phone is contacted.
 """
 
 import hashlib
+import json
 import os
 import sys
 import unittest
@@ -44,7 +45,10 @@ from services.mobile_device_tokens import (
     encrypt_fcm_token,
     hash_fcm_token,
 )
-from services.notification_ws_manager import notification_ws_manager
+from services.notification_ws_manager import (
+    NotificationWebSocketManager,
+    notification_ws_manager,
+)
 from utils.timezone import get_ist_now
 
 
@@ -249,6 +253,19 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         }
         body.update(overrides)
         return self.client.post("/api/mobile-calls/devices/register", json=body)
+
+    def _register_polling_device(self, device_id="device-poll-1", **overrides):
+        overrides.setdefault("fcm_token", None)
+        overrides.setdefault("push_enabled", False)
+        overrides.setdefault(
+            "capabilities",
+            {
+                "can_end_call": True,
+                "tap_to_call_fallback": True,
+                "background_polling": True,
+            },
+        )
+        return self._register_device(device_id, **overrides)
 
     def _device(self, device_id="device-admin-1"):
         return (
@@ -695,6 +712,245 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         self.assertEqual(response.json()["failure_code"], "FCM_SEND_FAILED")
 
     # ------------------------------------------------------------------
+    # Polling fallback delivery (no Firebase required on device/server)
+    # ------------------------------------------------------------------
+    def test_polling_tokenless_device_registers_context_eligible_and_queued(self):
+        registered = self._register_polling_device()
+        self.assertEqual(registered.status_code, 201, registered.text)
+        device = registered.json()
+        self.assertTrue(device["is_active"])
+        self.assertTrue(device["background_polling"])
+        self.assertFalse(device["fcm_registered"])
+        self.assertFalse(device["push_enabled"])
+
+        context = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertEqual(context.status_code, 200, context.text)
+        ctx = context.json()
+        self.assertTrue(ctx["eligible"], ctx)
+        self.assertTrue(ctx["can_place_call"])
+        self.assertIsNone(ctx["failure_code"])
+        self.assertTrue(ctx["device"]["background_polling"])
+        self.assertEqual(ctx["office_sim"]["status"], "VERIFIED")
+
+        created = self._create_request(request_id="req-poll-1")
+        self.assertEqual(created.status_code, 201, created.text)
+        payload = created.json()
+        self.assertEqual(payload["status"], "SENDING")
+        self.assertIsNone(payload["failure_code"])
+        self.assertIsNone(payload["fcm_message_id"])
+        self.assertFalse(payload["device_can_end_call"])
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+        self.assertIn(
+            "MOBILE_CALL_REQUEST_QUEUED_POLLING", self._audit_actions("req-poll-1")
+        )
+
+        heartbeat = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={
+                "device_id": "device-poll-1",
+                "call_state": "IDLE",
+                "app_version": "1.0.3",
+            },
+        )
+        self.assertEqual(heartbeat.status_code, 200, heartbeat.text)
+        hb = heartbeat.json()
+        self.assertTrue(hb["accepted"])
+        self.assertEqual(
+            [row["request_id"] for row in hb["pending_requests"]], ["req-poll-1"]
+        )
+        pending = hb["pending_requests"][0]
+        self.assertEqual(pending["status"], "SENDING")
+        self.assertIsInstance(pending["expires_at_ms"], int)
+        self.assertEqual(pending["customer_phone"], "9876543210")
+        self.assertNotIn("fcm-token", heartbeat.text)
+
+        # Another employee must never poll this device or read its requests.
+        self._as(self.sales_user)
+        foreign = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={"device_id": "device-poll-1"},
+        )
+        self.assertEqual(foreign.status_code, 403, foreign.text)
+        self._as(self.admin_user)
+
+        # Device confirms receipt and dial authorization; polling stops
+        # returning it once it leaves pre-dial state.
+        received = self._received("req-poll-1", device_id="device-poll-1")
+        self.assertEqual(received.status_code, 200, received.text)
+        self.assertTrue(received.json()["accepted"])
+        self.assertTrue(received.json()["should_dial"])
+        dialing = self._status(
+            "req-poll-1", "DIALLING", device_id="device-poll-1"
+        )
+        self.assertEqual(dialing.status_code, 200, dialing.text)
+        self.assertTrue(dialing.json()["accepted"])
+        self.assertTrue(dialing.json()["should_dial"])
+        hb_active = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={"device_id": "device-poll-1", "call_state": "OFFHOOK"},
+        )
+        self.assertEqual(hb_active.json()["pending_requests"], [])
+        self.assertEqual(
+            hb_active.json()["active_request"]["request_id"], "req-poll-1"
+        )
+
+        result = self._result("req-poll-1", device_id="device-poll-1")
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["request"]["status"], "CALL_ENDED")
+        self.assertEqual(result.json()["request"]["duration_seconds"], 42)
+        self.db.expire_all()
+        logs = self.db.query(CallLog).all()
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].call_origin, "Web to Mobile SIM")
+        self.assertEqual(logs[0].remote_call_request_id, "req-poll-1")
+        self.assertEqual(logs[0].duration_seconds, 42)
+
+        terminal_hb = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={"device_id": "device-poll-1"},
+        )
+        self.assertEqual(terminal_hb.json()["pending_requests"], [])
+        self.assertIsNone(terminal_hb.json()["active_request"])
+
+    def test_polling_fallback_when_fcm_not_configured(self):
+        self.fake_fcm.is_configured = False
+        registered = self._register_polling_device(
+            "device-poll-nofcm",
+            fcm_token="stale-but-present-token",
+            push_enabled=True,
+        )
+        self.assertEqual(registered.status_code, 201, registered.text)
+        context = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertEqual(context.status_code, 200, context.text)
+        self.assertTrue(context.json()["eligible"], context.text)
+
+        created = self._create_request(
+            request_id="req-poll-nofcm", device_id="device-poll-nofcm"
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["status"], "SENDING")
+        self.assertIsNone(created.json()["failure_code"])
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+        self.assertIn(
+            "MOBILE_CALL_REQUEST_QUEUED_POLLING",
+            self._audit_actions("req-poll-nofcm"),
+        )
+        hb = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={"device_id": "device-poll-nofcm"},
+        )
+        self.assertEqual(
+            [r["request_id"] for r in hb.json()["pending_requests"]],
+            ["req-poll-nofcm"],
+        )
+
+    def test_polling_fallback_on_fcm_send_failure_and_invalid_token(self):
+        self._register_polling_device(
+            "device-poll-fail",
+            fcm_token="token-poll-ok",
+            push_enabled=True,
+        )
+        self.fake_fcm.raise_exc = RuntimeError("FCM network down")
+        failed = self._create_request(request_id="req-poll-fail")
+        self.assertEqual(failed.status_code, 201, failed.text)
+        self.assertEqual(failed.json()["status"], "SENDING")
+        self.assertIsNone(failed.json()["failure_code"])
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+        self.assertIn(
+            "MOBILE_CALL_REQUEST_FCM_FALLBACK_POLLING",
+            self._audit_actions("req-poll-fail"),
+        )
+        hb = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={"device_id": "device-poll-fail"},
+        )
+        self.assertIn(
+            "req-poll-fail",
+            [r["request_id"] for r in hb.json()["pending_requests"]],
+        )
+
+        # Clear the pending request before testing a second one.
+        self.fake_fcm.raise_exc = None
+        self.fake_fcm.result = FCMResult(accepted=True, message_id="cancel-ok")
+        cancelled = self.client.post(
+            "/api/mobile-calls/requests/req-poll-fail/cancel",
+            json={"reason": "Retry with invalid token test"},
+        )
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+
+        self.fake_fcm.result = FCMResult(
+            accepted=False,
+            error_code="UNREGISTERED",
+            error_message="Requested entity was not found.",
+            invalid_token=True,
+        )
+        bad = self._create_request(request_id="req-poll-badtoken")
+        self.assertEqual(bad.status_code, 201, bad.text)
+        self.assertEqual(bad.json()["status"], "SENDING")
+        self.assertIsNone(bad.json()["failure_code"])
+        stored = (
+            self.db.query(MobileDevice)
+            .filter(MobileDevice.device_id == "device-poll-fail")
+            .first()
+        )
+        self.assertFalse(stored.fcm_token_valid)
+        self.assertIsNone(stored.fcm_token_encrypted)
+        self.assertFalse(stored.push_enabled)
+        self.assertIn(
+            "MOBILE_DEVICE_TOKEN_INVALID",
+            self._audit_actions("device-poll-fail"),
+        )
+        self.assertIn(
+            "MOBILE_CALL_REQUEST_FCM_FALLBACK_POLLING",
+            self._audit_actions("req-poll-badtoken"),
+        )
+        # The queued request is returned on the next authenticated heartbeat
+        # even after the invalid token was cleared.
+        hb2 = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={"device_id": "device-poll-fail"},
+        )
+        self.assertIn(
+            "req-poll-badtoken",
+            [r["request_id"] for r in hb2.json()["pending_requests"]],
+        )
+        # Cancel the pending request so the device is no longer reported busy,
+        # then confirm the polling capability alone keeps it eligible.
+        cancelled2 = self.client.post(
+            "/api/mobile-calls/requests/req-poll-badtoken/cancel",
+            json={"reason": "Test cleanup"},
+        )
+        self.assertEqual(cancelled2.status_code, 200, cancelled2.text)
+        context = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertTrue(context.json()["eligible"], context.text)
+
+    def test_tokenless_device_without_polling_capability_is_still_blocked(self):
+        registered = self._register_device(
+            "device-no-poll",
+            fcm_token=None,
+            push_enabled=False,
+            capabilities={"can_end_call": False},
+        )
+        self.assertEqual(registered.status_code, 201, registered.text)
+        self.assertFalse(registered.json()["background_polling"])
+        context = self.client.get(
+            "/api/mobile-calls/context", params={"lead_id": self.lead.id}
+        )
+        self.assertFalse(context.json()["eligible"])
+        self.assertEqual(context.json()["failure_code"], "FCM_TOKEN_MISSING")
+        created = self._create_request(request_id="req-no-poll")
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["status"], "DEVICE_OFFLINE")
+        self.assertEqual(created.json()["failure_code"], "FCM_TOKEN_MISSING")
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+
+    # ------------------------------------------------------------------
     # Request lifecycle: received, dialling, connected, ended
     # ------------------------------------------------------------------
     def test_full_call_lifecycle_creates_single_call_log_with_origin(self):
@@ -788,6 +1044,13 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         retried = self._result("req-happy")
         self.assertEqual(retried.status_code, 200, retried.text)
         self.assertEqual(retried.json()["reason"], "ALREADY_FINALIZED")
+        self.assertEqual(
+            [
+                item["status"]
+                for item in retried.json()["request"]["status_history"]
+            ].count("CALL_ENDED"),
+            1,
+        )
         self.db.expire_all()
         self.assertEqual(self.db.query(CallLog).count(), 1)
 
@@ -802,6 +1065,7 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         self.assertIn("connected", events)
         self.assertIn("call_ended", events)
         self.assertLess(events.index("connected"), events.index("call_ended"))
+        self.assertEqual(events.count("call_ended"), 1)
         for _, payload in self.published:
             self.assertEqual(payload["type"], "mobile_call_status")
 
@@ -810,6 +1074,7 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         self.assertIn("MOBILE_CALL_DIALLING", actions)
         self.assertIn("MOBILE_CALL_CONNECTED", actions)
         self.assertIn("MOBILE_CALL_ENDED", actions)
+        self.assertEqual(actions.count("MOBILE_CALL_ENDED"), 1)
 
     def test_dialing_requires_receipt_and_is_idempotent_per_attempt(self):
         self._register_device()
@@ -1287,6 +1552,80 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         self.assertEqual(repeat.json()["followup_id"], data["followup_id"])
         self.assertEqual(self.db.query(Followup).count(), 1)
         self.assertEqual(self._request_row(request_id).notes, "Updated notes")
+
+    # ------------------------------------------------------------------
+    # WebSocket payload serialization
+    # ------------------------------------------------------------------
+    def test_published_websocket_events_are_json_serializable(self):
+        self._register_device()
+        created = self._create_request(request_id="req-ws-json")
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(self._received("req-ws-json").status_code, 200)
+        self.assertEqual(self._status("req-ws-json", "DIALLING").status_code, 200)
+        result = self._result("req-ws-json")
+        self.assertEqual(result.status_code, 200, result.text)
+
+        payloads = [
+            msg
+            for _, msg in self.published
+            if isinstance(msg, dict)
+            and msg.get("type") == "mobile_call_status"
+            and (msg.get("request") or {}).get("request_id") == "req-ws-json"
+        ]
+        self.assertGreaterEqual(len(payloads), 4)
+        for msg in payloads:
+            # Starlette send_json uses plain json.dumps, so the published
+            # message must already be JSON-safe (datetimes as ISO strings).
+            json.dumps(msg)
+            request = msg["request"]
+            self.assertIsInstance(request["created_at"], str)
+            self.assertIsInstance(request["expires_at"], str)
+            self.assertIsInstance(request["updated_at"], str)
+
+
+class NotificationWebSocketManagerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_datetime_payload_is_encoded_and_socket_stays_connected(self):
+        class StrictWebSocket:
+            def __init__(self):
+                self.accepted = False
+                self.sent = []
+
+            async def accept(self):
+                self.accepted = True
+
+            async def send_json(self, data):
+                # Matches Starlette's plain json.dumps behaviour.
+                self.sent.append(json.loads(json.dumps(data)))
+
+        manager = NotificationWebSocketManager()
+        socket = StrictWebSocket()
+        await manager.connect(7, socket)
+        now = get_ist_now()
+        await manager._send_to_user(
+            7,
+            {
+                "type": "mobile_call_status",
+                "event": "dialling",
+                "request": {"created_at": now, "expires_at": now},
+            },
+        )
+        await manager._send_to_user(
+            7,
+            {
+                "type": "mobile_call_status",
+                "event": "connected",
+                "request": {"connected_at": now},
+            },
+        )
+        self.assertEqual(len(socket.sent), 2)
+        self.assertEqual(socket.sent[0]["request"]["created_at"], now.isoformat())
+        self.assertIn(socket, manager._connections[7])
+
+        # A genuinely non-serializable payload is dropped before touching the
+        # socket, so one bad message cannot detach a healthy connection.
+        await manager._send_to_user(7, {"type": "bad", "value": object()})
+        self.assertEqual(len(socket.sent), 2)
+        self.assertIn(socket, manager._connections[7])
 
 
 if __name__ == "__main__":

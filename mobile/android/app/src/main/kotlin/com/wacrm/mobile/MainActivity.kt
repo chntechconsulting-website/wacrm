@@ -37,6 +37,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         RemoteCallRuntime.setForeground(true)
+        RemoteCallRuntime.syncPollingService(this)
     }
 
     override fun onPause() {

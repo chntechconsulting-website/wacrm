@@ -25,6 +25,7 @@ class WacrmApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         RemoteCallRuntime.init(this)
+        RemoteCallRuntime.syncPollingService(this)
         AutomaticCallSyncScheduler.ensureScheduled(this)
         registerCallLogObserver()
     }

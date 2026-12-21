@@ -61,6 +61,7 @@ class MobileDeviceOut(BaseModel):
     fcm_registered: bool = False
     push_enabled: bool = False
     push_configured: bool = False
+    background_polling: bool = False
     consent_granted: bool = False
     consent_version: Optional[str] = None
     consent_at: Optional[datetime] = None
@@ -159,6 +160,7 @@ class MobileCallRequestOut(BaseModel):
     can_end_call: bool = False
     end_command_dispatched: bool = False
     expires_at: Optional[datetime] = None
+    expires_at_ms: Optional[int] = None
     received_at: Optional[datetime] = None
     waiting_confirmation_at: Optional[datetime] = None
     dialing_at: Optional[datetime] = None

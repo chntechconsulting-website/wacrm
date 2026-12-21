@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/core/constants/api_endpoints.dart';
 import 'package:mobile/core/network/api_exceptions.dart';
 import 'package:mobile/features/auth/data/auth_repository.dart';
 import 'package:mobile/features/auth/models/auth_token_model.dart';
@@ -49,6 +50,11 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    ApiEndpoints.baseUrl = 'http://127.0.0.1:8000';
+  });
+
+  tearDown(() {
+    ApiEndpoints.baseUrl = ApiEndpoints.liveServerBaseUrl;
   });
 
   testWidgets('shows the real login error instead of silently resetting', (
@@ -67,6 +73,67 @@ void main() {
 
     expect(provider.status, AuthStatus.unauthenticated);
     expect(find.text('Incorrect username/email or password'), findsOneWidget);
+  });
+
+  testWidgets('exposes Live Server preset from build config and saves it', (
+    tester,
+  ) async {
+    final originalLiveServer = ApiEndpoints.liveServerBaseUrl;
+    ApiEndpoints.liveServerBaseUrl = 'https://live.example.test';
+    addTearDown(() {
+      ApiEndpoints.liveServerBaseUrl = originalLiveServer;
+      ApiEndpoints.baseUrl = originalLiveServer;
+    });
+    final provider = AuthProvider(repository: _FakeAuthRepository());
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AuthProvider>.value(
+        value: provider,
+        child: const MaterialApp(home: LoginScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Server Settings'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Live Server'), findsOneWidget);
+    await tester.tap(find.text('Live Server'));
+    await tester.pump();
+
+    final serverField = tester.widget<TextField>(find.byType(TextField).last);
+    expect(serverField.controller!.text, 'https://live.example.test');
+
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    expect(ApiEndpoints.baseUrl, 'https://live.example.test');
+    expect(ApiEndpoints.apiPrefix, 'https://live.example.test/api');
+  });
+
+  testWidgets('hides Live Server preset when build config is absent', (
+    tester,
+  ) async {
+    final originalLiveServer = ApiEndpoints.liveServerBaseUrl;
+    ApiEndpoints.liveServerBaseUrl = '';
+    addTearDown(() {
+      ApiEndpoints.liveServerBaseUrl = originalLiveServer;
+      ApiEndpoints.baseUrl = originalLiveServer;
+    });
+    final provider = AuthProvider(repository: _FakeAuthRepository());
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AuthProvider>.value(
+        value: provider,
+        child: const MaterialApp(home: LoginScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Server Settings'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Live Server'), findsNothing);
   });
 
   testWidgets('opens the two-factor dialog when the server sends a challenge', (

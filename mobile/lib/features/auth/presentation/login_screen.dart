@@ -49,6 +49,19 @@ class _LoginScreenState extends State<LoginScreen> {
   void _handleLogin() async {
     if (_submitting || !_formKey.currentState!.validate()) return;
 
+    if (ApiEndpoints.baseUrl.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Server URL is not configured. Open Server Settings and enter the backend URL.',
+          ),
+          backgroundColor: AppColors.danger,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
     setState(() => _submitting = true);
 
     final authProvider = context.read<AuthProvider>();
@@ -280,13 +293,14 @@ class _LoginScreenState extends State<LoginScreen> {
             Wrap(
               spacing: 6,
               children: [
-                ActionChip(
-                  avatar: const Icon(Icons.cloud_done_rounded, size: 14, color: Color(0xFFE5252A)),
-                  label: const Text('Production', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
-                  onPressed: () {
-                    serverController.text = ApiEndpoints.productionBaseUrl;
-                  },
-                ),
+                if (ApiEndpoints.liveServerBaseUrl.isNotEmpty)
+                  ActionChip(
+                    avatar: const Icon(Icons.cloud_done_rounded, size: 14, color: Color(0xFFE5252A)),
+                    label: const Text('Live Server', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+                    onPressed: () {
+                      serverController.text = ApiEndpoints.liveServerBaseUrl;
+                    },
+                  ),
                 ActionChip(
                   label: const Text('Emulator (10.0.2.2)', style: TextStyle(fontSize: 11)),
                   onPressed: () {

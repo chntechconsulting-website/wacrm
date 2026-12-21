@@ -127,4 +127,17 @@ object RemoteCallApi {
         }
         return postJson(config, "/mobile-calls/devices/token", body)
     }
+
+    fun postHeartbeat(
+        config: RemoteCallStore.Config,
+        appVersion: String?,
+        callState: String?,
+    ): Response {
+        val body = JSONObject().apply {
+            put("device_id", config.deviceId)
+            if (!appVersion.isNullOrBlank()) put("app_version", appVersion.take(60))
+            if (!callState.isNullOrBlank()) put("call_state", callState.take(20))
+        }
+        return postJson(config, "/mobile-calls/devices/heartbeat", body)
+    }
 }
