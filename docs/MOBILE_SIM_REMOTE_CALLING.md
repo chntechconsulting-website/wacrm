@@ -33,7 +33,10 @@ Web CRM (chooser + live popup)
   in the heartbeat response. Web **End Call** also works in polling mode: the
   backend marks the active request with `end_requested` and the polling
   heartbeat delivers it to the phone once; the call is marked ended only after
-  the phone confirms it.
+  the phone confirms it. Builds must report both `can_end_call` and the explicit
+  `web_end_call` capability before the backend shows or accepts web End Call;
+  older builds that ignore remote end commands stay eligible for calls but
+  keep End Call hidden and receive HTTP 409 from `/end`.
 
 Existing **Call via DooCTI** calling, ordinary mobile SIM calling, incoming call
 tracking, call logs, notes/follow-ups, and the existing recording import
@@ -124,11 +127,11 @@ deadline. Types:
 - `MOBILE_CALL_REQUEST` — new remote call request with customer, employee,
   Office SIM snapshot, request status and `expires_at_ms`.
 - `MOBILE_CALL_CANCEL` — sent only while the request is still pre-dial.
-- `MOBILE_CALL_END` — sent only when the registered device advertised
-  `can_end_call` and the request is `DIALLING`/`CONNECTED`. When FCM delivery is
-  not usable (no token, push disabled, server FCM unconfigured or send failure),
-  a polling-capable device receives End Call through the heartbeat's
-  `active_request` instead.
+- `MOBILE_CALL_END` - sent only when the registered device advertised
+  `can_end_call` and `web_end_call` and the request is `DIALLING`/`CONNECTED`.
+  When FCM delivery is not usable (no token, push disabled, server FCM
+  unconfigured or send failure), a polling-capable device receives End Call
+  through the heartbeat's `active_request` instead.
 
 FCM acceptance never marks a call as received, connected, ended, or failed on
 its own; those states require authenticated mobile/Android callbacks.
@@ -250,13 +253,15 @@ and finalization.
   status history, confirmed duration when available, and clear failure
   guidance.
 - **Cancel** is available only while the request is pre-dial.
-- **End Call** is shown only when the device reported `can_end_call` and the
-  call is `DIALLING`/`CONNECTED`. Dispatching the command shows "End Call
-  requested — waiting for phone" and does not locally fake `CALL_ENDED`; the
-  screen updates only after the Android phone confirms the real result. This
-  includes tokenless polling devices (request queued via heartbeat) and falls
-  back to polling when FCM delivery fails. Devices that do not support End Call
-  show an honest note to end the call on the phone.
+- **End Call** is shown only when the request has `can_end_call=true` (the
+  device reported both `can_end_call` and `web_end_call`, and FCM delivery is
+  ready or polling is supported) and the call is `DIALLING`/`CONNECTED`.
+  Dispatching the command shows "End Call requested - waiting for phone" and
+  does not locally fake `CALL_ENDED`; the screen updates only after the Android
+  phone confirms the real result. This includes tokenless polling devices
+  (request queued via heartbeat) and falls back to polling when FCM delivery
+  fails. Devices or older app builds that do not support remote End Call show
+  an honest note to end the call on the phone; `/end` returns HTTP 409.
 - **Team callback handoff** is available while `DIALLING`/`CONNECTED`. The user
   picks an eligible in-scope teammate and optional note; the UI explicitly
   states that live call audio is not transferred and that the teammate will
@@ -313,7 +318,7 @@ Declared in `mobile/android/app/src/main/AndroidManifest.xml`:
 | `READ_PHONE_NUMBERS` | Optional display/verification of SIM numbers on Android 8+. |
 | `READ_MEDIA_AUDIO` (Android 13+) / `READ_EXTERNAL_STORAGE` (≤ Android 12) | Optional: import recordings already produced by the OEM dialer/recorder through the existing recording pipeline. WACRM never records calls itself. |
 | `POST_NOTIFICATIONS` (Android 13+) | High-priority Tap-to-Call fallback notification and cancellation action. |
-| `ANSWER_PHONE_CALLS` (Android 9+) | Optional: enables the web **End Call** command via `TelecomManager.endCall()` where the OS/OEM allows it. Without it the app reports `can_end_call=false` and hides End Call. |
+| `ANSWER_PHONE_CALLS` (Android 9+) | Optional: enables the web **End Call** command via `TelecomManager.endCall()` where the OS/OEM allows it. Without it the app reports `can_end_call=false`. App builds that execute web-triggered end commands also advertise the explicit `web_end_call=true` capability; older builds without it keep web End Call hidden and receive HTTP 409 from `/end`. |
 | `FOREGROUND_SERVICE` | Required for the tokenless background polling fallback foreground service (Android 9+). |
 | `FOREGROUND_SERVICE_DATA_SYNC` | Required on Android 14+ for the polling fallback's `dataSync` foreground service type. |
 | `WAKE_LOCK` | Lets the polling service hold a partial wake lock so heartbeats continue briefly while the screen is off/locked. |
@@ -371,15 +376,23 @@ switching SIMs.
 
 3. **End Call availability**
    - Web End Call is available only when the device reported `can_end_call`
-     (API 28+ and `ANSWER_PHONE_CALLS` granted) and the request is
-     `DIALLING`/`CONNECTED`. The backend dispatches `MOBILE_CALL_END` over FCM
-     when delivery is ready. For polling-capable devices (including when the
-     FCM token/push is invalid, the server FCM sender is unconfigured, or the
-     FCM send fails) the backend marks the request `end_requested` and the next
-     authenticated heartbeat carries the active request with
-     `end_requested=true` (audited `MOBILE_CALL_END_REQUESTED`; repeat `/end`
-     calls are idempotent). Invalid tokens are cleared and audited as
-     `MOBILE_DEVICE_TOKEN_INVALID`.
+     (API 28+ and `ANSWER_PHONE_CALLS` granted) **and** the explicit
+     `web_end_call=true` capability from an app build that handles remote end
+     commands, and the request is `DIALLING`/`CONNECTED`. The backend
+     dispatches `MOBILE_CALL_END` over FCM when delivery is ready. For
+     polling-capable devices (including when the FCM token/push is invalid,
+     the server FCM sender is unconfigured, or the FCM send fails) the backend
+     marks the request `end_requested` and the next authenticated heartbeat
+     carries the active request with `end_requested=true` (audited
+     `MOBILE_CALL_END_REQUESTED`; repeat `/end` calls are idempotent). Invalid
+     tokens are cleared and audited as `MOBILE_DEVICE_TOKEN_INVALID`.
+   - Older app builds still report native `can_end_call` (preserved in raw
+     device capabilities) and `background_polling`, but omit `web_end_call`.
+     They stay eligible for call requests; those requests are stored with
+     `device_can_end_call=false` / `can_end_call=false`, and `/end` returns
+     HTTP 409 ("This Android device/version does not allow the web to end the
+     call. End the call on the phone."). This prevents the web from queuing end
+     commands an older APK would silently ignore.
    - The Android runtime calls `TelecomManager.endCall()` only for the tracked
      live call and persists a one-time claim (`end_requests_claimed`) only after
      Telecom accepts the end; polling/heartbeat retries until then so a
@@ -445,13 +458,15 @@ switching SIMs.
      must be relaxed, and OEMs may still stop the service under extreme battery
      savers. The device is treated offline after
      `MOBILE_CALL_DEVICE_OFFLINE_SECONDS` without heartbeat.
-   - Polling-capable devices advertise `can_end_call` when the Android device
-     supports `TelecomManager.endCall()`. A web `/end` marks `end_requested` on
-     the active request; `RemoteCallPollingService` handles
-     `active_request.end_requested` before pending requests, and
-     `RemoteCallRuntime` invokes `TelecomManager.endCall()` once per request id.
-     The web shows "End Call requested — waiting for phone" until the phone
-     confirms the real call result.
+   - Polling-capable devices report `can_end_call=true` only when the app
+     supports `TelecomManager.endCall()` **and** advertises `web_end_call`;
+     raw device `capabilities.can_end_call` remains the native capability for
+     diagnostics. A web `/end` marks `end_requested` on the active request;
+     `RemoteCallPollingService` handles `active_request.end_requested` before
+     pending requests, and `RemoteCallRuntime` invokes
+     `TelecomManager.endCall()` once per request id. The web shows "End Call
+     requested - waiting for phone" until the phone confirms the real call
+     result.
 
 9. **Team callback-handoff forwarding (not live audio transfer)**
    - Android/GSM does not allow a live cellular call's audio to be transferred
@@ -697,16 +712,21 @@ Changes added after the verification run above:
 
 - **Backend** (`backend/routers/mobile_call_requests.py`,
   `backend/services/mobile_call_service.py`, `backend/schemas/mobile_call.py`):
-  polling-capable devices now advertise `can_end_call`; `/end` queues
-  `end_requested_at` on the active request when FCM is unavailable or fails
-  (invalid tokens cleared + audited) and returns `end_command_dispatched=true`
-  without faking a terminal status; repeat `/end` is idempotent. Added
-  `/team-targets` and `/requests/{request_id}/forward` for scoped callback
-  handoff with optional `new_request_id` idempotency.
-- **Android/Flutter**: `RemoteCallRuntime.handleEndRequest` runs on the main
-  thread, calls `MobileSimCallManager.endActiveCall`, and persists
-  `RemoteCallStore.claimEndRequest` only after Telecom accepts the end (so
-  failed/detached attempts retry); `RemoteCallPollingService` inspects
+  polling-capable devices advertise `can_end_call` only when the app reports
+  `can_end_call` and the explicit `web_end_call` flag (older builds omit it and
+  get `device_can_end_call=false` plus HTTP 409 from `/end`, while raw native
+  capability reporting is preserved); `/end` queues `end_requested_at` on the
+  active request when FCM is unavailable or fails (invalid tokens cleared +
+  audited) and returns `end_command_dispatched=true` without faking a terminal
+  status; repeat `/end` is idempotent. Added `/team-targets` and
+  `/requests/{request_id}/forward` for scoped callback handoff with optional
+  `new_request_id` idempotency. Team-target `device.can_end_call` and forwarded
+  requests use the same `can_end_call` + `web_end_call` gating.
+- **Android/Flutter**: `_buildCapabilities()` advertises `web_end_call=true`
+  for builds that execute remote end commands; `RemoteCallRuntime.handleEndRequest`
+  runs on the main thread, calls `MobileSimCallManager.endActiveCall`, and
+  persists `RemoteCallStore.claimEndRequest` only after Telecom accepts the end
+  (so failed/detached attempts retry); `RemoteCallPollingService` inspects
   `active_request.end_requested` before pending requests,
   `RemoteCallManager.endRemoteCall`, and `MobileRemoteCallService.heartbeatNow`
   handles `end_requested` once per id (removing the Dart memo when native
@@ -714,9 +734,10 @@ Changes added after the verification run above:
 - **Web**: `MobileSimCallWidget` dark in-call screen (Flutter palette), honest
   End Call pending state, team callback-handoff panel with retry-safe request
   id reuse, and dark styling for notes/follow-up/details/history.
-- **Automated checks**: backend mobile-call test suite (46 tests, including
-  polling End Call, FCM-invalid-token fallback, team targets/forwarding),
-  Flutter analyze + `mobile_active_call_test.dart` + `in_call_screen_test.dart`,
+- **Automated checks**: backend mobile-call test suite (49 tests, including
+  polling End Call, FCM-invalid-token fallback, team targets/forwarding, and
+  old-build `web_end_call` gating for polling/FCM/forwarding), Flutter analyze
+  + `mobile_active_call_test.dart` + `in_call_screen_test.dart`,
   `flutter build apk --debug`, frontend `npm run build`, scoped `oxlint`, and
   53 frontend utility node tests passed.
 - **NOT VERIFIED yet**: live polling End Call on `RZ8W904AJHV` requires

@@ -121,6 +121,19 @@ def device_supports_polling(device: Optional[MobileDevice]) -> bool:
     return bool(device_capabilities(device).get("background_polling"))
 
 
+def device_supports_web_end_call(device: Optional[MobileDevice]) -> bool:
+    """Whether this app build can execute a web-triggered end-call command.
+
+    `can_end_call` reports the native Telecom capability/permission, which older
+    app builds advertised without handling `MOBILE_CALL_END` pushes or the
+    polling heartbeat `end_requested` signal. Web End Call therefore also
+    requires the explicit `web_end_call` capability added by app builds that
+    implement those paths.
+    """
+    caps = device_capabilities(device)
+    return bool(caps.get("can_end_call")) and bool(caps.get("web_end_call"))
+
+
 def serialize_device(
     device: MobileDevice,
     *,

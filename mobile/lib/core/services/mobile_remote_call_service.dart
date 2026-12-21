@@ -1986,6 +1986,11 @@ class MobileRemoteCallService extends ChangeNotifier {
   Map<String, dynamic> _buildCapabilities() {
     return {
       'can_end_call': canEndCall,
+      // Older app builds advertised can_end_call for local in-app ending but
+      // did not execute web-triggered end commands. The backend requires this
+      // explicit flag (in addition to can_end_call) before showing/allowing
+      // web End Call on this build.
+      'web_end_call': true,
       'tap_to_call_fallback': true,
       'background_fcm': fcmAvailable,
       'background_polling': backgroundPollingSupported,

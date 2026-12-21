@@ -67,9 +67,9 @@ from services.mobile_call_service import (
     STATUS_REQUEST_EXPIRED,
     STATUS_SENDING,
     audit_mobile_call,
-    device_capabilities,
     device_is_online,
     device_supports_polling,
+    device_supports_web_end_call,
     expire_due_requests,
     expire_request_if_needed,
     publish_request,
@@ -454,7 +454,6 @@ def create_mobile_call_request(
 
     request_id = requested_id or f"mcr_{uuid.uuid4().hex}"
     expires_at = now + timedelta(seconds=request_ttl_seconds())
-    caps = device_capabilities(device)
     request = MobileCallRequest(
         request_id=request_id,
         employee_id=employee.id,
@@ -463,7 +462,7 @@ def create_mobile_call_request(
         mobile_device_pk=device.id if device is not None else None,
         device_label=device_label(device),
         device_can_end_call=(
-            bool(caps.get("can_end_call"))
+            device_supports_web_end_call(device)
             and (
                 fcm_delivery_ready(device, bool(sender.is_configured))
                 or device_supports_polling(device)
@@ -737,7 +736,7 @@ def end_mobile_call_request(
             status_code=status.HTTP_409_CONFLICT,
             detail="The registered device is no longer active. End the call on the phone.",
         )
-    live_supported = bool(device_capabilities(device).get("can_end_call"))
+    live_supported = device_supports_web_end_call(device)
     if not live_supported:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -908,7 +907,6 @@ def _serialize_team_target(
     *,
     now: datetime,
 ) -> MobileCallTeamTargetOut:
-    caps = device_capabilities(device)
     return MobileCallTeamTargetOut(
         employee_id=int(target_emp.id),
         user_id=int(target_user.id),
@@ -928,7 +926,7 @@ def _serialize_team_target(
             fcm_registered=bool(device.fcm_token_encrypted and device.fcm_token_valid),
             push_enabled=bool(device.push_enabled),
             background_polling=device_supports_polling(device),
-            can_end_call=bool(caps.get("can_end_call")),
+            can_end_call=device_supports_web_end_call(device),
             call_state=device.call_state,
         ),
     )
@@ -1172,7 +1170,6 @@ def forward_mobile_call_request(
     if body.notes and body.notes.strip():
         note_parts.append(body.notes.strip())
     new_request_id = requested_id or f"mcr_{uuid.uuid4().hex}"
-    caps = device_capabilities(device)
     fcm_configured = bool(sender.is_configured)
     new_request = MobileCallRequest(
         request_id=new_request_id,
@@ -1182,7 +1179,7 @@ def forward_mobile_call_request(
         mobile_device_pk=device.id,
         device_label=device_label(device),
         device_can_end_call=(
-            bool(caps.get("can_end_call"))
+            device_supports_web_end_call(device)
             and (
                 fcm_delivery_ready(device, fcm_configured)
                 or device_supports_polling(device)

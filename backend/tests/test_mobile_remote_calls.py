@@ -240,6 +240,7 @@ class MobileRemoteCallTestCase(unittest.TestCase):
             "consent_version": "v1",
             "capabilities": {
                 "can_end_call": False,
+                "web_end_call": False,
                 "auto_call_foreground": True,
                 "auto_call_background": False,
             },
@@ -261,6 +262,7 @@ class MobileRemoteCallTestCase(unittest.TestCase):
             "capabilities",
             {
                 "can_end_call": True,
+                "web_end_call": True,
                 "tap_to_call_fallback": True,
                 "background_polling": True,
             },
@@ -1571,9 +1573,11 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         )
         self.assertEqual(unsupported.status_code, 409, unsupported.text)
 
-        # Newer device advertises can_end_call.
+        # Newer device advertises can_end_call + web_end_call.
         self._as(self.admin_user)
-        self._register_device(capabilities={"can_end_call": True})
+        self._register_device(
+            capabilities={"can_end_call": True, "web_end_call": True}
+        )
         received = self._received(request_id, device_id="device-admin-1")
         # Cannot acknowledge/dial again once already dialling; create a fresh
         # request on the capable device instead.
@@ -1582,7 +1586,7 @@ class MobileRemoteCallTestCase(unittest.TestCase):
 
         # Simulate the device capability flip for a fresh request.
         device = self._device()
-        device.capabilities_json = '{"can_end_call":true}'
+        device.capabilities_json = '{"can_end_call":true,"web_end_call":true}'
         self.db.commit()
         created = self._create_request(request_id="req-end-2")
         self.assertEqual(created.status_code, 201, created.text)
@@ -1610,7 +1614,9 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         self.assertEqual(row.status, "DIALLING")
 
     def test_end_call_invalid_token_clears_token(self):
-        self._register_device(capabilities={"can_end_call": True})
+        self._register_device(
+            capabilities={"can_end_call": True, "web_end_call": True}
+        )
         created = self._create_request(request_id="req-end-badtoken")
         self.assertEqual(created.status_code, 201, created.text)
         self._received("req-end-badtoken")
@@ -1629,6 +1635,91 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         self.assertIsNone(device.fcm_token_encrypted)
         self.assertFalse(device.fcm_token_valid)
         self.assertFalse(device.push_enabled)
+
+    def test_end_call_requires_web_end_call_on_polling_old_build(self):
+        self._register_polling_device(
+            "device-old-poll",
+            capabilities={
+                "can_end_call": True,
+                "tap_to_call_fallback": True,
+                "background_polling": True,
+            },
+        )
+        created = self._create_request(
+            request_id="req-old-poll", device_id="device-old-poll"
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertFalse(created.json()["device_can_end_call"])
+        self._received("req-old-poll", device_id="device-old-poll")
+        dialing = self._status(
+            "req-old-poll", "DIALLING", device_id="device-old-poll"
+        )
+        self.assertTrue(dialing.json()["accepted"], dialing.text)
+        self.assertFalse(dialing.json()["request"]["can_end_call"])
+
+        ended = self.client.post("/api/mobile-calls/requests/req-old-poll/end")
+        self.assertEqual(ended.status_code, 409, ended.text)
+        self.assertIn("does not allow the web to end the call", ended.text)
+        self.assertIsNone(self._request_row("req-old-poll").end_requested_at)
+        self.assertNotIn("MOBILE_CALL_END_REQUESTED", self._audit_actions("req-old-poll"))
+
+        # Raw native capability reporting is preserved for diagnostics; only
+        # web-triggered end-call support is gated by the new flag.
+        stored = self._device("device-old-poll")
+        stored_caps = json.loads(stored.capabilities_json)
+        self.assertTrue(stored_caps["can_end_call"])
+        self.assertNotIn("web_end_call", stored_caps)
+        self.assertTrue(stored_caps["background_polling"])
+        self.assertFalse(ended.json()["detail"].startswith("Push notifications"))
+
+    def test_end_call_requires_web_end_call_on_fcm_old_build(self):
+        self._register_device(capabilities={"can_end_call": True})
+        created = self._create_request(request_id="req-old-fcm")
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertFalse(created.json()["device_can_end_call"])
+        self._received("req-old-fcm")
+        dialing = self._status("req-old-fcm", "DIALLING")
+        self.assertTrue(dialing.json()["accepted"], dialing.text)
+        self.assertFalse(dialing.json()["request"]["can_end_call"])
+        sent_before = len(self.fake_fcm.sent)
+
+        ended = self.client.post("/api/mobile-calls/requests/req-old-fcm/end")
+        self.assertEqual(ended.status_code, 409, ended.text)
+        self.assertIn("does not allow the web to end the call", ended.text)
+        self.assertIsNone(self._request_row("req-old-fcm").end_requested_at)
+        self.assertEqual(len(self.fake_fcm.sent), sent_before)
+
+    def test_forward_to_web_end_incapable_build_keeps_end_call_hidden(self):
+        target_user, target_emp = self._make_person(
+            "mrc_old_target", "SUPPORT_EXECUTIVE", "SUPPORT", "+919000000060"
+        )
+        self._register_employee_device(
+            target_user,
+            target_emp,
+            "device-old-target",
+            capabilities={"can_end_call": True},
+        )
+        self._start_dialing_request("req-old-fwd-src")
+
+        targets = self.client.get("/api/mobile-calls/team-targets")
+        self.assertEqual(targets.status_code, 200, targets.text)
+        target = next(
+            t for t in targets.json()["targets"] if t["employee_id"] == target_emp.id
+        )
+        self.assertFalse(target["device"]["can_end_call"])
+
+        forwarded = self.client.post(
+            "/api/mobile-calls/requests/req-old-fwd-src/forward",
+            json={
+                "target_employee_id": target_emp.id,
+                "new_request_id": "req-old-fwd-new",
+            },
+        )
+        self.assertEqual(forwarded.status_code, 201, forwarded.text)
+        body = forwarded.json()
+        self.assertTrue(body["handoff_queued"])
+        self.assertFalse(body["request"]["device_can_end_call"])
+        self.assertFalse(body["request"]["can_end_call"])
 
     # ------------------------------------------------------------------
     # Team callback handoff (forwarding)
