@@ -9,6 +9,7 @@ import {
   registerDooctiDialHandler,
   registerMobileDialOpener,
   setDooctiReadiness,
+  setDooctiWidgetMounted,
   subscribeDialRegistry
 } from './dialHandlerRegistry.js';
 
@@ -68,6 +69,32 @@ test('Mobile SIM manual dial opener registers and unregisters cleanly', () => {
   assert.equal(opened, 1);
 });
 
+test('DooCTI widget-mounted state is published to readiness subscribers', () => {
+  const snapshots = [];
+  const unsubscribe = subscribeDialRegistry((snapshot) => snapshots.push(snapshot));
+  try {
+    setDooctiWidgetMounted(false);
+    assert.equal(getDooctiReadiness().widgetMounted, false);
+
+    setDooctiWidgetMounted(true);
+    assert.equal(getDooctiReadiness().widgetMounted, true);
+    assert.equal(snapshots.length, 1);
+    assert.equal(snapshots[0].dooctiWidgetMounted, true);
+
+    // Repeating the same state must not spam subscribers.
+    setDooctiWidgetMounted(true);
+    assert.equal(snapshots.length, 1);
+
+    setDooctiWidgetMounted(false);
+    assert.equal(getDooctiReadiness().widgetMounted, false);
+    assert.equal(snapshots.length, 2);
+    assert.equal(snapshots[1].dooctiWidgetMounted, false);
+  } finally {
+    setDooctiWidgetMounted(false);
+    unsubscribe();
+  }
+});
+
 test('readiness changes notify dial registry subscribers', () => {
   const snapshots = [];
   const unsubscribe = subscribeDialRegistry((snapshot) => snapshots.push(snapshot));
@@ -79,6 +106,7 @@ test('readiness changes notify dial registry subscribers', () => {
     const latest = snapshots[snapshots.length - 1];
     assert.equal(latest.dooctiStatus, 'unavailable');
     assert.equal(latest.dooctiReason, 'Extension is not assigned to this account.');
+    assert.equal(latest.dooctiWidgetMounted, false);
   } finally {
     unregister();
     unsubscribe();

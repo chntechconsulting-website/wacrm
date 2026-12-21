@@ -20,11 +20,13 @@ let mobileDialOpener = null;
 // DooctiInAppDialer finishes reading `/doocti/config`.
 let dooctiStatus = 'checking'; // 'checking' | 'ready' | 'unavailable'
 let dooctiReason = null;
+let dooctiWidgetMounted = false;
 const listeners = new Set();
 let lastSnapshot = {
   hasDoocti: false,
   dooctiStatus: 'checking',
   dooctiReason: null,
+  dooctiWidgetMounted: false,
   hasFallback: false,
   hasChooser: false,
   hasMobileDial: false
@@ -36,6 +38,7 @@ const snapshot = () => ({
   hasDoocti: Boolean(dooctiHandler),
   dooctiStatus,
   dooctiReason,
+  dooctiWidgetMounted,
   hasFallback: Boolean(crmFallbackHandler),
   hasChooser: Boolean(chooserOpener),
   hasMobileDial: Boolean(mobileDialOpener),
@@ -47,6 +50,7 @@ const notifyIfChanged = () => {
     next.hasDoocti === lastSnapshot.hasDoocti &&
     next.dooctiStatus === lastSnapshot.dooctiStatus &&
     next.dooctiReason === lastSnapshot.dooctiReason &&
+    next.dooctiWidgetMounted === lastSnapshot.dooctiWidgetMounted &&
     next.hasFallback === lastSnapshot.hasFallback &&
     next.hasChooser === lastSnapshot.hasChooser &&
     next.hasMobileDial === lastSnapshot.hasMobileDial
@@ -149,10 +153,24 @@ export const setDooctiReadiness = (ready, reason = null) => {
 export const isDooctiCallable = () =>
   typeof dooctiHandler === 'function' && dooctiStatus === 'ready';
 
+/**
+ * Record whether the DooCTI floating window is actually mounted on screen.
+ * MobileSimCallWidget reads this to hide its own idle pill when DooCTI owns
+ * the bottom-right corner (while still appearing for an explicit chooser or
+ * active Mobile SIM call request).
+ */
+export const setDooctiWidgetMounted = (mounted) => {
+  const next = Boolean(mounted);
+  if (dooctiWidgetMounted === next) return;
+  dooctiWidgetMounted = next;
+  syncGlobals();
+};
+
 export const getDooctiReadiness = () => ({
   status: dooctiStatus,
   ready: isDooctiCallable(),
-  reason: dooctiReason
+  reason: dooctiReason,
+  widgetMounted: dooctiWidgetMounted
 });
 
 /**

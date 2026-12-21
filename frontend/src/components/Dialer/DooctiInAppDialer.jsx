@@ -34,7 +34,7 @@ import './DooctiInAppDialer.css';
 import { formatLeadReceived } from '../../utils/dateUtils';
 import { getCurrentEmployeeId } from '../../utils/incomingCallRouting';
 import PingoMascot from '../Common/PingoMascot';
-import { registerDooctiDialHandler, setDooctiReadiness } from '../../utils/dialHandlerRegistry';
+import { registerDooctiDialHandler, setDooctiReadiness, setDooctiWidgetMounted } from '../../utils/dialHandlerRegistry';
 
 // Default configuration loaded dynamically from server with verified DooCTI defaults
 const DEFAULT_DOOCTI_CONFIG = {
@@ -328,6 +328,15 @@ const DooctiInAppDialer = () => {
         setDooctiReadiness(false, 'DooCTI settings could not be loaded for this account.');
       });
   }, [user, currentEmployeeId]);
+
+  // Let MobileSimCallWidget know when the DooCTI floating window is actually
+  // rendered, so the two idle widgets never stack in the same corner.
+  useEffect(() => {
+    setDooctiWidgetMounted(dooctiAssignment === 'ready');
+    return () => {
+      setDooctiWidgetMounted(false);
+    };
+  }, [dooctiAssignment]);
 
   // Keypad & Number State
   const [dialNumber, setDialNumber] = useState('');

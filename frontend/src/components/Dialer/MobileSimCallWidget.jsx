@@ -6,6 +6,7 @@ import {
   Calendar,
   CheckCircle2,
   ChevronDown,
+  ChevronUp,
   Clock,
   FileText,
   Loader2,
@@ -318,20 +319,26 @@ const describeSim = (sim, overrides = {}) => {
   return parts.join(' · ') || 'Office SIM';
 };
 
-const DetailRow = ({ label, value, sub, badge, badgeTone }) => (
-  <div className="msc-detail-row">
-    <span className="msc-detail-label">{label}</span>
-    <span className="msc-detail-value">
-      <span className="msc-detail-main">
-        {badge ? (
-          <span className={`msc-mini-badge ${badgeTone || ''}`}>{badge}</span>
-        ) : null}
-        <span>{value}</span>
+const DetailRow = ({ label, value, sub, badge, badgeTone }) => {
+  const valueText = String(value ?? '').trim();
+  const subText = String(sub ?? '').trim();
+  const showSub = subText !== '' && subText !== valueText;
+
+  return (
+    <div className="msc-detail-row">
+      <span className="msc-detail-label">{label}</span>
+      <span className="msc-detail-value">
+        <span className="msc-detail-main">
+          {badge ? (
+            <span className={`msc-mini-badge ${badgeTone || ''}`}>{badge}</span>
+          ) : null}
+          <span>{value}</span>
+        </span>
+        {showSub ? <span className="msc-detail-sub">{sub}</span> : null}
       </span>
-      {sub ? <span className="msc-detail-sub">{sub}</span> : null}
-    </span>
-  </div>
-);
+    </div>
+  );
+};
 
 const MobileSimCallWidget = () => {
   const navigate = useNavigate();
@@ -361,7 +368,16 @@ const MobileSimCallWidget = () => {
   // ---------------------------------------------------------------------
   const [activeRequest, setActiveRequest] = useState(null);
   const activeRequestRef = useRef(null);
-  const [popupMinimized, setPopupMinimized] = useState(false);
+  const [popupMinimized, setPopupMinimized] = useState(() => {
+    try {
+      const saved = localStorage.getItem('mobile_sim_dialer_minimized');
+      if (saved === null) return true;
+      const parsed = JSON.parse(saved);
+      return typeof parsed === 'boolean' ? parsed : true;
+    } catch {
+      return true;
+    }
+  });
   const [actionError, setActionError] = useState(null);
   const [actionMessage, setActionMessage] = useState('');
   const [cancelling, setCancelling] = useState(false);
@@ -389,6 +405,17 @@ const MobileSimCallWidget = () => {
   }, [activeRequest]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(
+        'mobile_sim_dialer_minimized',
+        JSON.stringify(popupMinimized)
+      );
+    } catch {
+      // Ignore storage failures (private browsing / restricted webviews).
+    }
+  }, [popupMinimized]);
+
+  useEffect(() => {
     return subscribeDialRegistry(() => {
       setDooctiReadinessState(getDooctiReadiness());
     });
@@ -408,9 +435,14 @@ const MobileSimCallWidget = () => {
     setChooser(null);
   }, []);
 
-  const closeChooser = useCallback(() => {
+  const handleCancelChooser = useCallback(() => {
     if (startInFlightRef.current) return;
     resetChooser();
+    // With no call in progress, cancelling tucks the dialer back into its pill.
+    // If a call display is active, closing the chooser returns to that display.
+    if (!activeRequestRef.current) {
+      setPopupMinimized(true);
+    }
   }, [resetChooser]);
 
   const openChooser = useCallback((phone, contact) => {
@@ -425,6 +457,7 @@ const MobileSimCallWidget = () => {
     setContextLoading(false);
     setChooserStep('method');
     setChooser({ phone: String(phone), contact: contact || {} });
+    setPopupMinimized(false);
   }, []);
 
   const openManualDial = useCallback(() => {
@@ -439,6 +472,7 @@ const MobileSimCallWidget = () => {
     setContextLoading(false);
     setChooserStep('manual');
     setChooser({ phone: '', contact: {}, manual: true });
+    setPopupMinimized(false);
   }, []);
 
   useEffect(() => {
@@ -454,11 +488,11 @@ const MobileSimCallWidget = () => {
   useEffect(() => {
     if (!chooser) return undefined;
     const onKeyDown = (event) => {
-      if (event.key === 'Escape') closeChooser();
+      if (event.key === 'Escape') handleCancelChooser();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [chooser, closeChooser]);
+  }, [chooser, handleCancelChooser]);
 
   const resetInteractionState = useCallback((req) => {
     setNotes(req?.notes || '');
@@ -1029,60 +1063,166 @@ const MobileSimCallWidget = () => {
     ? FAILURE_GUIDANCE[String(context.failure_code).toUpperCase()] || null
     : null;
 
+  const effectiveChooserStep = chooser ? chooserStep : 'manual';
+  const dooctiWidgetMounted = Boolean(dooctiReadiness.widgetMounted);
+  const activeTitleName = activeRequest
+    ? activeRequest.customer_name || activeRequest.customer_phone || 'Customer'
+    : '';
+  const activeSubtitlePhone =
+    activeRequest?.customer_phone &&
+    String(activeRequest.customer_phone).trim() !== String(activeTitleName).trim()
+      ? activeRequest.customer_phone
+      : null;
+  const chooserSubtitlePhone =
+    chooserPhone && String(chooserPhone).trim() !== String(chooserName).trim()
+      ? chooserPhone
+      : null;
+
+  let pillDotTone = 'is-ready';
+  let pillSubtitle = 'Office SIM · Ready';
+  if (activeRequest) {
+    pillDotTone = activeMeta?.tone || 'is-pending';
+    pillSubtitle = `${activeStatusLabel}${
+      showDuration ? ` · ${formatDuration(displayDurationSeconds)}` : ''
+    }`;
+  } else if (chooser) {
+    pillDotTone = 'is-pending';
+    pillSubtitle =
+      effectiveChooserStep === 'method'
+        ? 'Choose calling method'
+        : effectiveChooserStep === 'manual'
+          ? 'Enter customer number'
+          : 'Checking Mobile SIM…';
+  }
+
+  // DooCTI-capable accounts keep their own floating window in the same corner;
+  // only surface Mobile SIM for an explicit chooser or a live call request.
+  if (dooctiWidgetMounted && !chooser && !activeRequest) {
+    return null;
+  }
+
   return (
-    <>
+    <div className="msc-container">
       {/* ---------------------------------------------------------------
-          Call-method chooser: Call via DooCTI / Call via Mobile SIM
+          Minimized floating pill (docked bottom-right, like CRM Softphone)
       --------------------------------------------------------------- */}
-      {chooser ? (
-        <div
-          className="msc-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="msc-chooser-title"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) closeChooser();
-          }}
+      {popupMinimized ? (
+        <button
+          type="button"
+          className="msc-minimized-pill"
+          onClick={() => setPopupMinimized(false)}
+          title="Open Mobile SIM Dialer"
+          aria-label="Open Mobile SIM Dialer"
+          aria-expanded="false"
         >
-          <div className="msc-chooser-card">
-            <div className="msc-chooser-head">
-              <div className="msc-chooser-head-text">
-                <span className="msc-kicker">
-                  {chooserStep === 'mobile_sim'
-                    ? 'Call via Mobile SIM'
-                    : 'Outbound call'}
-                </span>
-                <h3 id="msc-chooser-title">
-                  {chooserStep === 'method'
-                    ? 'Choose calling method'
-                    : 'Call via Mobile SIM'}
-                </h3>
-                {chooserStep === 'manual' ? (
-                  <p className="msc-customer-line">
-                    <span>
-                      Enter a customer phone number to check your registered
-                      Android device and Office SIM.
-                    </span>
-                  </p>
-                ) : (
-                  <p className="msc-customer-line">
-                    <strong>{chooserName}</strong>
-                    {chooserPhone ? <span> · {chooserPhone}</span> : null}
-                  </p>
-                )}
-              </div>
+          <span className="msc-pill-status-wrapper">
+            <span className={`msc-pill-dot ${pillDotTone}`} />
+          </span>
+          <span className="msc-pill-info">
+            <span className="msc-pill-title">Mobile SIM Dialer</span>
+            <span className="msc-pill-ext">{pillSubtitle}</span>
+          </span>
+          <span className="msc-pill-expand" aria-hidden="true">
+            <ChevronUp size={14} />
+          </span>
+        </button>
+      ) : (
+        <section
+          className={`msc-window ${activeRequest && !chooser ? 'has-active-call' : ''}`}
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby="msc-window-title"
+        >
+          <header className="msc-window-header">
+            <div className="msc-window-brand">
+              <span className="msc-header-icon">
+                <Smartphone size={16} />
+              </span>
+              <span id="msc-window-title" className="msc-window-title">
+                Mobile SIM Dialer
+              </span>
+              <span
+                className={`msc-header-pill ${
+                  activeRequest && !chooser
+                    ? activeMeta?.tone || 'is-pending'
+                    : ''
+                }`}
+              >
+                {activeRequest && !chooser ? activeStatusLabel : 'Office SIM'}
+              </span>
+            </div>
+            <div className="msc-window-actions">
+              {chooser ? (
+                <button
+                  type="button"
+                  className="msc-header-btn"
+                  onClick={handleCancelChooser}
+                  disabled={startingCall}
+                  aria-label="Close calling method chooser"
+                  title="Close"
+                >
+                  <X size={16} />
+                </button>
+              ) : null}
+              {!chooser && activeRequest && activeTerminal ? (
+                <button
+                  type="button"
+                  className="msc-header-btn"
+                  onClick={closePopup}
+                  aria-label="Close call status"
+                  title="Dismiss call status"
+                >
+                  <X size={16} />
+                </button>
+              ) : null}
               <button
                 type="button"
-                className="msc-icon-btn"
-                onClick={closeChooser}
-                disabled={startingCall}
-                aria-label="Close calling method chooser"
+                className="msc-header-btn msc-header-minimize"
+                onClick={() => setPopupMinimized(true)}
+                disabled={Boolean(chooser) && startingCall}
+                aria-label="Minimize Mobile SIM Dialer"
+                title="Minimize"
               >
-                <X size={18} />
+                <Minus size={16} strokeWidth={2.5} />
               </button>
             </div>
+          </header>
 
-            {chooserStep === 'manual' ? (
+          <div className="msc-window-body">
+            {/* Chooser or idle manual dial view */}
+            {!activeRequest || chooser ? (
+              <>
+                <div className="msc-chooser-head">
+                  <div className="msc-chooser-head-text">
+                    <span className="msc-kicker">
+                      {effectiveChooserStep === 'mobile_sim'
+                        ? 'Call via Mobile SIM'
+                        : 'Outbound call'}
+                    </span>
+                    <h3 id="msc-chooser-title">
+                      {effectiveChooserStep === 'method'
+                        ? 'Choose calling method'
+                        : 'Call via Mobile SIM'}
+                    </h3>
+                    {effectiveChooserStep === 'manual' ? (
+                      <p className="msc-customer-line">
+                        <span>
+                          Enter a customer phone number to check your registered
+                          Android device and Office SIM.
+                        </span>
+                      </p>
+                    ) : (
+                      <p className="msc-customer-line">
+                        <strong>{chooserName}</strong>
+                        {chooserSubtitlePhone ? (
+                          <span> · {chooserSubtitlePhone}</span>
+                        ) : null}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {effectiveChooserStep === 'manual' ? (
               <div className="msc-body">
                 <form className="msc-manual-form" onSubmit={handleManualSubmit}>
                   <label className="msc-manual-label" htmlFor="msc-manual-phone">
@@ -1111,7 +1251,7 @@ const MobileSimCallWidget = () => {
                     <button
                       type="button"
                       className="msc-btn-secondary"
-                      onClick={closeChooser}
+                      onClick={handleCancelChooser}
                     >
                       Cancel
                     </button>
@@ -1126,7 +1266,7 @@ const MobileSimCallWidget = () => {
                   </p>
                 </form>
               </div>
-            ) : chooserStep === 'method' ? (
+            ) : effectiveChooserStep === 'method' ? (
               <div className="msc-body">
                 {startError ? (
                   <div className="msc-alert is-error">
@@ -1402,88 +1542,26 @@ const MobileSimCallWidget = () => {
                 ) : null}
               </div>
             )}
-          </div>
-        </div>
-      ) : null}
+              </>
+            ) : null}
 
-      {/* ---------------------------------------------------------------
-          Minimized live status pill
-      --------------------------------------------------------------- */}
-      {activeRequest && popupMinimized ? (
-        <button
-          type="button"
-          className="msc-pill"
-          onClick={() => setPopupMinimized(false)}
-          title="Open remote call status"
-        >
-          <span className={`msc-pill-dot ${activeMeta?.tone || 'is-pending'}`} />
-          <span className="msc-pill-info">
-            <strong>
-              {activeRequest.customer_name ||
-                activeRequest.customer_phone ||
-                'Mobile SIM call'}
-            </strong>
-            <small>
-              {activeStatusLabel}
-              {showDuration
-                ? ` · ${formatDuration(displayDurationSeconds)}`
-                : ''}
-            </small>
-          </span>
-          <ChevronDown size={16} />
-        </button>
-      ) : null}
+            {/* Live remote call display */}
+            {activeRequest && !chooser ? (
+              <>
+                <div className="msc-call-head">
+                  <span className={`msc-call-icon ${activeMeta?.tone || 'is-pending'}`}>
+                    <PhoneCall size={18} />
+                  </span>
+                  <div className="msc-call-head-text">
+                    <span className="msc-kicker">Call via Mobile SIM</span>
+                    <h3 id="msc-popup-title">{activeTitleName}</h3>
+                    {activeSubtitlePhone ? (
+                      <span className="msc-call-phone">{activeSubtitlePhone}</span>
+                    ) : null}
+                  </div>
+                </div>
 
-      {/* ---------------------------------------------------------------
-          Live call status popup
-      --------------------------------------------------------------- */}
-      {activeRequest && !popupMinimized ? (
-        <aside
-          className="msc-popup"
-          role="dialog"
-          aria-modal="false"
-          aria-labelledby="msc-popup-title"
-        >
-          <header className="msc-popup-head">
-            <div className="msc-popup-head-title">
-              <span className={`msc-popup-icon ${activeMeta?.tone || 'is-pending'}`}>
-                <PhoneCall size={18} />
-              </span>
-              <div className="msc-popup-head-text">
-                <span className="msc-kicker">Call via Mobile SIM</span>
-                <h3 id="msc-popup-title">
-                  {activeRequest.customer_name ||
-                    activeRequest.customer_phone ||
-                    'Customer'}
-                </h3>
-                <span className="msc-popup-phone">
-                  {activeRequest.customer_phone}
-                </span>
-              </div>
-            </div>
-            {activeTerminal ? (
-              <button
-                type="button"
-                className="msc-icon-btn"
-                onClick={closePopup}
-                aria-label="Close call status popup"
-              >
-                <X size={18} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="msc-icon-btn"
-                onClick={() => setPopupMinimized(true)}
-                aria-label="Minimize call status popup"
-                title="Minimize"
-              >
-                <Minus size={18} />
-              </button>
-            )}
-          </header>
-
-          <div className="msc-status-block">
+                <div className="msc-status-block">
             <div className="msc-status-line">
               <span className={`msc-status-badge ${activeMeta?.tone || 'is-pending'}`}>
                 {activeStatusLabel}
@@ -1842,9 +1920,12 @@ const MobileSimCallWidget = () => {
             </span>
             <span>Source: {activeRequest.call_origin || 'Web to Mobile SIM'}</span>
           </div>
-        </aside>
-      ) : null}
-    </>
+              </>
+            ) : null}
+          </div>
+        </section>
+      )}
+    </div>
   );
 };
 
