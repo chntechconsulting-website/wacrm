@@ -7,6 +7,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
@@ -62,6 +64,7 @@ class MobileSimCallManager(
         private const val CHANNEL = "com.wacrm.mobile/sim_call"
         private const val TAG = "WACRM_CallDirection"
         private const val PERMISSION_REQUEST_CODE = 4917
+        private const val END_CALL_PERMISSION_REQUEST_CODE = 4919
         private const val PREFS = "wacrm_mobile_sim_call"
         private const val KEY_PENDING_RESULT = "pending_result"
         private const val KEY_ACTIVE_CALL = "active_call"
@@ -89,9 +92,12 @@ class MobileSimCallManager(
     private val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingEndCallPermissionResult: MethodChannel.Result? = null
     private var pendingRecordingPickResult: MethodChannel.Result? = null
     private var mediaPlayer: MediaPlayer? = null
     private var playbackTimeout: Runnable? = null
+    private var muted = false
+    private var speakerOn = false
 
     private var activeCall: ActiveCall? = null
     private var phoneStateListener: PhoneStateListener? = null
@@ -172,6 +178,18 @@ class MobileSimCallManager(
             "requestCallPermissions" -> requestCallPermissions(result)
             "getSimAccounts" -> getSimAccounts(result)
             "startCall" -> startCall(call, result)
+            "getActiveCall" -> {
+                val current = activeCall
+                if (current == null) {
+                    result.success(null)
+                } else {
+                    result.success(activeCallInfo(current, currentUiState(current)))
+                }
+            }
+            "setMuted" -> updateMuted(call, result)
+            "setSpeakerphone" -> updateSpeakerphone(call, result)
+            "endCall" -> endTrackedCall(call, result)
+            "requestEndCallPermission" -> requestEndCallPermission(result)
             "openAppSettings" -> openAppSettings(result)
             "consumePendingResult" -> consumePendingResult(result)
             "clearPendingResult" -> clearPendingResult(call, result)
@@ -199,10 +217,17 @@ class MobileSimCallManager(
         @Suppress("UNUSED_PARAMETER") permissions: Array<out String>,
         @Suppress("UNUSED_PARAMETER") grantResults: IntArray,
     ) {
-        if (requestCode != PERMISSION_REQUEST_CODE) return
-        val pending = pendingPermissionResult ?: return
-        pendingPermissionResult = null
-        pending.success(permissionMap())
+        if (requestCode == PERMISSION_REQUEST_CODE) {
+            val pending = pendingPermissionResult ?: return
+            pendingPermissionResult = null
+            pending.success(permissionMap())
+            return
+        }
+        if (requestCode == END_CALL_PERMISSION_REQUEST_CODE) {
+            val pending = pendingEndCallPermissionResult ?: return
+            pendingEndCallPermissionResult = null
+            pending.success(canEndCall())
+        }
     }
 
     fun dispose() {
@@ -211,9 +236,11 @@ class MobileSimCallManager(
         cancelWatchdog()
         cancelFinalize()
         releaseMediaPlayer()
+        resetAudioControls()
         handler.removeCallbacksAndMessages(null)
         channel.setMethodCallHandler(null)
         pendingPermissionResult = null
+        pendingEndCallPermissionResult = null
         pendingRecordingPickResult = null
     }
 
@@ -299,6 +326,9 @@ class MobileSimCallManager(
             add(Manifest.permission.READ_MEDIA_AUDIO)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            add(Manifest.permission.ANSWER_PHONE_CALLS)
         }
     }
 
@@ -1165,6 +1195,238 @@ class MobileSimCallManager(
     }
 
     // ------------------------------------------------------------------
+    // In-app call screen controls (real device audio / Telecom actions)
+    // ------------------------------------------------------------------
+
+    private fun audioManager(): AudioManager? =
+        activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private fun canControlAudio(): Boolean = audioManager() != null
+
+    private fun setMutedEnabled(enabled: Boolean): Boolean {
+        val audio = audioManager() ?: return false
+        return try {
+            @Suppress("DEPRECATION")
+            audio.isMicrophoneMute = enabled
+            @Suppress("DEPRECATION")
+            val applied = audio.isMicrophoneMute == enabled
+            muted = if (applied) enabled else audio.isMicrophoneMute
+            applied
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun setSpeakerEnabled(enabled: Boolean): Boolean {
+        val audio = audioManager() ?: return false
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val targetType = if (enabled) {
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                } else {
+                    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                }
+                val device = audio.availableCommunicationDevices.firstOrNull {
+                    it.type == targetType
+                }
+                if (device != null && audio.setCommunicationDevice(device)) {
+                    speakerOn = audio.communicationDevice?.type ==
+                        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    return speakerOn == enabled
+                }
+                if (!enabled) {
+                    audio.clearCommunicationDevice()
+                    speakerOn = false
+                    return true
+                }
+            }
+            @Suppress("DEPRECATION")
+            audio.isSpeakerphoneOn = enabled
+            @Suppress("DEPRECATION")
+            val applied = audio.isSpeakerphoneOn == enabled
+            if (applied) speakerOn = enabled
+            applied
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun resetAudioControls() {
+        if (muted) {
+            try {
+                @Suppress("DEPRECATION")
+                audioManager()?.isMicrophoneMute = false
+            } catch (_: Exception) {
+                // Best-effort cleanup; never leave the microphone muted.
+            }
+            muted = false
+        }
+        if (speakerOn) {
+            try {
+                val audio = audioManager()
+                if (audio != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        audio.clearCommunicationDevice()
+                    } else {
+                        @Suppress("DEPRECATION")
+                        audio.isSpeakerphoneOn = false
+                    }
+                }
+            } catch (_: Exception) {
+                // The system resets call routing when the call ends.
+            }
+            speakerOn = false
+        }
+    }
+
+    private fun updateMuted(call: MethodCall, result: MethodChannel.Result) {
+        val current = activeCall
+        if (current == null || current.finalized) {
+            result.error("NO_ACTIVE_CALL", "There is no active call to mute.", null)
+            return
+        }
+        if (!canControlAudio()) {
+            result.error(
+                "AUDIO_CONTROL_UNAVAILABLE",
+                "Audio controls are unavailable.",
+                null,
+            )
+            return
+        }
+        val desired = call.argument<Boolean>("muted") == true
+        if (!setMutedEnabled(desired)) {
+            result.error(
+                "MUTE_FAILED",
+                "This device did not apply the microphone change.",
+                null,
+            )
+            return
+        }
+        result.success(activeCallInfo(current, currentUiState(current)))
+    }
+
+    private fun updateSpeakerphone(call: MethodCall, result: MethodChannel.Result) {
+        val current = activeCall
+        if (current == null || current.finalized) {
+            result.error(
+                "NO_ACTIVE_CALL",
+                "There is no active call for speaker control.",
+                null,
+            )
+            return
+        }
+        if (!canControlAudio()) {
+            result.error(
+                "AUDIO_CONTROL_UNAVAILABLE",
+                "Audio controls are unavailable.",
+                null,
+            )
+            return
+        }
+        val desired = call.argument<Boolean>("enabled") == true
+        if (!setSpeakerEnabled(desired)) {
+            result.error(
+                "SPEAKER_FAILED",
+                "This device did not apply the speaker change.",
+                null,
+            )
+            return
+        }
+        result.success(activeCallInfo(current, currentUiState(current)))
+    }
+
+    private fun requestEndCallPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            result.success(false)
+            return
+        }
+        if (canEndCall()) {
+            result.success(true)
+            return
+        }
+        if (pendingEndCallPermissionResult != null) {
+            result.error("REQUEST_IN_PROGRESS", "A permission request is already open.", null)
+            return
+        }
+        pendingEndCallPermissionResult = result
+        activity.requestPermissions(
+            arrayOf(Manifest.permission.ANSWER_PHONE_CALLS),
+            END_CALL_PERMISSION_REQUEST_CODE,
+        )
+    }
+
+    private fun endTrackedCall(call: MethodCall, result: MethodChannel.Result) {
+        val callId = call.argument<String>("callId")?.trim().orEmpty()
+        val current = activeCall
+        if (current == null || current.finalized) {
+            result.success(false)
+            return
+        }
+        if (callId.isNotEmpty() && current.callId != callId) {
+            result.success(false)
+            return
+        }
+        if (!canEndCall()) {
+            result.success(false)
+            return
+        }
+        val ended = try {
+            telecomManager()?.endCall() == true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+        result.success(ended)
+    }
+
+    private fun currentUiState(current: ActiveCall): String = when {
+        current.finalized -> "ENDED"
+        current.sawOffhook -> "OFFHOOK"
+        current.sawRinging -> "RINGING"
+        else -> "DIALING"
+    }
+
+    private fun activeCallInfo(current: ActiveCall, state: String): Map<String, Any?> = mapOf(
+        "callId" to current.callId,
+        "phone" to current.phone,
+        "leadId" to current.leadId,
+        "contactName" to current.contactName,
+        "simLabel" to (
+            current.simLabel?.takeIf { it.isNotBlank() }
+                ?: current.slotIndex?.let { "SIM ${it + 1}" }
+            ),
+        "simPhoneNumber" to current.simPhoneNumber,
+        "simSlot" to current.slotIndex,
+        "subscriptionId" to current.subscriptionId,
+        "remoteRequestId" to current.remoteRequestId,
+        "isRemoteCall" to current.isRemoteCall,
+        "startAt" to current.startAt,
+        "offhookAt" to current.offhookAt,
+        "callState" to state,
+        "canEndCall" to canEndCall(),
+        "canRequestEndCall" to (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !canEndCall()
+            ),
+        "canMute" to canControlAudio(),
+        "canSpeaker" to canControlAudio(),
+        "muted" to muted,
+        "speakerOn" to speakerOn,
+    )
+
+    private fun emitActiveCallState(current: ActiveCall, state: String) {
+        try {
+            channel.invokeMethod("onCallStateChanged", activeCallInfo(current, state))
+        } catch (_: Exception) {
+            // Flutter is not attached; getActiveCall re-syncs on resume.
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Call start
     // ------------------------------------------------------------------
 
@@ -1292,6 +1554,7 @@ class MobileSimCallManager(
             )
         }
 
+        resetAudioControls()
         activeCall = current
         saveActiveCall(current)
         registerCallStateListener()
@@ -1342,11 +1605,13 @@ class MobileSimCallManager(
                     "simSlot" to current.slotIndex,
                 ),
             )
+            emitActiveCallState(current, "DIALING")
         } catch (error: Exception) {
             activeCall = null
             clearActiveCall()
             unregisterCallStateListener()
             cancelWatchdog()
+            resetAudioControls()
             result.error("CALL_FAILED", error.message ?: "Unable to start the call.", null)
         }
     }
@@ -1437,6 +1702,7 @@ class MobileSimCallManager(
         when (state) {
             TelephonyManager.CALL_STATE_RINGING -> {
                 current.sawRinging = true
+                emitActiveCallState(current, "RINGING")
             }
 
             TelephonyManager.CALL_STATE_OFFHOOK -> {
@@ -1445,6 +1711,7 @@ class MobileSimCallManager(
                     current.offhookAt = System.currentTimeMillis()
                 }
                 cancelWatchdog()
+                emitActiveCallState(current, "OFFHOOK")
             }
 
             TelephonyManager.CALL_STATE_IDLE -> {
@@ -1454,6 +1721,9 @@ class MobileSimCallManager(
                     if (!current.finalized) {
                         current.finalized = true
                         current.endAt = System.currentTimeMillis()
+                        unregisterCallStateListener()
+                        resetAudioControls()
+                        emitActiveCallState(current, "ENDED")
                         scheduleFinalize(current)
                     }
                 }
@@ -1478,6 +1748,8 @@ class MobileSimCallManager(
                 current.finalized = true
                 current.endAt = System.currentTimeMillis()
                 unregisterCallStateListener()
+                resetAudioControls()
+                emitActiveCallState(current, "ENDED")
                 scheduleFinalize(current)
             }
         }
@@ -1531,6 +1803,7 @@ class MobileSimCallManager(
         cancelWatchdog()
         cancelFinalize()
         unregisterCallStateListener()
+        resetAudioControls()
 
         val resultMap = buildCallResult(current)
         savePendingResult(resultMap)

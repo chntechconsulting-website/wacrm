@@ -9,6 +9,7 @@ import 'features/activities/providers/activities_provider.dart';
 import 'features/auth/presentation/landing_welcome_screen.dart';
 import 'features/auth/presentation/login_screen.dart';
 import 'features/auth/providers/auth_provider.dart';
+import 'features/calls/presentation/in_call_screen.dart';
 import 'features/calls/providers/calls_provider.dart';
 import 'features/customers/providers/customers_provider.dart';
 import 'features/dashboard/providers/dashboard_provider.dart';
@@ -23,8 +24,36 @@ import 'features/support/providers/support_provider.dart';
 import 'features/support/providers/support_customers_provider.dart';
 import 'features/support/providers/support_manager_provider.dart';
 
-class WaCrmApp extends StatelessWidget {
+class WaCrmApp extends StatefulWidget {
   const WaCrmApp({super.key});
+
+  @override
+  State<WaCrmApp> createState() => _WaCrmAppState();
+}
+
+class _WaCrmAppState extends State<WaCrmApp> with WidgetsBindingObserver {
+  final GlobalKey<MobileSimCallOverlayState> _callOverlayKey =
+      GlobalKey<MobileSimCallOverlayState>();
+
+  @override
+  void initState() {
+    super.initState();
+    // Register before MaterialApp's own observer so the active call screen
+    // consumes the first system back press (minimizing instead of popping the
+    // page underneath it).
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Future<bool> didPopRoute() async {
+    return _callOverlayKey.currentState?.handleBackPressed() ?? false;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -50,6 +79,10 @@ class WaCrmApp extends StatelessWidget {
         title: 'WACRM Mobile',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.lightTheme,
+        builder: (context, child) => MobileSimCallOverlay(
+          key: _callOverlayKey,
+          child: child ?? const SizedBox.shrink(),
+        ),
         home: const AuthGate(),
       ),
     );

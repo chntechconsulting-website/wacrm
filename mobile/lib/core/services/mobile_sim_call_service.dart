@@ -256,12 +256,112 @@ class MobileSimCallResult {
   }
 }
 
+/// Live in-call metadata mirrored from the Android tracker so the Flutter UI
+/// can show a dark in-call screen while a SIM call is running.
+class MobileActiveCall {
+  final String callId;
+  final String phone;
+  final int? leadId;
+  final String? contactName;
+  final String? simLabel;
+  final String? simPhoneNumber;
+  final int? simSlot;
+  final int? subscriptionId;
+  final String? remoteRequestId;
+  final bool isRemoteCall;
+  final DateTime startAt;
+  final DateTime? offhookAt;
+  final String callState; // DIALING | RINGING | OFFHOOK | ENDED
+  final bool canEndCall;
+  final bool canRequestEndCall;
+  final bool canMute;
+  final bool canSpeaker;
+  final bool muted;
+  final bool speakerOn;
+
+  const MobileActiveCall({
+    required this.callId,
+    required this.phone,
+    this.leadId,
+    this.contactName,
+    this.simLabel,
+    this.simPhoneNumber,
+    this.simSlot,
+    this.subscriptionId,
+    this.remoteRequestId,
+    this.isRemoteCall = false,
+    required this.startAt,
+    this.offhookAt,
+    this.callState = 'DIALING',
+    this.canEndCall = false,
+    this.canRequestEndCall = false,
+    this.canMute = true,
+    this.canSpeaker = true,
+    this.muted = false,
+    this.speakerOn = false,
+  });
+
+  bool get isEnded => callState == 'ENDED';
+  bool get isConnected => callState == 'OFFHOOK';
+  bool get isRinging => callState == 'RINGING';
+  bool get isDialing => !isEnded && !isConnected && !isRinging;
+
+  String get displayTitle {
+    final name = contactName?.trim() ?? '';
+    if (name.isNotEmpty) return name;
+    final number = phone.trim();
+    return number.isEmpty ? 'Unknown number' : number;
+  }
+
+  String get displaySubtitle {
+    final name = contactName?.trim() ?? '';
+    return name.isEmpty ? '' : phone.trim();
+  }
+
+  String? get displaySimLabel {
+    final label = simLabel?.trim() ?? '';
+    return label.isEmpty ? null : label;
+  }
+
+  factory MobileActiveCall.fromMap(Map<dynamic, dynamic> map) {
+    return MobileActiveCall(
+      callId: _asString(map['callId']) ?? '',
+      phone: _asString(map['phone']) ?? '',
+      leadId: _asInt(map['leadId']),
+      contactName: _asString(map['contactName']),
+      simLabel: _asString(map['simLabel']),
+      simPhoneNumber: _asString(map['simPhoneNumber']),
+      simSlot: _asInt(map['simSlot']),
+      subscriptionId: _asInt(map['subscriptionId']),
+      remoteRequestId: _asString(map['remoteRequestId']),
+      isRemoteCall:
+          map['isRemoteCall'] == true ||
+          (_asString(map['remoteRequestId']) ?? '').isNotEmpty,
+      startAt: _asUtcDateTime(map['startAt']) ?? DateTime.now().toUtc(),
+      offhookAt: _asUtcDateTime(map['offhookAt']),
+      callState: (_asString(map['callState']) ?? 'DIALING').toUpperCase(),
+      canEndCall: map['canEndCall'] == true,
+      canRequestEndCall: map['canRequestEndCall'] == true,
+      canMute: map['canMute'] != false,
+      canSpeaker: map['canSpeaker'] != false,
+      muted: map['muted'] == true,
+      speakerOn: map['speakerOn'] == true,
+    );
+  }
+}
+
 /// Bridges Flutter to the native Android SIM dialer and persists the resulting
 /// call metadata through the existing CRM call-log API.
 class MobileSimCallService {
   static const MethodChannel _channel = MethodChannel(
     'com.wacrm.mobile/sim_call',
   );
+
+  /// Live in-call state mirrored from the native tracker.
+  static final ValueNotifier<MobileActiveCall?> activeCallNotifier =
+      ValueNotifier<MobileActiveCall?>(null);
+
+  static MobileActiveCall? get activeCall => activeCallNotifier.value;
 
   static Future<void> Function(MobileSimCallResult result)? _onCallEnded;
   static void Function(Map<String, dynamic> recording)? _onSharedRecording;
@@ -310,7 +410,13 @@ class MobileSimCallService {
     _handlerAttached = true;
 
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onCallEnded' && call.arguments is Map) {
+      if (call.method == 'onCallStateChanged') {
+        final arguments = call.arguments;
+        _applyActiveCallPayload(
+          arguments is Map ? Map<dynamic, dynamic>.from(arguments) : null,
+        );
+      } else if (call.method == 'onCallEnded' && call.arguments is Map) {
+        activeCallNotifier.value = null;
         final result = MobileSimCallResult.fromMap(
           Map<dynamic, dynamic>.from(call.arguments as Map),
         );
@@ -327,12 +433,102 @@ class MobileSimCallService {
     });
   }
 
+  static void _applyActiveCallPayload(Map<dynamic, dynamic>? map) {
+    if (map == null || map.isEmpty) {
+      activeCallNotifier.value = null;
+      return;
+    }
+    final call = MobileActiveCall.fromMap(map);
+    activeCallNotifier.value = call.isEnded ? null : call;
+  }
+
+  /// Re-reads the native active call (app startup / resume).
+  static Future<void> refreshActiveCall() async {
+    try {
+      final response = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'getActiveCall',
+      );
+      _applyActiveCallPayload(response);
+    } on MissingPluginException {
+      // Hot restart or test environment without the native channel.
+    } on PlatformException {
+      // Keep the last state; native events remain authoritative.
+    }
+  }
+
+  /// Ends the tracked SIM call through Android Telecom (requires
+  /// ANSWER_PHONE_CALLS on Android 9+). Returns true only when Android accepts.
+  static Future<bool> endCall({String? callId}) async {
+    final target = (callId ?? activeCallNotifier.value?.callId ?? '').trim();
+    try {
+      final response = await _channel.invokeMethod<bool>('endCall', {
+        'callId': target,
+      });
+      return response == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Requests only the runtime permission needed for the in-app End call
+  /// button (Android 9+) and refreshes the active call capabilities.
+  static Future<bool> requestEndCallPermission() async {
+    try {
+      final granted = await _channel.invokeMethod<bool>(
+        'requestEndCallPermission',
+      );
+      await refreshActiveCall();
+      return granted == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Toggles the device microphone mute for the active cellular call.
+  static Future<bool> setMuted(bool muted) async {
+    try {
+      final response = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'setMuted',
+        {'muted': muted},
+      );
+      if (response == null) return false;
+      _applyActiveCallPayload(response);
+      return activeCallNotifier.value?.muted == muted;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Toggles the device speakerphone route for the active cellular call.
+  static Future<bool> setSpeakerphone(bool enabled) async {
+    try {
+      final response = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'setSpeakerphone',
+        {'enabled': enabled},
+      );
+      if (response == null) return false;
+      _applyActiveCallPayload(response);
+      return activeCallNotifier.value?.speakerOn == enabled;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Registers the native -> Flutter callback. Call once from the app shell.
   static void attach({
     required Future<void> Function(MobileSimCallResult result) onCallEnded,
   }) {
     _onCallEnded = onCallEnded;
     _ensureChannelHandler();
+    unawaited(refreshActiveCall());
   }
 
   /// Returns the current permission state without opening a system prompt.
@@ -857,4 +1053,10 @@ String? _asString(dynamic value) {
   if (value == null) return null;
   final text = value.toString().trim();
   return text.isEmpty ? null : text;
+}
+
+DateTime? _asUtcDateTime(dynamic value) {
+  final millis = _asInt(value);
+  if (millis == null || millis <= 0) return null;
+  return DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true);
 }
