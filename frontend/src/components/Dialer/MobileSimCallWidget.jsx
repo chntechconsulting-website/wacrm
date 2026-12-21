@@ -12,11 +12,13 @@ import {
   Loader2,
   Minus,
   PhoneCall,
+  PhoneForwarded,
   PhoneOff,
   RefreshCw,
   Save,
   Smartphone,
   User,
+  Users,
   X
 } from 'lucide-react';
 import API from '../../services/api';
@@ -245,6 +247,19 @@ const getContactDisplayName = (contact, fallbackPhone) => {
   );
 };
 
+const getCallInitials = (name, phone) => {
+  const cleanName = String(name || '').trim();
+  const source = cleanName || String(phone || '').trim();
+  if (!source) return '?';
+  const words = source.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0] || ''}${words[1][0] || ''}`.toUpperCase();
+  }
+  const alphanumeric = source.replace(/[^A-Za-z0-9]/g, '');
+  if (!alphanumeric) return '#';
+  return alphanumeric.slice(0, 2).toUpperCase();
+};
+
 const newRequestId = () => {
   let randomPart;
   try {
@@ -395,6 +410,16 @@ const MobileSimCallWidget = () => {
   const [schedulingFollowup, setSchedulingFollowup] = useState(false);
   const [interactionError, setInteractionError] = useState(null);
   const [interactionMessage, setInteractionMessage] = useState('');
+  const [handoffOpen, setHandoffOpen] = useState(false);
+  const [teamTargets, setTeamTargets] = useState([]);
+  const [teamTargetsLoading, setTeamTargetsLoading] = useState(false);
+  const [teamTargetsError, setTeamTargetsError] = useState(null);
+  const [handoffTargetId, setHandoffTargetId] = useState('');
+  const [handoffNote, setHandoffNote] = useState('');
+  const [handoffSending, setHandoffSending] = useState(false);
+  const [handoffError, setHandoffError] = useState(null);
+  const [handoffMessage, setHandoffMessage] = useState('');
+  const handoffAttemptRef = useRef(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   const activeRequestId = activeRequest?.request_id || null;
@@ -512,6 +537,16 @@ const MobileSimCallWidget = () => {
     setInteractionError(null);
     setInteractionMessage('');
     setSchedulingFollowup(false);
+    setHandoffOpen(false);
+    setTeamTargets([]);
+    setTeamTargetsLoading(false);
+    setTeamTargetsError(null);
+    setHandoffTargetId('');
+    setHandoffNote('');
+    setHandoffSending(false);
+    setHandoffError(null);
+    setHandoffMessage('');
+    handoffAttemptRef.current = null;
   }, []);
 
   const applyRequest = useCallback(
@@ -913,6 +948,108 @@ const MobileSimCallWidget = () => {
     }
   };
 
+  const loadTeamTargets = useCallback(async () => {
+    setTeamTargetsLoading(true);
+    setTeamTargetsError(null);
+    try {
+      const res = await API.get('/mobile-calls/team-targets', {
+        skipCache: true
+      });
+      const data = res.data || {};
+      const targets = Array.isArray(data.targets) ? data.targets : [];
+      setTeamTargets(targets);
+      setHandoffTargetId((prev) =>
+        targets.some((target) => String(target.employee_id) === String(prev))
+          ? prev
+          : ''
+      );
+    } catch (err) {
+      setTeamTargetsError(
+        extractApiError(
+          err,
+          'Could not load eligible teammates for callback handoff.'
+        )
+      );
+    } finally {
+      setTeamTargetsLoading(false);
+    }
+  }, []);
+
+  const toggleHandoffPanel = () => {
+    if (handoffOpen) {
+      setHandoffOpen(false);
+      return;
+    }
+    setHandoffOpen(true);
+    if (teamTargets.length === 0 && !teamTargetsLoading) {
+      loadTeamTargets();
+    }
+  };
+
+  const handleSendHandoff = async () => {
+    const request = activeRequestRef.current;
+    if (!request?.request_id || handoffSending) return;
+    const targetId = normalizeId(handoffTargetId);
+    const selectedTarget = teamTargets.find(
+      (target) => String(target.employee_id) === String(targetId)
+    );
+    if (!targetId || !selectedTarget) {
+      setHandoffError('Select an eligible teammate for the callback handoff.');
+      return;
+    }
+    setHandoffSending(true);
+    setHandoffError(null);
+    setHandoffMessage('');
+    let attempt = handoffAttemptRef.current;
+    if (
+      !attempt ||
+      attempt.sourceRequestId !== request.request_id ||
+      attempt.targetEmployeeId !== targetId
+    ) {
+      attempt = {
+        sourceRequestId: request.request_id,
+        targetEmployeeId: targetId,
+        newRequestId: newRequestId()
+      };
+      handoffAttemptRef.current = attempt;
+    }
+    try {
+      const body = {
+        target_employee_id: targetId,
+        new_request_id: attempt.newRequestId
+      };
+      const trimmedNote = handoffNote.trim();
+      if (trimmedNote) body.notes = trimmedNote;
+      const res = await API.post(
+        `/mobile-calls/requests/${encodeURIComponent(request.request_id)}/forward`,
+        body
+      );
+      handoffAttemptRef.current = null;
+      const data = res.data || {};
+      const targetName = data.target_employee_name || selectedTarget.name;
+      setHandoffMessage(
+        data.message ||
+          `Callback handoff requested for ${targetName}. Live call audio is not transferred; ${targetName} places a new call to this customer from their own registered Android phone.`
+      );
+      setHandoffNote('');
+    } catch (err) {
+      const status = err?.response?.status;
+      if (err?.response && status && status >= 400 && status < 500) {
+        handoffAttemptRef.current = null;
+        if (status === 404 || status === 409) {
+          loadTeamTargets();
+        }
+      }
+      setHandoffError(
+        err?.response
+          ? extractApiError(err, 'Could not create the callback handoff.')
+          : 'No network connection to the CRM server. Check your connection and retry — the same handoff request ID is reused, so no duplicate callback is created.'
+      );
+    } finally {
+      setHandoffSending(false);
+    }
+  };
+
   const handleSaveNotes = async () => {
     const request = activeRequestRef.current;
     if (!request?.request_id || savingNotes) return;
@@ -1073,6 +1210,28 @@ const MobileSimCallWidget = () => {
     String(activeRequest.customer_phone).trim() !== String(activeTitleName).trim()
       ? activeRequest.customer_phone
       : null;
+  const activeInitials = activeRequest
+    ? getCallInitials(activeTitleName, activeRequest.customer_phone)
+    : '';
+  const activeSimLabel = activeRequest
+    ? activeRequest.sim_label ||
+      activeRequest.office_sim?.display_name ||
+      activeRequest.office_sim?.carrier_name ||
+      activeRequest.office_sim?.carrier ||
+      'Office SIM'
+    : '';
+  const endRequested = Boolean(
+    activeRequest?.request_id &&
+      (activeRequest.end_requested ||
+        activeRequest.end_command_dispatched ||
+        endDispatched)
+  );
+  const showTeamHandoff =
+    !activeTerminal && ['DIALLING', 'CONNECTED'].includes(activeStatus);
+  const selectedTeamTarget =
+    teamTargets.find(
+      (target) => String(target.employee_id) === String(handoffTargetId)
+    ) || null;
   const chooserSubtitlePhone =
     chooserPhone && String(chooserPhone).trim() !== String(chooserName).trim()
       ? chooserPhone
@@ -1128,7 +1287,9 @@ const MobileSimCallWidget = () => {
         </button>
       ) : (
         <section
-          className={`msc-window ${activeRequest && !chooser ? 'has-active-call' : ''}`}
+          className={`msc-window ${
+            activeRequest && !chooser ? 'has-active-call is-in-call' : ''
+          }`}
           role="dialog"
           aria-modal="false"
           aria-labelledby="msc-window-title"
@@ -1548,203 +1709,414 @@ const MobileSimCallWidget = () => {
             {/* Live remote call display */}
             {activeRequest && !chooser ? (
               <>
-                <div className="msc-call-head">
-                  <span className={`msc-call-icon ${activeMeta?.tone || 'is-pending'}`}>
-                    <PhoneCall size={18} />
-                  </span>
-                  <div className="msc-call-head-text">
-                    <span className="msc-kicker">Call via Mobile SIM</span>
-                    <h3 id="msc-popup-title">{activeTitleName}</h3>
-                    {activeSubtitlePhone ? (
-                      <span className="msc-call-phone">{activeSubtitlePhone}</span>
+                <div className="msc-call-hero">
+                  <div className="msc-incall-top">
+                    <span
+                      className="msc-incall-sim-pill"
+                      title={`${requestSimText} — Mobile SIM`}
+                    >
+                      <Smartphone size={13} />
+                      <span>{activeSimLabel} • Mobile SIM</span>
+                    </span>
+                  </div>
+                  <div
+                    className={`msc-incall-avatar ${
+                      activeMeta?.tone || 'is-pending'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {activeInitials}
+                  </div>
+                  <h3 id="msc-popup-title" className="msc-incall-name">
+                    {activeTitleName}
+                  </h3>
+                  {activeSubtitlePhone ? (
+                    <span className="msc-incall-phone">
+                      {activeSubtitlePhone}
+                    </span>
+                  ) : null}
+                  <div className="msc-incall-status-pill" role="status">
+                    <span
+                      className={`msc-incall-status-dot ${
+                        activeMeta?.tone || 'is-pending'
+                      }`}
+                    />
+                    <span>{activeStatusLabel}</span>
+                    {showDuration ? (
+                      <>
+                        <span className="msc-incall-divider" />
+                        <span className="msc-incall-duration">
+                          {formatDuration(displayDurationSeconds)}
+                        </span>
+                      </>
                     ) : null}
                   </div>
-                </div>
-
-                <div className="msc-status-block">
-            <div className="msc-status-line">
-              <span className={`msc-status-badge ${activeMeta?.tone || 'is-pending'}`}>
-                {activeStatusLabel}
-              </span>
-              {showDuration ? (
-                <span className="msc-duration">
-                  <Clock size={14} />
-                  {activeTerminal ? 'Talk time ' : ''}
-                  {formatDuration(displayDurationSeconds)}
-                </span>
-              ) : null}
-            </div>
-            {activeMeta?.description ? (
-              <p className="msc-status-desc">{activeMeta.description}</p>
-            ) : null}
-
-            {showFailurePanel ? (
-              <div
-                className={`msc-failure-panel ${
-                  activeStatus === 'CANCELLED' ? 'is-neutral' : ''
-                }`}
-              >
-                <AlertCircle size={16} />
-                <div>
-                  {activeFailureCode ? (
-                    <span className="msc-failure-code">{activeFailureCode}</span>
+                  {activeMeta?.description ? (
+                    <p className="msc-status-desc">{activeMeta.description}</p>
                   ) : null}
-                  {activeRequest.failure_message ? (
-                    <p>{activeRequest.failure_message}</p>
-                  ) : null}
-                  {activeFailureGuidance ? (
-                    <p className="msc-guidance">{activeFailureGuidance}</p>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
-          </div>
 
-          <div className="msc-details">
-            <DetailRow
-              label="Employee"
-              value={activeRequest.employee_name || '—'}
-            />
-            <DetailRow
-              label="Calling method"
-              value={
-                activeRequest.calling_method_label || 'Call via Mobile SIM'
-              }
-              sub={activeRequest.call_origin || 'Web to Mobile SIM'}
-            />
-            <DetailRow
-              label="Registered device"
-              value={
-                activeRequest.device_label ||
-                activeRequest.device_id ||
-                '—'
-              }
-              sub={activeRequest.device_id || null}
-            />
-            <DetailRow
-              label="Office SIM"
-              value={requestSimText}
-            />
-          </div>
-
-          {historyEntries.length > 0 ? (
-            <details className="msc-history">
-              <summary>
-                Status history ({historyEntries.length})
-                <ChevronDown size={14} />
-              </summary>
-              <ul>
-                {historyEntries.map((entry, index) => {
-                  const entryStatus = String(entry?.status || '').toUpperCase();
-                  const entryLabel =
-                    entry?.label ||
-                    STATUS_META[entryStatus]?.label ||
-                    entryStatus.replace(/_/g, ' ');
-                  return (
-                    <li
-                      key={`${entryStatus}-${entry?.at || index}-${index}`}
-                      className="msc-history-item"
+                  {showFailurePanel ? (
+                    <div
+                      className={`msc-failure-panel ${
+                        activeStatus === 'CANCELLED' ? 'is-neutral' : ''
+                      }`}
                     >
-                      <span className="msc-history-dot" />
-                      <span className="msc-history-label">
-                        {entryLabel}
-                        {entry?.failure_code ? (
-                          <code>{entry.failure_code}</code>
+                      <AlertCircle size={16} />
+                      <div>
+                        {activeFailureCode ? (
+                          <span className="msc-failure-code">
+                            {activeFailureCode}
+                          </span>
                         ) : null}
+                        {activeRequest.failure_message ? (
+                          <p>{activeRequest.failure_message}</p>
+                        ) : null}
+                        {activeFailureGuidance ? (
+                          <p className="msc-guidance">{activeFailureGuidance}</p>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="msc-incall-controls">
+                  {activeRequest.can_cancel ? (
+                    <button
+                      type="button"
+                      className="msc-btn-danger msc-incall-cancel-btn"
+                      onClick={handleCancelRequest}
+                      disabled={cancelling}
+                    >
+                      {cancelling ? (
+                        <>
+                          <Loader2 size={15} className="msc-spin" />{' '}
+                          Cancelling…
+                        </>
+                      ) : (
+                        <>
+                          <PhoneOff size={15} /> Cancel request
+                        </>
+                      )}
+                    </button>
+                  ) : null}
+
+                  {activeRequest.can_end_call ? (
+                    <button
+                      type="button"
+                      className={`msc-incall-end-btn ${
+                        endRequested && !activeTerminal ? 'is-pending' : ''
+                      }`}
+                      onClick={handleEndCall}
+                      disabled={ending || (endRequested && !activeTerminal)}
+                    >
+                      {ending ? (
+                        <>
+                          <Loader2 size={16} className="msc-spin" /> Sending
+                          end call request…
+                        </>
+                      ) : endRequested && !activeTerminal ? (
+                        <>
+                          <Clock size={16} /> End Call requested — waiting for
+                          phone
+                        </>
+                      ) : (
+                        <>
+                          <PhoneOff size={16} /> End Call
+                        </>
+                      )}
+                    </button>
+                  ) : null}
+
+                  {!activeTerminal &&
+                  ['DIALLING', 'CONNECTED'].includes(activeStatus) &&
+                  !activeRequest.can_end_call ? (
+                    <span className="msc-end-note">
+                      End Call is not available from the web on this Android
+                      device — end the call on the phone.
+                    </span>
+                  ) : null}
+
+                  {activeTerminal && activeRequest.call_log_id ? (
+                    <button
+                      type="button"
+                      className="msc-btn-secondary"
+                      onClick={() => {
+                        closePopup();
+                        navigate('/communication/calls');
+                      }}
+                    >
+                      View Call Logs
+                    </button>
+                  ) : null}
+                </div>
+
+                {actionError ? (
+                  <div className="msc-alert is-error msc-inline-alert">
+                    <AlertCircle size={15} />
+                    <span>{actionError}</span>
+                  </div>
+                ) : null}
+                {actionMessage ? (
+                  <div className="msc-alert is-success msc-inline-alert">
+                    <CheckCircle2 size={15} />
+                    <span>{actionMessage}</span>
+                  </div>
+                ) : null}
+
+                {endRequested && !activeTerminal ? (
+                  <p className="msc-hint msc-end-hint">
+                    End Call was requested from the web. This screen changes to
+                    Call ended only after the Android phone confirms the call
+                    actually ended. If the call stays active, end it on the
+                    phone.
+                  </p>
+                ) : null}
+
+                {showTeamHandoff ? (
+                  <section
+                    className="msc-incall-handoff"
+                    aria-label="Team callback handoff"
+                  >
+                    <div className="msc-incall-handoff-head">
+                      <span className="msc-incall-handoff-title">
+                        <Users size={15} /> Hand off callback to a teammate
                       </span>
-                      <span className="msc-history-time">
-                        {formatServerTime(entry?.at)}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </details>
-          ) : null}
+                      <button
+                        type="button"
+                        className="msc-incall-handoff-toggle"
+                        onClick={toggleHandoffPanel}
+                        aria-expanded={handoffOpen}
+                      >
+                        {handoffOpen ? 'Hide' : 'Choose teammate'}
+                      </button>
+                    </div>
+                    <p className="msc-incall-handoff-note">
+                      Callback handoff only: live cellular call audio cannot be
+                      transferred between Android phones. The selected teammate
+                      places a new outbound call to{' '}
+                      <strong>{activeTitleName}</strong> from their own
+                      registered Android phone and Office SIM. Your current call
+                      is not transferred.
+                    </p>
+                    {!handoffOpen && handoffMessage ? (
+                      <div className="msc-alert is-success">
+                        <CheckCircle2 size={15} />
+                        <span>{handoffMessage}</span>
+                      </div>
+                    ) : null}
 
-          {actionError ? (
-            <div className="msc-alert is-error msc-inline-alert">
-              <AlertCircle size={15} />
-              <span>{actionError}</span>
-            </div>
-          ) : null}
-          {actionMessage ? (
-            <div className="msc-alert is-success msc-inline-alert">
-              <CheckCircle2 size={15} />
-              <span>{actionMessage}</span>
-            </div>
-          ) : null}
+                    {handoffOpen ? (
+                      <div className="msc-incall-handoff-body">
+                        {handoffError ? (
+                          <div className="msc-alert is-error">
+                            <AlertCircle size={15} />
+                            <span>{handoffError}</span>
+                          </div>
+                        ) : null}
+                        {handoffMessage ? (
+                          <div className="msc-alert is-success">
+                            <CheckCircle2 size={15} />
+                            <span>{handoffMessage}</span>
+                          </div>
+                        ) : null}
 
-          <div className="msc-popup-actions">
-            {activeRequest.can_cancel ? (
-              <button
-                type="button"
-                className="msc-btn-danger"
-                onClick={handleCancelRequest}
-                disabled={cancelling}
-              >
-                {cancelling ? (
-                  <>
-                    <Loader2 size={15} className="msc-spin" /> Cancelling…
-                  </>
-                ) : (
-                  <>
-                    <PhoneOff size={15} /> Cancel request
-                  </>
-                )}
-              </button>
-            ) : null}
+                        {teamTargetsLoading ? (
+                          <div className="msc-incall-handoff-loading">
+                            <Loader2 size={15} className="msc-spin" />
+                            <span>
+                              Checking eligible teammates and their registered
+                              Android devices…
+                            </span>
+                          </div>
+                        ) : teamTargetsError ? (
+                          <>
+                            <div className="msc-alert is-error">
+                              <AlertCircle size={15} />
+                              <span>{teamTargetsError}</span>
+                            </div>
+                            <div className="msc-incall-handoff-actions">
+                              <button
+                                type="button"
+                                className="msc-btn-secondary msc-btn-sm"
+                                onClick={loadTeamTargets}
+                              >
+                                <RefreshCw size={14} /> Retry teammate check
+                              </button>
+                            </div>
+                          </>
+                        ) : teamTargets.length === 0 ? (
+                          <p className="msc-incall-handoff-empty">
+                            No eligible teammate with an online, registered
+                            Android device is available right now. Inactive
+                            accounts, offline devices and phones already on a
+                            call are excluded.
+                          </p>
+                        ) : (
+                          <>
+                            <label className="msc-handoff-field">
+                              Teammate
+                              <select
+                                value={handoffTargetId}
+                                onChange={(event) => {
+                                  setHandoffTargetId(event.target.value);
+                                  setHandoffError(null);
+                                  setHandoffMessage('');
+                                  handoffAttemptRef.current = null;
+                                }}
+                                disabled={handoffSending}
+                              >
+                                <option value="">
+                                  Select an eligible teammate…
+                                </option>
+                                {teamTargets.map((target) => (
+                                  <option
+                                    key={target.employee_id}
+                                    value={String(target.employee_id)}
+                                  >
+                                    {target.name}
+                                    {target.role ? ` · ${target.role}` : ''}
+                                    {target.department
+                                      ? ` · ${target.department}`
+                                      : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
 
-            {activeRequest.can_end_call ? (
-              <button
-                type="button"
-                className="msc-btn-danger"
-                onClick={handleEndCall}
-                disabled={ending}
-              >
-                {ending ? (
-                  <>
-                    <Loader2 size={15} className="msc-spin" /> Sending end
-                    command…
-                  </>
-                ) : (
-                  <>
-                    <PhoneOff size={15} />{' '}
-                    {endDispatched ? 'End Call (sent)' : 'End Call'}
-                  </>
-                )}
-              </button>
-            ) : null}
+                            {selectedTeamTarget ? (
+                              <div className="msc-handoff-target-meta">
+                                <span className="msc-handoff-chip">
+                                  <Smartphone size={12} />{' '}
+                                  {selectedTeamTarget.device?.device_label ||
+                                    selectedTeamTarget.device?.model ||
+                                    selectedTeamTarget.device?.device_id}
+                                </span>
+                                <span
+                                  className={`msc-handoff-chip ${
+                                    selectedTeamTarget.device?.online
+                                      ? 'is-ok'
+                                      : 'is-warn'
+                                  }`}
+                                >
+                                  {selectedTeamTarget.device?.online
+                                    ? 'Device online'
+                                    : 'Device offline'}
+                                </span>
+                                {selectedTeamTarget.device
+                                  ?.background_polling ? (
+                                  <span className="msc-handoff-chip">
+                                    Background polling
+                                  </span>
+                                ) : null}
+                                {selectedTeamTarget.device?.can_end_call ? (
+                                  <span className="msc-handoff-chip">
+                                    Web End Call supported
+                                  </span>
+                                ) : null}
+                              </div>
+                            ) : null}
 
-            {!activeTerminal &&
-            ['DIALLING', 'CONNECTED'].includes(activeStatus) &&
-            !activeRequest.can_end_call ? (
-              <span className="msc-end-note">
-                End Call is not available from the web on this Android device —
-                end the call on the phone.
-              </span>
-            ) : null}
+                            <label className="msc-handoff-field">
+                              Handoff note (optional)
+                              <textarea
+                                rows={2}
+                                value={handoffNote}
+                                onChange={(event) =>
+                                  setHandoffNote(event.target.value)
+                                }
+                                disabled={handoffSending}
+                                placeholder="Context for the callback, e.g. customer asked to be called after 5 PM…"
+                              />
+                            </label>
 
-            {activeTerminal && activeRequest.call_log_id ? (
-              <button
-                type="button"
-                className="msc-btn-secondary"
-                onClick={() => {
-                  closePopup();
-                  navigate('/communication/calls');
-                }}
-              >
-                View Call Logs
-              </button>
-            ) : null}
-          </div>
+                            <div className="msc-incall-handoff-actions">
+                              <button
+                                type="button"
+                                className="msc-handoff-submit"
+                                onClick={handleSendHandoff}
+                                disabled={!handoffTargetId || handoffSending}
+                              >
+                                {handoffSending ? (
+                                  <>
+                                    <Loader2 size={15} className="msc-spin" />{' '}
+                                    Sending callback handoff…
+                                  </>
+                                ) : (
+                                  <>
+                                    <PhoneForwarded size={15} /> Send callback
+                                    handoff
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ) : null}
+                  </section>
+                ) : null}
 
-          {endDispatched && !activeTerminal ? (
-            <p className="msc-hint msc-end-hint">
-              End-call command sent to the device. The call is marked ended only
-              after the phone confirms it.
-            </p>
-          ) : null}
+                <div className="msc-details">
+                  <DetailRow
+                    label="Employee"
+                    value={activeRequest.employee_name || '—'}
+                  />
+                  <DetailRow
+                    label="Calling method"
+                    value={
+                      activeRequest.calling_method_label ||
+                      'Call via Mobile SIM'
+                    }
+                    sub={activeRequest.call_origin || 'Web to Mobile SIM'}
+                  />
+                  <DetailRow
+                    label="Registered device"
+                    value={
+                      activeRequest.device_label ||
+                      activeRequest.device_id ||
+                      '—'
+                    }
+                    sub={activeRequest.device_id || null}
+                  />
+                  <DetailRow label="Office SIM" value={requestSimText} />
+                </div>
+
+                {historyEntries.length > 0 ? (
+                  <details className="msc-history">
+                    <summary>
+                      Status history ({historyEntries.length})
+                      <ChevronDown size={14} />
+                    </summary>
+                    <ul>
+                      {historyEntries.map((entry, index) => {
+                        const entryStatus = String(
+                          entry?.status || ''
+                        ).toUpperCase();
+                        const entryLabel =
+                          entry?.label ||
+                          STATUS_META[entryStatus]?.label ||
+                          entryStatus.replace(/_/g, ' ');
+                        return (
+                          <li
+                            key={`${entryStatus}-${entry?.at || index}-${index}`}
+                            className="msc-history-item"
+                          >
+                            <span className="msc-history-dot" />
+                            <span className="msc-history-label">
+                              {entryLabel}
+                              {entry?.failure_code ? (
+                                <code>{entry.failure_code}</code>
+                              ) : null}
+                            </span>
+                            <span className="msc-history-time">
+                              {formatServerTime(entry?.at)}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
+                ) : null}
 
           <section className="msc-section">
             <label className="msc-section-title" htmlFor="msc-call-notes">

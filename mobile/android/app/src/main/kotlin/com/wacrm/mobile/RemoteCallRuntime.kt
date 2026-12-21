@@ -6,7 +6,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Process-level coordinator for remote call requests.
@@ -198,7 +201,7 @@ object RemoteCallRuntime {
         when (type) {
             "MOBILE_CALL_REQUEST" -> handleIncomingRequest(app, sto, requestId, data)
             "MOBILE_CALL_CANCEL" -> handleCancelHint(app, sto, requestId)
-            "MOBILE_CALL_END" -> handleEndHint(app, requestId)
+            "MOBILE_CALL_END" -> handleEndRequest(app, requestId)
             else -> Unit
         }
     }
@@ -309,12 +312,68 @@ object RemoteCallRuntime {
         emitOnMain("onRemoteCallCancel", mapOf("request_id" to requestId))
     }
 
-    private fun handleEndHint(context: Context, requestId: String) {
+    /**
+     * Inspects the active request from an authenticated polling heartbeat.
+     * When the web queued an End Call for this polling-only device, the
+     * request's `end_requested` flag instructs the phone to invoke
+     * TelecomManager exactly once and confirm the real outcome to the server.
+     */
+    fun handlePolledActiveRequest(context: Context, activeRequest: JSONObject?) {
+        if (activeRequest == null) return
+        val requestId = activeRequest.optString("request_id").trim()
         if (requestId.isEmpty()) return
-        emitOnMain("onRemoteCallEnd", mapOf("request_id" to requestId))
-        mainHandler.post {
-            MobileSimCallManager.activeInstance?.endActiveCall(requestId)
+        val status = activeRequest.optString("status").trim().uppercase()
+        if (status in terminalStatuses) return
+        val endRequested =
+            activeRequest.optBoolean("end_requested", false) ||
+                activeRequest.optBoolean("end_command_dispatched", false)
+        if (!endRequested) return
+        handleEndRequest(context, requestId)
+    }
+
+    /**
+     * Ends the tracked remote call once per request id. The persistent claim
+     * prevents repeated TelecomManager.endCall() calls from polling ticks or
+     * duplicate FCM/foreground end hints. The claim is only persisted after
+     * `endActiveCall` actually accepted the end, so a background poll while
+     * the UI/manager is detached does not swallow the request; the next
+     * heartbeat or foreground poll retries it. Returns true only when the
+     * id was handed to Telecom (now or previously).
+     */
+    fun handleEndRequest(context: Context, requestId: String): Boolean {
+        val cleanId = requestId.trim()
+        if (cleanId.isEmpty()) return false
+        init(context)
+        val sto = getStore(context)
+        if (sto.isEndRequestClaimed(cleanId)) return true
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return executeEndRequest(sto, cleanId)
         }
+        val latch = CountDownLatch(1)
+        val accepted = AtomicBoolean(false)
+        mainHandler.post {
+            try {
+                accepted.set(executeEndRequest(sto, cleanId))
+            } finally {
+                latch.countDown()
+            }
+        }
+        return try {
+            latch.await(3, TimeUnit.SECONDS) && accepted.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
+    private fun executeEndRequest(sto: RemoteCallStore, requestId: String): Boolean {
+        if (sto.isEndRequestClaimed(requestId)) return true
+        val manager = MobileSimCallManager.activeInstance
+        val accepted = manager != null && manager.endActiveCall(requestId)
+        if (!accepted) return false
+        sto.claimEndRequest(requestId)
+        emitOnMain("onRemoteCallEnd", mapOf("request_id" to requestId))
+        return true
     }
 
     fun handleTokenRefresh(context: Context, token: String) {

@@ -189,6 +189,29 @@ class RemoteCallStore(context: Context) {
         cancelled.has(requestId)
     }
 
+    /**
+     * Claims an end-call request for [requestId] exactly once across polling
+     * ticks and app restarts, so TelecomManager.endCall() is not repeated
+     * every few seconds while the backend waits for device confirmation.
+     */
+    fun claimEndRequest(requestId: String): Boolean = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        val claims = readJsonObject(KEY_ENDED_REQUESTS)
+        pruneOldEntries(claims, now)
+        if (claims.has(requestId)) return@synchronized false
+        claims.put(requestId, now)
+        writeJsonObject(KEY_ENDED_REQUESTS, claims)
+        true
+    }
+
+    /** True only after an end request was successfully handed to Telecom. */
+    fun isEndRequestClaimed(requestId: String): Boolean = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        val claims = readJsonObject(KEY_ENDED_REQUESTS)
+        pruneOldEntries(claims, now)
+        claims.has(requestId)
+    }
+
     // ------------------------------------------------------------------
     // Notification Tap-to-Call launches
     // ------------------------------------------------------------------
@@ -291,6 +314,7 @@ class RemoteCallStore(context: Context) {
         private const val KEY_PENDING_REQUESTS = "pending_requests"
         private const val KEY_CLAIMED_REQUESTS = "claimed_requests"
         private const val KEY_CANCELLED_REQUESTS = "cancelled_requests"
+        private const val KEY_ENDED_REQUESTS = "end_requests_claimed"
         private const val KEY_PENDING_LAUNCH_IDS = "pending_launch_ids"
         private const val DEDUPE_RETENTION_MS = 24 * 60 * 60 * 1000L
     }

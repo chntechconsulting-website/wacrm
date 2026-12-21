@@ -169,6 +169,7 @@ def serialize_request(request: MobileCallRequest) -> Dict[str, Any]:
     status = str(request.status or "").upper()
     can_cancel = status in PRE_DIAL_STATUSES
     can_end = bool(request.device_can_end_call) and status in DIAL_ACTIVE_STATUSES
+    end_requested = request.end_requested_at is not None
     return {
         "id": request.id,
         "request_id": request.request_id,
@@ -221,7 +222,9 @@ def serialize_request(request: MobileCallRequest) -> Dict[str, Any]:
         "native_call_reference": request.native_call_reference,
         "can_cancel": can_cancel,
         "can_end_call": can_end,
-        "end_command_dispatched": False,
+        "end_requested": end_requested,
+        "end_requested_at": request.end_requested_at,
+        "end_command_dispatched": end_requested,
         "expires_at": request.expires_at,
         "expires_at_ms": (
             int(

@@ -184,7 +184,19 @@ class RemoteCallPollingService : Service() {
                 requestStop()
                 return
             }
-            val pending = json.optJSONArray("pending_requests") ?: return
+            val pending = json.optJSONArray("pending_requests")
+            // An end request queued from the web while the app is backgrounded
+            // arrives on the active request of this heartbeat, not as a pending
+            // pre-dial request. Handle it before pending requests so a terminal
+            // active request is never confused with a dialable item.
+            try {
+                RemoteCallRuntime.handlePolledActiveRequest(
+                    app,
+                    json.optJSONObject("active_request"),
+                )
+            } catch (_: Exception) {
+            }
+            if (pending == null) return
             for (index in 0 until pending.length()) {
                 if (!isRunning) break
                 val request = pending.optJSONObject(index) ?: continue

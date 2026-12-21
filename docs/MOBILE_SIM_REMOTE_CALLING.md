@@ -30,8 +30,10 @@ Web CRM (chooser + live popup)
   locked. The backend queues requests for the device's next heartbeat and the
   native coordinator applies the same foreground auto-dial / background
   Tap-to-Call routing and dedupe claims as FCM. Requests include `expires_at_ms`
-  in the heartbeat response. Web **End Call** stays unavailable in polling mode
-  because it requires live FCM delivery.
+  in the heartbeat response. Web **End Call** also works in polling mode: the
+  backend marks the active request with `end_requested` and the polling
+  heartbeat delivers it to the phone once; the call is marked ended only after
+  the phone confirms it.
 
 Existing **Call via DooCTI** calling, ordinary mobile SIM calling, incoming call
 tracking, call logs, notes/follow-ups, and the existing recording import
@@ -123,8 +125,10 @@ deadline. Types:
   Office SIM snapshot, request status and `expires_at_ms`.
 - `MOBILE_CALL_CANCEL` — sent only while the request is still pre-dial.
 - `MOBILE_CALL_END` — sent only when the registered device advertised
-  `can_end_call`, the request is `DIALLING`/`CONNECTED`, and FCM delivery is
-  ready (End Call is not dispatched in polling fallback mode).
+  `can_end_call` and the request is `DIALLING`/`CONNECTED`. When FCM delivery is
+  not usable (no token, push disabled, server FCM unconfigured or send failure),
+  a polling-capable device receives End Call through the heartbeat's
+  `active_request` instead.
 
 FCM acceptance never marks a call as received, connected, ended, or failed on
 its own; those states require authenticated mobile/Android callbacks.
@@ -189,11 +193,18 @@ device belongs to the authenticated employee.
 | `GET` | `/requests` | List requests (filters include active-only) for recovery after refresh. |
 | `GET` | `/requests/{request_id}` | Fetch one owned request (polling fallback). |
 | `POST` | `/requests/{request_id}/cancel` | Cancel only while pre-dial; sends best-effort `MOBILE_CALL_CANCEL`. |
-| `POST` | `/requests/{request_id}/end` | Request end of a live call only when device supports it; dispatches `MOBILE_CALL_END`, never marks the call ended itself. |
+| `POST` | `/requests/{request_id}/end` | Request end of a live call only when the device supports it; dispatches `MOBILE_CALL_END` or, for polling-capable devices, queues `end_requested` on the active request. Idempotent while waiting for phone confirmation; never marks the call ended itself. |
+| `GET` | `/team-targets` | List in-scope teammates with an eligible online registered Android device for callback handoff. Excludes self, inactive employees/users, missing/offline/ineligible devices, conflicts and busy devices. Admin → all active employees; managers (`SALES_MANAGER`, `SUPPORT_MANAGER`, `BD_MANAGER`) → own reporting team; other roles → same normalized department. |
+| `POST` | `/requests/{request_id}/forward` | Create a **callback handoff** for a teammate (`handoff_mode=CALLBACK_HANDOFF`, `live_audio_transfer=false`) as a new request; copies customer/context and handoff note, audits `MOBILE_CALL_FORWARDED` on the source and `MOBILE_CALL_REQUESTED` on the new request. Optional `new_request_id` makes retries idempotent. Validates ownership, lead access, target scope/active/device/eligibility (403 out-of-scope, 409 self/unavailable, 404 missing). |
 | `POST` | `/requests/{request_id}/interaction` | Save call notes and/or schedule a follow-up on the resulting/lead context. |
 | `POST` | `/requests/{request_id}/received` | Active device acknowledges receipt or reports Tap-to-Call fallback (`WAITING_CONFIRMATION`). |
 | `POST` | `/requests/{request_id}/status` | Authorise `DIALLING` (validated Office SIM + attempt ID) or record Android-call-log-evidenced `CONNECTED`. |
 | `POST` | `/requests/{request_id}/result` | Finalize with Android-confirmed outcome, duration, timestamps and SIM snapshot; writes the call log idempotently. |
+
+Team forwarding is a **callback handoff**, not live audio transfer: Android/GSM
+does not expose an API to move an active cellular call's audio to another
+phone. `/forward` creates a new request for the teammate, whose own registered
+phone dials the customer from its Office SIM.
 
 Real-time web statuses are published over the existing authenticated
 `/ws/notifications` socket as:
@@ -232,13 +243,25 @@ and finalization.
 - Before creating a request, the widget checks `/context` and clearly explains
   blockers such as no registered device, revoked device, missing consent, push
   disabled, offline device, missing/unverified Office SIM, or an FCM problem.
-- The live popup shows customer name/number, employee name, calling method,
-  registered device, Office SIM, current confirmed status, status history,
-  confirmed duration when available, and clear failure guidance.
+- While a request/call is active, the popup switches to a dark in-call layout
+  matching the Android app (SIM pill, contact initials/name/number, real status
+  and duration, actual controls). It shows customer name/number, employee name,
+  calling method, registered device, Office SIM, current confirmed status,
+  status history, confirmed duration when available, and clear failure
+  guidance.
 - **Cancel** is available only while the request is pre-dial.
 - **End Call** is shown only when the device reported `can_end_call` and the
-  call is `DIALLING`/`CONNECTED`; dispatching the command shows a notice and
-  does not locally fake `CALL_ENDED`.
+  call is `DIALLING`/`CONNECTED`. Dispatching the command shows "End Call
+  requested — waiting for phone" and does not locally fake `CALL_ENDED`; the
+  screen updates only after the Android phone confirms the real result. This
+  includes tokenless polling devices (request queued via heartbeat) and falls
+  back to polling when FCM delivery fails. Devices that do not support End Call
+  show an honest note to end the call on the phone.
+- **Team callback handoff** is available while `DIALLING`/`CONNECTED`. The user
+  picks an eligible in-scope teammate and optional note; the UI explicitly
+  states that live call audio is not transferred and that the teammate will
+  place a new callback from their own registered Android phone. Network retries
+  reuse the same `new_request_id` so a handoff is not duplicated.
 - Notes and follow-up scheduling reuse existing call-note/follow-up APIs. A
   **View Call Logs** link opens the existing call history page, where the
   remote call appears once with source `Web to Mobile SIM`.
@@ -290,7 +313,7 @@ Declared in `mobile/android/app/src/main/AndroidManifest.xml`:
 | `READ_PHONE_NUMBERS` | Optional display/verification of SIM numbers on Android 8+. |
 | `READ_MEDIA_AUDIO` (Android 13+) / `READ_EXTERNAL_STORAGE` (≤ Android 12) | Optional: import recordings already produced by the OEM dialer/recorder through the existing recording pipeline. WACRM never records calls itself. |
 | `POST_NOTIFICATIONS` (Android 13+) | High-priority Tap-to-Call fallback notification and cancellation action. |
-| `ANSWER_PHONE_CALLS` (Android 9+) | Optional: enables the web **End Call** command via `TelecomManager.endCall()` where the OS/OEM allows it. Without it (or in polling mode) the app reports `can_end_call=false` and hides End Call. |
+| `ANSWER_PHONE_CALLS` (Android 9+) | Optional: enables the web **End Call** command via `TelecomManager.endCall()` where the OS/OEM allows it. Without it the app reports `can_end_call=false` and hides End Call. |
 | `FOREGROUND_SERVICE` | Required for the tokenless background polling fallback foreground service (Android 9+). |
 | `FOREGROUND_SERVICE_DATA_SYNC` | Required on Android 14+ for the polling fallback's `dataSync` foreground service type. |
 | `WAKE_LOCK` | Lets the polling service hold a partial wake lock so heartbeats continue briefly while the screen is off/locked. |
@@ -347,14 +370,24 @@ switching SIMs.
      duration.
 
 3. **End Call availability**
-   - Web End Call is sent only when the device reported `can_end_call` (API 28+
-     and `ANSWER_PHONE_CALLS` granted), the request is `DIALLING`/`CONNECTED`,
-     and FCM delivery is ready. In polling fallback mode End Call is
-     intentionally unavailable and the settings screen/web capability reports
-     `device_can_end_call=false`; end the call on the phone.
-   - Some OEMs still reject `TelecomManager.endCall()`; the UI only dispatches
-     the command and waits for the real mobile result. The final status is
-     never faked from FCM acceptance.
+   - Web End Call is available only when the device reported `can_end_call`
+     (API 28+ and `ANSWER_PHONE_CALLS` granted) and the request is
+     `DIALLING`/`CONNECTED`. The backend dispatches `MOBILE_CALL_END` over FCM
+     when delivery is ready. For polling-capable devices (including when the
+     FCM token/push is invalid, the server FCM sender is unconfigured, or the
+     FCM send fails) the backend marks the request `end_requested` and the next
+     authenticated heartbeat carries the active request with
+     `end_requested=true` (audited `MOBILE_CALL_END_REQUESTED`; repeat `/end`
+     calls are idempotent). Invalid tokens are cleared and audited as
+     `MOBILE_DEVICE_TOKEN_INVALID`.
+   - The Android runtime calls `TelecomManager.endCall()` only for the tracked
+     live call and persists a one-time claim (`end_requests_claimed`) only after
+     Telecom accepts the end; polling/heartbeat retries until then so a
+     background poll while the UI manager is detached is not swallowed. Some
+     OEMs still reject it; the UI/backend never fake `CALL_ENDED` and wait for
+     the real Android result. Foreground Flutter also handles the heartbeat
+     `active_request.end_requested` via `endRemoteCall` once per request id.
+     Non-polling devices keep the existing HTTP error behavior.
 
 4. **Office SIM enforcement**
    - The backend snapshots the configured Office SIM at request time; the app
@@ -412,8 +445,35 @@ switching SIMs.
      must be relaxed, and OEMs may still stop the service under extreme battery
      savers. The device is treated offline after
      `MOBILE_CALL_DEVICE_OFFLINE_SECONDS` without heartbeat.
-   - Web End Call (`MOBILE_CALL_END`) requires live FCM delivery, so
-     `device_can_end_call` is false in polling mode.
+   - Polling-capable devices advertise `can_end_call` when the Android device
+     supports `TelecomManager.endCall()`. A web `/end` marks `end_requested` on
+     the active request; `RemoteCallPollingService` handles
+     `active_request.end_requested` before pending requests, and
+     `RemoteCallRuntime` invokes `TelecomManager.endCall()` once per request id.
+     The web shows "End Call requested — waiting for phone" until the phone
+     confirms the real call result.
+
+9. **Team callback-handoff forwarding (not live audio transfer)**
+   - Android/GSM does not allow a live cellular call's audio to be transferred
+     between devices. "Forwarding" therefore creates a **callback handoff**: the
+     teammate receives a new `MobileCallRequest` for the same customer with the
+     source notes plus a `[CALLBACK_HANDOFF ...]` marker and explicit
+     "live audio not transferred" text. The teammate's own registered Android
+     phone dials the customer as a new outbound call from its Office SIM.
+   - The calling employee's current call is not transferred, muted, merged or
+     ended by a handoff. The response carries `handoff_mode=CALLBACK_HANDOFF`,
+     `live_audio_transfer=false`, `handoff_queued` and an honest message. If
+     dispatch fails, the new request is persisted as `CALL_FAILED` with
+     `handoff_queued=false` rather than claiming success.
+   - Target scope: Admin can hand off to all active employees; `SALES_MANAGER`,
+     `SUPPORT_MANAGER` and `BD_MANAGER` to their reporting team; other roles to
+     same normalized department peers. The caller themselves, inactive
+     employees/users, missing/offline/ineligible devices, conflicting active
+     calls and targets failing eligibility checks are excluded. Out-of-scope
+     targets return 403.
+   - Retrying with the same optional `new_request_id` returns the existing
+     handoff request without re-dispatching. Lead/customer access and source
+     request ownership are validated on every call.
 
 ---
 
@@ -588,8 +648,10 @@ polling fallback**.
 **NOT VERIFIED**
 
 - **Live FCM delivery, FCM cancel/end, and End Call via FCM** — requires a real
-  Firebase project, live service account, and `google-services.json`.
-  Polling mode intentionally disables web End Call.
+  Firebase project, live service account, and `google-services.json`. The
+  polling End Call fallback and team callback handoff added later are covered
+  by automated tests; live on-device polling End Call requires installing the
+  new APK (see the follow-up note below).
 - **Call recording import** — the app reported `recordingUrl=null` /
   `RECORDING_UNAVAILABLE` on this build/device and the UI showed pending /
   unavailable. Samsung's "Call recorded / Recording saved in internal storage"
@@ -620,10 +682,46 @@ polling fallback**.
 3. Repeat with app backgrounded, then locked: confirm Tap-to-Call notification,
    no automatic dial until tapped, notification expiry/cancel works.
 4. Repeat after applying OEM battery/autostart settings and after reboot.
-5. Test cancel while pending, End Call (only when capability shown; requires
-   FCM), notes/follow-up, call log link, and recording availability.
+5. Test cancel while pending, End Call (only when capability shown — in polling
+   mode this uses queued heartbeat `end_requested`), team callback handoff,
+   notes/follow-up, call log link, and recording availability.
 6. Test failure cases: device offline/airplane mode, revoked/logged-out device,
    unconfigured/mismatched Office SIM, device on another call, denied
    permissions, notification channel disabled, expired request (wait past TTL),
    invalid number.
 7. Verify logout/revoke invalidates the device and stale pushes do not dial.
+
+### Follow-up implementation: dark in-call UI, polling End Call, callback handoff
+
+Changes added after the verification run above:
+
+- **Backend** (`backend/routers/mobile_call_requests.py`,
+  `backend/services/mobile_call_service.py`, `backend/schemas/mobile_call.py`):
+  polling-capable devices now advertise `can_end_call`; `/end` queues
+  `end_requested_at` on the active request when FCM is unavailable or fails
+  (invalid tokens cleared + audited) and returns `end_command_dispatched=true`
+  without faking a terminal status; repeat `/end` is idempotent. Added
+  `/team-targets` and `/requests/{request_id}/forward` for scoped callback
+  handoff with optional `new_request_id` idempotency.
+- **Android/Flutter**: `RemoteCallRuntime.handleEndRequest` runs on the main
+  thread, calls `MobileSimCallManager.endActiveCall`, and persists
+  `RemoteCallStore.claimEndRequest` only after Telecom accepts the end (so
+  failed/detached attempts retry); `RemoteCallPollingService` inspects
+  `active_request.end_requested` before pending requests,
+  `RemoteCallManager.endRemoteCall`, and `MobileRemoteCallService.heartbeatNow`
+  handles `end_requested` once per id (removing the Dart memo when native
+  reports not accepted).
+- **Web**: `MobileSimCallWidget` dark in-call screen (Flutter palette), honest
+  End Call pending state, team callback-handoff panel with retry-safe request
+  id reuse, and dark styling for notes/follow-up/details/history.
+- **Automated checks**: backend mobile-call test suite (46 tests, including
+  polling End Call, FCM-invalid-token fallback, team targets/forwarding),
+  Flutter analyze + `mobile_active_call_test.dart` + `in_call_screen_test.dart`,
+  `flutter build apk --debug`, frontend `npm run build`, scoped `oxlint`, and
+  53 frontend utility node tests passed.
+- **NOT VERIFIED yet**: live polling End Call on `RZ8W904AJHV` requires
+  installing the newly built APK (`mobile/build/app/outputs/flutter-apk/app-debug.apk`
+  was built but not installed); live callback handoff between two employees and
+  live production behavior are not verified until deployed/installed. Standard
+  Android/GSM APIs still cannot transfer live cellular audio; handoff remains a
+  new callback placed by the teammate's phone.

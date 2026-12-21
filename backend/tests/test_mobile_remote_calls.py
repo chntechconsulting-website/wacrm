@@ -358,6 +358,40 @@ class MobileRemoteCallTestCase(unittest.TestCase):
             .all()
         ]
 
+    def _register_employee_device(
+        self,
+        user,
+        employee,
+        device_id,
+        *,
+        polling=False,
+        **overrides,
+    ):
+        has_mapping = (
+            self.db.query(OfficeSimMapping)
+            .filter(OfficeSimMapping.employee_id == employee.id)
+            .first()
+        )
+        if has_mapping is None:
+            self._save_office_sim(employee.id)
+        previous = self.current_user
+        self._as(user)
+        try:
+            if polling:
+                response = self._register_polling_device(device_id, **overrides)
+            else:
+                response = self._register_device(device_id, **overrides)
+        finally:
+            self._as(previous)
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    def _link_manager(self, manager_user, manager_emp, report_user, report_emp):
+        report_user.reporting_manager_id = manager_user.id
+        report_emp.reporting_manager_id = manager_user.id
+        report_emp.manager_id = manager_emp.id
+        self.db.commit()
+
     # ------------------------------------------------------------------
     # Device registration / security
     # ------------------------------------------------------------------
@@ -740,7 +774,8 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         self.assertEqual(payload["status"], "SENDING")
         self.assertIsNone(payload["failure_code"])
         self.assertIsNone(payload["fcm_message_id"])
-        self.assertFalse(payload["device_can_end_call"])
+        self.assertTrue(payload["device_can_end_call"])
+        self.assertFalse(payload["end_requested"])
         self.assertEqual(len(self.fake_fcm.sent), 0)
         self.assertIn(
             "MOBILE_CALL_REQUEST_QUEUED_POLLING", self._audit_actions("req-poll-1")
@@ -929,6 +964,104 @@ class MobileRemoteCallTestCase(unittest.TestCase):
             "/api/mobile-calls/context", params={"lead_id": self.lead.id}
         )
         self.assertTrue(context.json()["eligible"], context.text)
+
+    def test_polling_device_end_call_queues_until_device_confirms(self):
+        self._register_polling_device("device-poll-end")
+        created = self._create_request(
+            request_id="req-poll-end", device_id="device-poll-end"
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertTrue(created.json()["device_can_end_call"])
+        self.assertFalse(created.json()["end_requested"])
+        self._received("req-poll-end", device_id="device-poll-end")
+        dialing = self._status(
+            "req-poll-end", "DIALLING", device_id="device-poll-end"
+        )
+        self.assertTrue(dialing.json()["accepted"], dialing.text)
+        self.assertTrue(dialing.json()["request"]["can_end_call"])
+        self.assertFalse(dialing.json()["request"]["end_requested"])
+
+        sent_before = len(self.fake_fcm.sent)
+        ended = self.client.post("/api/mobile-calls/requests/req-poll-end/end")
+        self.assertEqual(ended.status_code, 200, ended.text)
+        body = ended.json()
+        self.assertTrue(body["end_command_dispatched"])
+        self.assertTrue(body["request"]["end_requested"])
+        self.assertIsNotNone(body["request"]["end_requested_at"])
+        self.assertTrue(body["request"]["end_command_dispatched"])
+        self.assertEqual(body["request"]["status"], "DIALLING")
+        self.assertIn("queued", body["message"].lower())
+        self.assertEqual(len(self.fake_fcm.sent), sent_before)
+        first_requested_at = body["request"]["end_requested_at"]
+        self.assertIn(
+            "MOBILE_CALL_END_REQUESTED", self._audit_actions("req-poll-end")
+        )
+
+        again = self.client.post("/api/mobile-calls/requests/req-poll-end/end")
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual(again.json()["request"]["end_requested_at"], first_requested_at)
+        self.assertEqual(again.json()["request"]["status"], "DIALLING")
+        self.assertEqual(len(self.fake_fcm.sent), sent_before)
+
+        hb = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={"device_id": "device-poll-end", "call_state": "OFFHOOK"},
+        )
+        self.assertEqual(hb.status_code, 200, hb.text)
+        active = hb.json()["active_request"]
+        self.assertEqual(active["request_id"], "req-poll-end")
+        self.assertTrue(active["end_requested"])
+        self.assertTrue(active["end_command_dispatched"])
+        self.assertIsNotNone(active["end_requested_at"])
+        self.assertEqual(active["status"], "DIALLING")
+
+        result = self._result("req-poll-end", device_id="device-poll-end")
+        self.assertEqual(result.status_code, 200, result.text)
+        final = result.json()["request"]
+        self.assertEqual(final["status"], "CALL_ENDED")
+        self.assertTrue(final["end_requested"])
+
+    def test_polling_device_end_call_fcm_invalid_token_falls_back_to_polling(self):
+        self._register_polling_device(
+            "device-poll-end-fcm",
+            fcm_token="token-poll-end",
+            push_enabled=True,
+        )
+        created = self._create_request(
+            request_id="req-poll-end-fcm", device_id="device-poll-end-fcm"
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self._received("req-poll-end-fcm", device_id="device-poll-end-fcm")
+        dialing = self._status(
+            "req-poll-end-fcm", "DIALLING", device_id="device-poll-end-fcm"
+        )
+        self.assertTrue(dialing.json()["accepted"], dialing.text)
+        self.fake_fcm.result = FCMResult(
+            accepted=False,
+            error_code="UNREGISTERED",
+            error_message="not registered",
+            invalid_token=True,
+        )
+        ended = self.client.post(
+            "/api/mobile-calls/requests/req-poll-end-fcm/end"
+        )
+        self.assertEqual(ended.status_code, 200, ended.text)
+        body = ended.json()
+        self.assertTrue(body["end_command_dispatched"])
+        self.assertTrue(body["request"]["end_requested"])
+        self.assertEqual(body["request"]["status"], "DIALLING")
+        self.assertIn("queued", body["message"].lower())
+        self.assertEqual(self.fake_fcm.sent[-1]["data"]["type"], "MOBILE_CALL_END")
+        stored = self._device("device-poll-end-fcm")
+        self.assertIsNone(stored.fcm_token_encrypted)
+        self.assertFalse(stored.fcm_token_valid)
+        self.assertFalse(stored.push_enabled)
+        actions = self._audit_actions("req-poll-end-fcm")
+        self.assertIn("MOBILE_CALL_END_REQUESTED", actions)
+        self.assertIn(
+            "MOBILE_DEVICE_TOKEN_INVALID",
+            self._audit_actions("device-poll-end-fcm"),
+        )
 
     def test_tokenless_device_without_polling_capability_is_still_blocked(self):
         registered = self._register_device(
@@ -1496,6 +1629,308 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         self.assertIsNone(device.fcm_token_encrypted)
         self.assertFalse(device.fcm_token_valid)
         self.assertFalse(device.push_enabled)
+
+    # ------------------------------------------------------------------
+    # Team callback handoff (forwarding)
+    # ------------------------------------------------------------------
+    def test_team_targets_scope_for_admin_manager_and_department_peer(self):
+        support_mgr_user, support_mgr_emp = self._make_person(
+            "mrc_support_mgr", "SUPPORT_MANAGER", "SUPPORT", "+919000000010"
+        )
+        self._link_manager(
+            self.admin_user, self.admin_emp, support_mgr_user, support_mgr_emp
+        )
+        support_exec_user, support_exec_emp = self._make_person(
+            "mrc_support_exec", "SUPPORT_EXECUTIVE", "SUPPORT", "+919000000011"
+        )
+        self._link_manager(
+            support_mgr_user, support_mgr_emp, support_exec_user, support_exec_emp
+        )
+        self._register_employee_device(
+            support_mgr_user, support_mgr_emp, "device-support-mgr"
+        )
+        self._register_employee_device(
+            support_exec_user, support_exec_emp, "device-support-exec"
+        )
+        self._register_employee_device(self.sales_user, self.sales_emp, "device-sales")
+        self._register_employee_device(
+            self.admin_user, self.admin_emp, "device-admin-1"
+        )
+
+        admin_resp = self.client.get("/api/mobile-calls/team-targets")
+        self.assertEqual(admin_resp.status_code, 200, admin_resp.text)
+        admin_body = admin_resp.json()
+        self.assertEqual(admin_body["handoff_mode"], "CALLBACK_HANDOFF")
+        self.assertFalse(admin_body["live_audio_transfer"])
+        self.assertIn("audio", admin_body["message"].lower())
+        admin_ids = {t["employee_id"] for t in admin_body["targets"]}
+        self.assertEqual(
+            admin_ids,
+            {support_mgr_emp.id, support_exec_emp.id, self.sales_emp.id},
+        )
+        target = next(
+            t for t in admin_body["targets"] if t["employee_id"] == support_exec_emp.id
+        )
+        self.assertEqual(target["device"]["device_id"], "device-support-exec")
+        self.assertTrue(target["device"]["online"])
+
+        self._as(support_mgr_user)
+        mgr_resp = self.client.get("/api/mobile-calls/team-targets")
+        self.assertEqual(mgr_resp.status_code, 200, mgr_resp.text)
+        self.assertEqual(
+            {t["employee_id"] for t in mgr_resp.json()["targets"]},
+            {support_exec_emp.id},
+        )
+
+        self._as(support_exec_user)
+        exec_resp = self.client.get("/api/mobile-calls/team-targets")
+        self.assertEqual(exec_resp.status_code, 200, exec_resp.text)
+        self.assertEqual(
+            {t["employee_id"] for t in exec_resp.json()["targets"]},
+            {support_mgr_emp.id},
+        )
+
+    def test_team_targets_exclude_offline_inactive_and_unavailable(self):
+        support_mgr_user, support_mgr_emp = self._make_person(
+            "mrc_mgr_x", "SUPPORT_MANAGER", "SUPPORT", "+919000000020"
+        )
+        offline_user, offline_emp = self._make_person(
+            "mrc_offline", "SUPPORT_EXECUTIVE", "SUPPORT", "+919000000021"
+        )
+        inactive_user, inactive_emp = self._make_person(
+            "mrc_inactive", "SUPPORT_EXECUTIVE", "SUPPORT", "+919000000022"
+        )
+        disabled_user, disabled_emp = self._make_person(
+            "mrc_disabled", "SUPPORT_EXECUTIVE", "SUPPORT", "+919000000023"
+        )
+        self._register_employee_device(
+            support_mgr_user, support_mgr_emp, "device-mgr-x"
+        )
+        self._register_employee_device(
+            offline_user, offline_emp, "device-offline-x"
+        )
+        self._register_employee_device(
+            inactive_user, inactive_emp, "device-inactive-x"
+        )
+        self._register_employee_device(
+            disabled_user, disabled_emp, "device-disabled-x"
+        )
+        offline_device = self._device("device-offline-x")
+        offline_device.last_seen_at = get_ist_now() - timedelta(minutes=30)
+        self.db.query(Employee).filter(Employee.id == inactive_emp.id).update(
+            {Employee.status: "INACTIVE"}
+        )
+        self.db.query(User).filter(User.id == disabled_user.id).update(
+            {User.is_active: False}
+        )
+        self.db.commit()
+        self._as(self.admin_user)
+        response = self.client.get("/api/mobile-calls/team-targets")
+        self.assertEqual(response.status_code, 200, response.text)
+        ids = {t["employee_id"] for t in response.json()["targets"]}
+        self.assertEqual(ids, {support_mgr_emp.id})
+
+    def test_forward_creates_callback_handoff_with_provenance_and_idempotency(self):
+        target_user, target_emp = self._make_person(
+            "mrc_forward_target", "SUPPORT_EXECUTIVE", "SUPPORT", "+919000000030"
+        )
+        self._register_employee_device(
+            target_user, target_emp, "device-forward-target"
+        )
+        self._start_dialing_request("req-forward-src", notes="Discuss renewal")
+
+        sent_before = len(self.fake_fcm.sent)
+        response = self.client.post(
+            "/api/mobile-calls/requests/req-forward-src/forward",
+            json={
+                "target_employee_id": target_emp.id,
+                "new_request_id": "req-forward-new",
+                "notes": "Call back after 5 PM",
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        body = response.json()
+        self.assertEqual(body["handoff_mode"], "CALLBACK_HANDOFF")
+        self.assertFalse(body["live_audio_transfer"])
+        self.assertTrue(body["handoff_queued"])
+        self.assertEqual(body["target_employee_id"], target_emp.id)
+        self.assertEqual(body["target_employee_name"], target_emp.name)
+        self.assertIn("audio is not transferred", body["message"].lower())
+        new_req = body["request"]
+        self.assertEqual(new_req["request_id"], "req-forward-new")
+        self.assertEqual(new_req["employee_id"], target_emp.id)
+        self.assertEqual(new_req["user_id"], target_user.id)
+        self.assertEqual(new_req["employee_name"], target_emp.name)
+        self.assertEqual(new_req["device_id"], "device-forward-target")
+        self.assertEqual(new_req["lead_id"], self.lead.id)
+        self.assertEqual(new_req["customer_phone"], "9876543210")
+        self.assertEqual(new_req["customer_name"], "Alice Customer")
+        self.assertEqual(new_req["status"], "SENDING")
+        self.assertIn(
+            "[CALLBACK_HANDOFF source=req-forward-src from=mrc_admin]",
+            new_req["notes"],
+        )
+        self.assertIn("Discuss renewal", new_req["notes"])
+        self.assertIn("Call back after 5 PM", new_req["notes"])
+        self.assertEqual(body["source_request"]["request_id"], "req-forward-src")
+        self.assertEqual(body["source_request"]["status"], "DIALLING")
+
+        self.assertEqual(len(self.fake_fcm.sent), sent_before + 1)
+        forwarded_msg = self.fake_fcm.sent[-1]
+        self.assertEqual(forwarded_msg["token"], "fcm-token-device-forward-target")
+        self.assertEqual(forwarded_msg["data"]["type"], "MOBILE_CALL_REQUEST")
+        self.assertEqual(forwarded_msg["data"]["request_id"], "req-forward-new")
+        self.assertEqual(forwarded_msg["data"]["customer_phone"], "9876543210")
+        self.assertIn("MOBILE_CALL_FORWARDED", self._audit_actions("req-forward-src"))
+        self.assertIn("MOBILE_CALL_REQUESTED", self._audit_actions("req-forward-new"))
+
+        repeat = self.client.post(
+            "/api/mobile-calls/requests/req-forward-src/forward",
+            json={
+                "target_employee_id": target_emp.id,
+                "new_request_id": "req-forward-new",
+            },
+        )
+        self.assertEqual(repeat.status_code, 200, repeat.text)
+        self.assertEqual(repeat.json()["request"]["request_id"], "req-forward-new")
+        self.assertEqual(len(self.fake_fcm.sent), sent_before + 1)
+        self.assertEqual(
+            self.db.query(MobileCallRequest)
+            .filter(MobileCallRequest.request_id == "req-forward-new")
+            .count(),
+            1,
+        )
+        self._as(target_user)
+        own = self.client.get("/api/mobile-calls/requests/req-forward-new")
+        self.assertEqual(own.status_code, 200, own.text)
+        self._as(self.admin_user)
+        foreign = self.client.get("/api/mobile-calls/requests/req-forward-new")
+        self.assertEqual(foreign.status_code, 403, foreign.text)
+
+    def test_forward_enforces_scope_target_eligibility_and_self(self):
+        support_mgr_user, support_mgr_emp = self._make_person(
+            "mrc_fwd_mgr", "SUPPORT_MANAGER", "SUPPORT", "+919000000040"
+        )
+        offline_user, offline_emp = self._make_person(
+            "mrc_fwd_offline", "SUPPORT_EXECUTIVE", "SUPPORT", "+919000000041"
+        )
+        self._link_manager(
+            support_mgr_user, support_mgr_emp, offline_user, offline_emp
+        )
+        self._register_employee_device(
+            support_mgr_user, support_mgr_emp, "device-fwd-mgr"
+        )
+        self._register_employee_device(
+            offline_user, offline_emp, "device-fwd-offline"
+        )
+        offline_device = self._device("device-fwd-offline")
+        offline_device.last_seen_at = get_ist_now() - timedelta(minutes=30)
+        self.db.commit()
+
+        self._as(support_mgr_user)
+        created = self.client.post(
+            "/api/mobile-calls/requests",
+            json={
+                "customer_phone": "9876500001",
+                "customer_name": "Handoff Customer",
+                "notes": "Escalation callback",
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        source_id = created.json()["request_id"]
+
+        out_of_scope = self.client.post(
+            f"/api/mobile-calls/requests/{source_id}/forward",
+            json={"target_employee_id": self.sales_emp.id},
+        )
+        self.assertEqual(out_of_scope.status_code, 403, out_of_scope.text)
+
+        to_self = self.client.post(
+            f"/api/mobile-calls/requests/{source_id}/forward",
+            json={"target_employee_id": support_mgr_emp.id},
+        )
+        self.assertEqual(to_self.status_code, 409, to_self.text)
+
+        offline = self.client.post(
+            f"/api/mobile-calls/requests/{source_id}/forward",
+            json={"target_employee_id": offline_emp.id},
+        )
+        self.assertEqual(offline.status_code, 409, offline.text)
+        self.assertIn("DEVICE_OFFLINE", offline.json()["detail"])
+
+        missing = self.client.post(
+            f"/api/mobile-calls/requests/{source_id}/forward",
+            json={"target_employee_id": 999999},
+        )
+        self.assertEqual(missing.status_code, 404, missing.text)
+
+        self._as(self.sales_user)
+        stolen = self.client.post(
+            f"/api/mobile-calls/requests/{source_id}/forward",
+            json={"target_employee_id": self.admin_emp.id},
+        )
+        self.assertEqual(stolen.status_code, 403, stolen.text)
+
+    def test_forward_to_polling_target_queues_and_reports_dispatch_failure(self):
+        polling_user, polling_emp = self._make_person(
+            "mrc_fwd_poll", "SUPPORT_EXECUTIVE", "SUPPORT", "+919000000050"
+        )
+        self._register_employee_device(
+            polling_user, polling_emp, "device-fwd-poll", polling=True
+        )
+        self._start_dialing_request("req-fwd-poll-src")
+        sent_before = len(self.fake_fcm.sent)
+        queued = self.client.post(
+            "/api/mobile-calls/requests/req-fwd-poll-src/forward",
+            json={
+                "target_employee_id": polling_emp.id,
+                "new_request_id": "req-fwd-poll-new",
+            },
+        )
+        self.assertEqual(queued.status_code, 201, queued.text)
+        body = queued.json()
+        self.assertTrue(body["handoff_queued"])
+        self.assertFalse(body["live_audio_transfer"])
+        self.assertEqual(body["request"]["status"], "SENDING")
+        self.assertEqual(body["request"]["device_id"], "device-fwd-poll")
+        self.assertTrue(body["request"]["device_can_end_call"])
+        self.assertIn("queued", body["message"].lower())
+        self.assertEqual(len(self.fake_fcm.sent), sent_before)
+        self._as(polling_user)
+        hb = self.client.post(
+            "/api/mobile-calls/devices/heartbeat",
+            json={"device_id": "device-fwd-poll"},
+        )
+        self.assertEqual(hb.status_code, 200, hb.text)
+        self.assertEqual(
+            [r["request_id"] for r in hb.json()["pending_requests"]],
+            ["req-fwd-poll-new"],
+        )
+        self._as(self.admin_user)
+
+        failing_user, failing_emp = self._make_person(
+            "mrc_fwd_fail", "SUPPORT_EXECUTIVE", "SUPPORT", "+919000000051"
+        )
+        self._register_employee_device(
+            failing_user, failing_emp, "device-fwd-fail"
+        )
+        self.fake_fcm.raise_exc = RuntimeError("FCM network down")
+        failed = self.client.post(
+            "/api/mobile-calls/requests/req-fwd-poll-src/forward",
+            json={
+                "target_employee_id": failing_emp.id,
+                "new_request_id": "req-fwd-fail-new",
+            },
+        )
+        self.fake_fcm.raise_exc = None
+        self.assertEqual(failed.status_code, 201, failed.text)
+        failed_body = failed.json()
+        self.assertFalse(failed_body["handoff_queued"])
+        self.assertEqual(failed_body["request"]["status"], "CALL_FAILED")
+        self.assertEqual(failed_body["request"]["failure_code"], "FCM_SEND_FAILED")
+        self.assertIn("not queued", failed_body["message"].lower())
+        self.assertIn("not transferred", failed_body["message"].lower())
+        self.assertIn("MOBILE_CALL_FORWARDED", self._audit_actions("req-fwd-poll-src"))
 
     # ------------------------------------------------------------------
     # Notes + follow-up

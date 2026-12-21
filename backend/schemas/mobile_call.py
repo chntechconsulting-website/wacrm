@@ -158,6 +158,8 @@ class MobileCallRequestOut(BaseModel):
     native_call_reference: Optional[str] = None
     can_cancel: bool = False
     can_end_call: bool = False
+    end_requested: bool = False
+    end_requested_at: Optional[datetime] = None
     end_command_dispatched: bool = False
     expires_at: Optional[datetime] = None
     expires_at_ms: Optional[int] = None
@@ -249,3 +251,50 @@ class MobileCallInteractionRequest(BaseModel):
     followup_type: str = Field(default="CALL", max_length=20)
     priority: str = Field(default="MEDIUM", max_length=20)
     followup_notes: Optional[str] = None
+
+
+class MobileCallTeamTargetDeviceOut(BaseModel):
+    device_id: str
+    device_label: Optional[str] = None
+    model: Optional[str] = None
+    online: bool = False
+    fcm_registered: bool = False
+    push_enabled: bool = False
+    background_polling: bool = False
+    can_end_call: bool = False
+    call_state: Optional[str] = None
+
+
+class MobileCallTeamTargetOut(BaseModel):
+    employee_id: int
+    user_id: int
+    name: str
+    username: str
+    role: Optional[str] = None
+    department: Optional[str] = None
+    device: MobileCallTeamTargetDeviceOut
+
+
+class MobileCallTeamTargetsOut(BaseModel):
+    handoff_mode: str = "CALLBACK_HANDOFF"
+    live_audio_transfer: bool = False
+    message: str
+    targets: List[MobileCallTeamTargetOut] = Field(default_factory=list)
+
+
+class MobileCallForwardRequest(BaseModel):
+    target_employee_id: int
+    new_request_id: Optional[str] = Field(default=None, max_length=80)
+    notes: Optional[str] = None
+
+
+class MobileCallForwardResponse(BaseModel):
+    source_request: MobileCallRequestOut
+    request: MobileCallRequestOut
+    target_employee_id: int
+    target_employee_name: str
+    target_device_id: Optional[str] = None
+    handoff_mode: str = "CALLBACK_HANDOFF"
+    live_audio_transfer: bool = False
+    handoff_queued: bool = False
+    message: str

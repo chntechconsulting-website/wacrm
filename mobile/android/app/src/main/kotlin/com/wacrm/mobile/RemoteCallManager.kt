@@ -114,6 +114,14 @@ class RemoteCallManager(
                 RemoteCallRuntime.clearAllNotifications(activity)
                 result.success(true)
             }
+            "endRemoteCall" -> {
+                val requestId = call.argument<String>("requestId")?.trim().orEmpty()
+                if (requestId.isEmpty()) {
+                    result.success(false)
+                } else {
+                    result.success(RemoteCallRuntime.handleEndRequest(activity, requestId))
+                }
+            }
             "openNotificationSettings" -> openNotificationSettings(result)
             "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations())
             "openBatteryOptimizationSettings" -> openBatteryOptimizationSettings(result)

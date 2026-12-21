@@ -126,6 +126,7 @@ class MobileRemoteCallService extends ChangeNotifier {
   final Set<String> _handledRequestIds = <String>{};
   final Set<String> _cancelledRequestIds = <String>{};
   final Set<String> _inflightRequestIds = <String>{};
+  final Set<String> _handledEndRequestIds = <String>{};
 
   // ------------------------------------------------------------------
   // Public getters (settings / status UI)
@@ -205,6 +206,7 @@ class MobileRemoteCallService extends ChangeNotifier {
     _handledRequestIds.clear();
     _cancelledRequestIds.clear();
     _inflightRequestIds.clear();
+    _handledEndRequestIds.clear();
     await _loadLocalState();
     await _setListenerReady(true);
     notifyListeners();
@@ -753,6 +755,10 @@ class MobileRemoteCallService extends ChangeNotifier {
         _activeRequest = map['active_request'] is Map
             ? Map<String, dynamic>.from(map['active_request'] as Map)
             : null;
+        final activeRequest = _activeRequest;
+        if (activeRequest != null) {
+          await _handleActiveRequestEnd(activeRequest);
+        }
         final pending = map['pending_requests'];
         if (processPending &&
             _listenerReady &&
@@ -797,6 +803,39 @@ class MobileRemoteCallService extends ChangeNotifier {
     } finally {
       _heartbeatInFlight = false;
       notifyListeners();
+    }
+  }
+
+  /// Honors a web-requested End Call carried on the heartbeat's active request.
+  ///
+  /// Native TelecomManager.endCall() requires the Android permission and the
+  /// actual call state; the service only forwards the request once per id and
+  /// never marks the call ended locally.
+  Future<void> _handleActiveRequestEnd(
+    Map<String, dynamic> activeRequest,
+  ) async {
+    final requestId = (activeRequest['request_id'] ?? '').toString().trim();
+    if (requestId.isEmpty) return;
+    final endRequested =
+        activeRequest['end_requested'] == true ||
+        activeRequest['end_command_dispatched'] == true;
+    if (!endRequested) return;
+    final status = (activeRequest['status'] ?? '').toString().toUpperCase();
+    if (_isTerminalStatus(status)) return;
+    if (!_handledEndRequestIds.add(requestId)) return;
+    try {
+      final handled = await _channel.invokeMethod<bool>('endRemoteCall', {
+        'requestId': requestId,
+      });
+      if (handled != true) {
+        _handledEndRequestIds.remove(requestId);
+      }
+    } on MissingPluginException {
+      _handledEndRequestIds.remove(requestId);
+    } on PlatformException {
+      _handledEndRequestIds.remove(requestId);
+    } catch (_) {
+      _handledEndRequestIds.remove(requestId);
     }
   }
 
@@ -2062,6 +2101,7 @@ class MobileRemoteCallService extends ChangeNotifier {
     _handledRequestIds.clear();
     _cancelledRequestIds.clear();
     _inflightRequestIds.clear();
+    _handledEndRequestIds.clear();
     _lastSyncedPollingEnabled = null;
     if (!keepUser) {
       _user = null;
