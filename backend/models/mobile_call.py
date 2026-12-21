@@ -184,4 +184,100 @@ class MobileCallRequest(TenantMixin, Base):
     lead = relationship("Lead")
 
 
-__all__ = ["MobileDevice", "MobileCallRequest"]
+class MobileDeviceCall(TenantMixin, Base):
+    """Live view of a call originated directly on the Android phone.
+
+    Incoming calls, calls dialled from the native dialer and calls started in the
+    mobile app are reported here by the authenticated device while they are in
+    progress. This table is intentionally separate from ``MobileCallRequest``
+    (web-initiated remote calls) and from ``call_logs`` (CRM history, written by
+    the existing device call-log sync). No CRM call-log row is created from
+    these live events.
+
+    ``session_id`` is the device-side idempotency key (the mobile app's call id
+    for app-dialled calls or a generated id for receiver-detected calls).
+    """
+
+    __tablename__ = "mobile_device_calls"
+    __table_args__ = (
+        Index("ix_mobile_device_calls_employee_status", "employee_id", "status"),
+        Index("ix_mobile_device_calls_device_status", "device_id", "status"),
+        Index("ix_mobile_device_calls_status_seen", "status", "last_event_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(String(100), nullable=False, unique=True, index=True)
+    employee_id = Column(
+        Integer, ForeignKey("employees.id"), nullable=False, index=True
+    )
+    user_id = Column(Integer, nullable=True, index=True)
+    device_id = Column(String(128), nullable=False, index=True)
+    mobile_device_pk = Column(
+        Integer, ForeignKey("employee_mobile_devices.id"), nullable=True
+    )
+    device_label = Column(String(180), nullable=True)
+
+    origin = Column(String(40), nullable=False, default="DEVICE_INCOMING")
+    direction = Column(String(20), nullable=True)
+    call_origin = Column(String(60), nullable=True)
+    calling_method = Column(String(40), nullable=False, default="MOBILE_SIM")
+
+    lead_id = Column(Integer, ForeignKey("leads.id"), nullable=True, index=True)
+    customer_poc_id = Column(Integer, nullable=True)
+    lead_name = Column(String(150), nullable=True)
+    customer_name = Column(String(180), nullable=True)
+    customer_phone = Column(String(40), nullable=True)
+    employee_name = Column(String(150), nullable=True)
+
+    # Office SIM snapshot captured when the session was first reported. SIM
+    # matching is informational for device-originated calls: it never blocks
+    # reporting.
+    office_sim_subscription_id = Column(Integer, nullable=True)
+    office_sim_account_id = Column(String(150), nullable=True)
+    office_sim_account_component = Column(String(200), nullable=True)
+    office_sim_slot = Column(Integer, nullable=True)
+    office_sim_carrier = Column(String(100), nullable=True)
+    office_sim_label = Column(String(100), nullable=True)
+    office_sim_phone_number = Column(String(30), nullable=True)
+    office_sim_fingerprint = Column(String(128), nullable=True)
+
+    # SIM identity actually reported by Android (never copied from mapping).
+    sim_account_id = Column(String(150), nullable=True)
+    sim_subscription_id = Column(Integer, nullable=True)
+    sim_label = Column(String(100), nullable=True)
+    sim_slot = Column(Integer, nullable=True)
+    sim_phone_number = Column(String(30), nullable=True)
+    sim_match_status = Column(String(40), nullable=True)
+
+    # RINGING, DIALLING, OFFHOOK, IN_CALL, CALL_ENDED, CALL_FAILED
+    status = Column(String(30), nullable=False, default="RINGING", index=True)
+    outcome = Column(String(30), nullable=True)
+    failure_code = Column(String(60), nullable=True)
+    failure_message = Column(Text, nullable=True)
+    status_history_json = Column(Text, nullable=True)
+
+    duration_seconds = Column(Integer, nullable=False, default=0)
+    duration_accuracy = Column(String(20), nullable=True)
+    evidence = Column(String(80), nullable=True)
+    native_call_reference = Column(String(100), nullable=True)
+
+    started_at = Column(DateTime, nullable=True)
+    ringing_at = Column(DateTime, nullable=True)
+    dialing_at = Column(DateTime, nullable=True)
+    offhook_at = Column(DateTime, nullable=True)
+    answered_at = Column(DateTime, nullable=True)
+    ended_at = Column(DateTime, nullable=True)
+    last_event_at = Column(DateTime, nullable=True, index=True)
+
+    last_event_id = Column(String(80), nullable=True)
+    created_at = Column(DateTime, default=get_ist_now, nullable=False)
+    updated_at = Column(
+        DateTime, default=get_ist_now, onupdate=get_ist_now, nullable=False
+    )
+
+    employee = relationship("Employee")
+    device = relationship("MobileDevice")
+    lead = relationship("Lead")
+
+
+__all__ = ["MobileDevice", "MobileCallRequest", "MobileDeviceCall"]

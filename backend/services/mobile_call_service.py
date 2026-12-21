@@ -9,11 +9,12 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
 from fastapi.encoders import jsonable_encoder
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from config import settings
 from models.employee import Employee
-from models.mobile_call import MobileCallRequest, MobileDevice
+from models.mobile_call import MobileCallRequest, MobileDevice, MobileDeviceCall
 from services.audit import log_audit
 from services.notification_ws_manager import notification_ws_manager
 from utils.timezone import IST_TIMEZONE, get_ist_now
@@ -61,6 +62,95 @@ STATUS_LABELS = {
 
 CALL_ORIGIN_WEB_TO_MOBILE_SIM = "Web to Mobile SIM"
 CALL_METHOD_MOBILE_SIM = "MOBILE_SIM"
+
+# ---------------------------------------------------------------------------
+# Device-originated live calls (incoming calls, native-dialer and mobile-app
+# dialled calls). These are live-only: no CRM call-log history is written here.
+# ---------------------------------------------------------------------------
+
+DEVICE_ORIGIN_INCOMING = "DEVICE_INCOMING"
+DEVICE_ORIGIN_OUTGOING = "DEVICE_OUTGOING"
+DEVICE_ORIGIN_MOBILE_APP = "MOBILE_APP"
+DEVICE_CALL_ORIGINS = (
+    DEVICE_ORIGIN_INCOMING,
+    DEVICE_ORIGIN_OUTGOING,
+    DEVICE_ORIGIN_MOBILE_APP,
+)
+DEVICE_ORIGIN_LABELS = {
+    DEVICE_ORIGIN_INCOMING: "Incoming mobile call",
+    DEVICE_ORIGIN_OUTGOING: "Dialled on mobile",
+    DEVICE_ORIGIN_MOBILE_APP: "Mobile app call",
+}
+DEVICE_ORIGIN_CALL_ORIGIN = {
+    DEVICE_ORIGIN_INCOMING: "Incoming call on mobile",
+    DEVICE_ORIGIN_OUTGOING: "Dialled from mobile",
+    DEVICE_ORIGIN_MOBILE_APP: "Mobile app to Mobile SIM",
+}
+
+DEVICE_CALL_DIRECTIONS = ("INCOMING", "OUTGOING", "UNKNOWN")
+DEVICE_DIRECTION_LABELS = {
+    "INCOMING": "Incoming",
+    "OUTGOING": "Outgoing",
+    "UNKNOWN": "Unknown",
+}
+
+DEVICE_STATUS_RINGING = "RINGING"
+DEVICE_STATUS_OFFHOOK = "OFFHOOK"
+DEVICE_STATUS_IN_CALL = "IN_CALL"
+DEVICE_LIVE_STATUSES = (
+    DEVICE_STATUS_RINGING,
+    STATUS_DIALLING,
+    DEVICE_STATUS_OFFHOOK,
+    DEVICE_STATUS_IN_CALL,
+)
+DEVICE_TERMINAL_STATUSES = (STATUS_CALL_ENDED, STATUS_CALL_FAILED)
+DEVICE_ALL_STATUSES = DEVICE_LIVE_STATUSES + DEVICE_TERMINAL_STATUSES
+DEVICE_STATUS_RANK = {
+    DEVICE_STATUS_RINGING: 1,
+    STATUS_DIALLING: 2,
+    DEVICE_STATUS_OFFHOOK: 3,
+    DEVICE_STATUS_IN_CALL: 4,
+}
+DEVICE_STATUS_LABELS = {
+    DEVICE_STATUS_RINGING: "Incoming call",
+    STATUS_DIALLING: "Dialling on mobile",
+    DEVICE_STATUS_OFFHOOK: "Call in progress",
+    DEVICE_STATUS_IN_CALL: "In call",
+    STATUS_CALL_ENDED: "Call ended",
+    STATUS_CALL_FAILED: "Call failed",
+}
+
+DEVICE_ENDED_OUTCOMES = (
+    "COMPLETED",
+    "MISSED",
+    "REJECTED",
+    "NO_ANSWER",
+    "BUSY",
+    "CANCELLED",
+)
+DEVICE_ALL_OUTCOMES = DEVICE_ENDED_OUTCOMES + ("FAILED",)
+DEVICE_OUTCOME_LABELS = {
+    "COMPLETED": "Completed",
+    "MISSED": "Missed",
+    "REJECTED": "Rejected",
+    "NO_ANSWER": "No answer",
+    "BUSY": "Busy",
+    "CANCELLED": "Cancelled",
+    "FAILED": "Failed",
+}
+
+SIM_MATCH_VERIFIED = "VERIFIED"
+SIM_MATCH_NOT_OFFICE_SIM = "NOT_OFFICE_SIM"
+SIM_MATCH_NOT_CONFIGURED = "OFFICE_SIM_NOT_CONFIGURED"
+SIM_MATCH_UNVERIFIED = "OFFICE_SIM_UNVERIFIED"
+SIM_MATCH_UNKNOWN = "UNKNOWN"
+SIM_MATCH_LABELS = {
+    SIM_MATCH_VERIFIED: "Office SIM verified",
+    SIM_MATCH_NOT_OFFICE_SIM: "Not the Office SIM",
+    SIM_MATCH_NOT_CONFIGURED: "No Office SIM configured",
+    SIM_MATCH_UNVERIFIED: "Office SIM not verified",
+    SIM_MATCH_UNKNOWN: "SIM not reported",
+}
 
 
 def safe_json_loads(raw: Optional[str], default: Any) -> Any:
@@ -508,13 +598,266 @@ def revoke_employee_devices(
     )
 
 
+def device_sim_match_status(
+    mapping,
+    sim_account_id: Optional[str],
+    sim_subscription_id: Optional[int],
+) -> str:
+    account = str(sim_account_id or "").strip()
+    if not account and sim_subscription_id is None:
+        return SIM_MATCH_UNKNOWN
+    if mapping is None:
+        return SIM_MATCH_NOT_CONFIGURED
+    if str(mapping.status or "").upper() != "VERIFIED":
+        return SIM_MATCH_UNVERIFIED
+    from routers.office_sim import sim_identity_matches
+
+    if sim_identity_matches(mapping, account or None, sim_subscription_id):
+        return SIM_MATCH_VERIFIED
+    return SIM_MATCH_NOT_OFFICE_SIM
+
+
+def append_device_call_history(
+    call: MobileDeviceCall,
+    status: str,
+    *,
+    failure_code: Optional[str] = None,
+    now: Optional[datetime] = None,
+    extra: Optional[Dict[str, Any]] = None,
+) -> None:
+    now = now or get_ist_now()
+    status = str(status or "").upper()
+    history = normalize_status_history(call.status_history_json)
+    entry: Dict[str, Any] = {
+        "status": status,
+        "label": DEVICE_STATUS_LABELS.get(status, status.replace("_", " ").title()),
+        "at": now.isoformat(),
+    }
+    if failure_code:
+        entry["failure_code"] = failure_code
+    history.append(entry)
+    call.status_history_json = safe_json_dumps(history[-40:])
+    call.status = status
+    call.last_event_at = now
+    call.updated_at = now
+    if failure_code is not None:
+        call.failure_code = failure_code
+    for key, value in (extra or {}).items():
+        setattr(call, key, value)
+
+
+def serialize_device_call(call: MobileDeviceCall) -> Dict[str, Any]:
+    status = str(call.status or "").upper()
+    origin = str(call.origin or DEVICE_ORIGIN_INCOMING).upper()
+    direction = str(call.direction or "UNKNOWN").upper()
+    outcome = str(call.outcome).upper() if call.outcome else None
+    duration_seconds = max(0, int(call.duration_seconds or 0))
+    evidence = call.evidence
+    duration_accuracy = call.duration_accuracy
+    duration_confirmed = bool(
+        status == STATUS_CALL_ENDED
+        and outcome == "COMPLETED"
+        and str(evidence or "").upper() == "ANDROID_CALL_LOG"
+        and str(duration_accuracy or "").lower() == "exact"
+        and duration_seconds > 0
+    )
+    return {
+        "id": call.id,
+        "is_device_call": True,
+        "session_id": call.session_id,
+        "employee_id": call.employee_id,
+        "user_id": call.user_id,
+        "device_id": call.device_id,
+        "device_label": call.device_label,
+        "origin": origin,
+        "origin_label": DEVICE_ORIGIN_LABELS.get(
+            origin, origin.replace("_", " ").title()
+        ),
+        "direction": direction,
+        "direction_label": DEVICE_DIRECTION_LABELS.get(
+            direction, direction.replace("_", " ").title()
+        ),
+        "call_origin": call.call_origin
+        or DEVICE_ORIGIN_CALL_ORIGIN.get(origin, "Mobile call"),
+        "calling_method": call.calling_method or CALL_METHOD_MOBILE_SIM,
+        "calling_method_label": "Call via Mobile SIM",
+        "lead_id": call.lead_id,
+        "customer_poc_id": call.customer_poc_id,
+        "lead_name": call.lead_name,
+        "customer_name": call.customer_name,
+        "contact_name": call.customer_name or call.lead_name,
+        "customer_phone": call.customer_phone,
+        "phone": call.customer_phone,
+        "employee_name": call.employee_name,
+        "office_sim": {
+            "configured": bool(
+                call.office_sim_subscription_id is not None
+                or call.office_sim_account_id
+                or call.office_sim_fingerprint
+            ),
+            "status": "VERIFIED" if call.office_sim_fingerprint else None,
+            "subscription_id": call.office_sim_subscription_id,
+            "sim_slot": call.office_sim_slot,
+            "carrier_name": call.office_sim_carrier,
+            "display_name": call.office_sim_label,
+            "phone_number": call.office_sim_phone_number,
+            "phone_account_id": call.office_sim_account_id,
+            "phone_account_component": call.office_sim_account_component,
+            "sim_fingerprint": call.office_sim_fingerprint,
+            "verified_at": None,
+            "verification_reason": None,
+        },
+        "sim_account_id": call.sim_account_id,
+        "sim_subscription_id": call.sim_subscription_id,
+        "sim_label": call.sim_label,
+        "sim_slot": call.sim_slot,
+        "sim_phone_number": call.sim_phone_number,
+        "sim_match_status": call.sim_match_status or SIM_MATCH_UNKNOWN,
+        "status": status,
+        "status_label": DEVICE_STATUS_LABELS.get(
+            status, status.replace("_", " ").title()
+        ),
+        "is_terminal": status in DEVICE_TERMINAL_STATUSES,
+        "status_history": normalize_status_history(call.status_history_json),
+        "outcome": outcome,
+        "outcome_label": DEVICE_OUTCOME_LABELS.get(outcome) if outcome else None,
+        "failure_code": call.failure_code,
+        "failure_message": call.failure_message,
+        "duration_seconds": duration_seconds,
+        "duration_accuracy": duration_accuracy,
+        "duration_confirmed": duration_confirmed,
+        "evidence": evidence,
+        "native_call_reference": call.native_call_reference,
+        "started_at": call.started_at,
+        "ringing_at": call.ringing_at,
+        "dialing_at": call.dialing_at,
+        "offhook_at": call.offhook_at,
+        "answered_at": call.answered_at,
+        "ended_at": call.ended_at,
+        "last_event_at": call.last_event_at or call.updated_at,
+        "created_at": call.created_at,
+        "updated_at": call.updated_at,
+        "can_cancel": False,
+        "can_end_call": False,
+        "end_requested": False,
+    }
+
+
+def publish_device_call(
+    call: MobileDeviceCall, event: Optional[str] = None
+) -> None:
+    user_id = call.user_id
+    if user_id is None:
+        return
+    try:
+        notification_ws_manager.publish_to_user(
+            int(user_id),
+            {
+                "type": "mobile_device_call",
+                "event": event or call.status,
+                # Starlette's send_json uses plain json.dumps; encode datetimes
+                # here so live device-call pushes never fail WebSocket delivery.
+                "call": jsonable_encoder(serialize_device_call(call)),
+            },
+        )
+    except Exception as exc:  # pragma: no cover - best-effort transport
+        logger.debug("Mobile device call WS publish failed: %s", exc)
+
+
+def audit_mobile_device_call(
+    db: Session,
+    call: MobileDeviceCall,
+    action: str,
+    details: str,
+    *,
+    user_id: Optional[int] = None,
+    username: Optional[str] = None,
+    ip_address: Optional[str] = None,
+) -> None:
+    log_audit(
+        db=db,
+        user_id=user_id if user_id is not None else call.user_id,
+        username=username or "system",
+        action=action,
+        entity_type="MOBILE_DEVICE_CALL",
+        entity_id=call.session_id,
+        details=details,
+        ip_address=ip_address,
+    )
+
+
+def expire_stale_device_calls(
+    db: Session,
+    *,
+    employee_id: Optional[int] = None,
+    now: Optional[datetime] = None,
+) -> List[MobileDeviceCall]:
+    now = now or get_ist_now()
+    try:
+        stale_seconds = max(60, int(settings.MOBILE_DEVICE_CALL_STALE_SECONDS or 14400))
+    except Exception:
+        stale_seconds = 14400
+    cutoff = now - timedelta(seconds=stale_seconds)
+    query = db.query(MobileDeviceCall).filter(
+        MobileDeviceCall.status.in_(list(DEVICE_LIVE_STATUSES)),
+        or_(
+            MobileDeviceCall.last_event_at <= cutoff,
+            and_(
+                MobileDeviceCall.last_event_at.is_(None),
+                MobileDeviceCall.updated_at <= cutoff,
+            ),
+        ),
+    )
+    if employee_id is not None:
+        query = query.filter(MobileDeviceCall.employee_id == employee_id)
+    expired: List[MobileDeviceCall] = []
+    for call in query.all():
+        append_device_call_history(
+            call,
+            STATUS_CALL_FAILED,
+            failure_code="SESSION_EXPIRED",
+            now=now,
+            extra={
+                "outcome": "FAILED",
+                "outcome_label": "Failed",
+                "failure_message": (
+                    "No update was received from the device; the live call "
+                    "session expired."
+                ),
+                "duration_seconds": 0,
+                "duration_accuracy": None,
+                "evidence": None,
+                "ended_at": now,
+            },
+        )
+        expired.append(call)
+    if not expired:
+        return []
+    db.commit()
+    for call in expired:
+        db.refresh(call)
+        publish_device_call(call, "expired")
+        audit_mobile_device_call(
+            db,
+            call,
+            "MOBILE_DEVICE_CALL_FAILED",
+            (
+                f"Live device call session {call.session_id} expired after "
+                f"{stale_seconds}s without a device update."
+            ),
+            username="system",
+        )
+    return expired
+
+
 def _run_expiry_sweep_once() -> int:
     from database import SessionLocal
 
     db = SessionLocal()
     try:
         expired = expire_due_requests(db)
-        return len(expired)
+        expired_device_calls = expire_stale_device_calls(db)
+        return len(expired) + len(expired_device_calls)
     finally:
         db.close()
 

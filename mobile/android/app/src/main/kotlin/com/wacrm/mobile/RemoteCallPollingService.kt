@@ -157,6 +157,12 @@ class RemoteCallPollingService : Service() {
     private fun pollOnce() {
         if (!isRunning) return
         val app = applicationContext
+        // Device-originated live events can be queued while the app is closed;
+        // flush them on every polling tick, even while Flutter is foregrounded.
+        try {
+            DeviceCallLiveReporter.flushPending(app)
+        } catch (_: Exception) {
+        }
         val config = RemoteCallRuntime.getStore(app).loadConfig()
         if (!config.shouldPoll) {
             requestStop()

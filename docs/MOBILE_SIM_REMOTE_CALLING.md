@@ -38,6 +38,14 @@ Web CRM (chooser + live popup)
   older builds that ignore remote end commands stay eligible for calls but
   keep End Call hidden and receive HTTP 409 from `/end`.
 
+**Device-originated live calls:** calls that start directly on the Android
+phone — incoming calls, calls dialled in the native dialer, and in-app Mobile
+SIM calls — are also reported live by the registered Android app and shown in
+the same dark web live-call popup. This live channel is separate from web call
+requests, is gated by device registration/consent/auth configuration, and never
+writes CRM call-log history rows; the existing Android call-log sync remains
+the single source of history.
+
 Existing **Call via DooCTI** calling, ordinary mobile SIM calling, incoming call
 tracking, call logs, notes/follow-ups, and the existing recording import
 mechanism are unchanged. The web call icon now opens a two-option chooser:
@@ -78,6 +86,7 @@ Set these environment variables for the FastAPI backend:
 | `MOBILE_CALL_REQUEST_TTL_SECONDS` | No | `60` | A request is dial-able only within this window. Late FCM deliveries/reconnects are rejected. |
 | `MOBILE_CALL_DEVICE_OFFLINE_SECONDS` | No | `120` | Device is treated as offline after this long without heartbeat/receipt (mobile heartbeats every ~30s). |
 | `MOBILE_CALL_EXPIRY_SWEEP_SECONDS` | No | `5` | Background expiry sweep interval. |
+| `MOBILE_DEVICE_CALL_STALE_SECONDS` | No | `14400` | Abandoned live device-originated call sessions older than this are finalized as `CALL_FAILED` / `SESSION_EXPIRED` by the lazy expiry check and background sweep. |
 
 Setup steps:
 
@@ -164,6 +173,12 @@ Additive objects:
   user linkage, lead/customer snapshot, Office SIM snapshot, status + history,
   failure fields, timestamps, end/cancel/FCM tracking, notes/follow-up link,
   resulting `call_log_id`.
+- New table `mobile_device_calls` — live-only sessions for calls that start on
+  the Android device itself, keyed by the device-generated `session_id`
+  (idempotent upsert across the call lifecycle), with origin/direction,
+  lead/customer snapshot, phone/contact name, timestamps, duration/outcome/
+  failure fields, native call reference, Office SIM snapshot and informational
+  `sim_match_status`; never linked to `call_logs` by the live endpoint.
 - New nullable columns on `call_logs`:
   - `call_origin` — remote calls from the web are written as
     `Web to Mobile SIM`.
@@ -203,6 +218,8 @@ device belongs to the authenticated employee.
 | `POST` | `/requests/{request_id}/received` | Active device acknowledges receipt or reports Tap-to-Call fallback (`WAITING_CONFIRMATION`). |
 | `POST` | `/requests/{request_id}/status` | Authorise `DIALLING` (validated Office SIM + attempt ID) or record Android-call-log-evidenced `CONNECTED`. |
 | `POST` | `/requests/{request_id}/result` | Finalize with Android-confirmed outcome, duration, timestamps and SIM snapshot; writes the call log idempotently. |
+| `POST` | `/device-calls/events` | Live state report from the employee's active, consented Android device for a call that started on the phone itself (incoming, native dialer, or mobile app). Idempotent upsert by device-generated `session_id`; never creates call-log history. |
+| `GET` | `/device-calls/active` | Active live device-originated calls for the signed-in employee (`{calls, server_time}`), used for recovery/polling. Only live calls are returned. |
 
 Team forwarding is a **callback handoff**, not live audio transfer: Android/GSM
 does not expose an API to move an active cellular call's audio to another
@@ -234,7 +251,88 @@ with `DEVICE_BUSY` (or are blocked at dial time) without placing a second call.
 
 Audit actions include device registration/token updates/revocations, invalid
 FCM token handling, request creation/preflight results, callbacks, cancel/end,
-and finalization.
+and finalization. Device-originated call terminal transitions are audited once
+as `MOBILE_DEVICE_CALL_ENDED` or `MOBILE_DEVICE_CALL_FAILED` (supersede and
+stale expiry also audit and publish).
+
+### 4.1 Device-originated live calls (incoming / native dialer / mobile app)
+
+`POST /device-calls/events` accepts an authenticated report from the owning
+employee's **active, consented** device; revoked/inactive devices and devices
+without recorded consent are rejected (403/404), as are cross-employee or
+cross-device `session_id` reuse and `session_id` values colliding with an
+existing `MobileCallRequest.request_id` (409). Request body fields:
+
+- `session_id` (required, device-generated lifecycle idempotency key),
+  optional `event_id` (echoed in the response so the Android retry queue can
+  discard only the acknowledged payload), `device_id`.
+- `origin`: `DEVICE_INCOMING`, `DEVICE_OUTGOING` or `MOBILE_APP`.
+  `direction`: `INCOMING`, `OUTGOING` or `UNKNOWN`.
+- `status`: live `RINGING` -> `DIALLING` -> `OFFHOOK` -> `IN_CALL` (ranked in
+  that order), or terminal `CALL_ENDED` / `CALL_FAILED`. `CONNECTED` is never
+  accepted or inferred.
+- Phone/contact fields (`phone`, `customer_phone`, `contact_name`,
+  `customer_name`), timestamps (`started_at`, `ringing_at`, `dialing_at`,
+  `offhook_at`, `answered_at`, `ended_at`), terminal `outcome` /
+  `failure_code` / `failure_message`, `duration_seconds`,
+  `duration_accuracy`, `evidence`, optional `native_call_reference`, and a
+  reported SIM snapshot (`sim_account_id`, `sim_subscription_id`, `sim_label`,
+  `sim_slot`, `sim_phone_number`).
+
+Validation and state rules:
+
+- Unsupported status/origin/direction/outcome values return 422.
+- `COMPLETED` requires `duration_seconds > 0`,
+  `duration_accuracy = "exact"` and `evidence = "ANDROID_CALL_LOG"` (otherwise
+  422). Non-`COMPLETED` durations are forced to 0.
+- `CALL_ENDED` requires `outcome` in `COMPLETED`, `MISSED`, `REJECTED`,
+  `NO_ANSWER`, `BUSY` or `CANCELLED`. `CALL_FAILED` defaults to outcome
+  `FAILED` and failure code `CALL_FAILED_ON_DEVICE`, and rejects `COMPLETED`.
+- Events are idempotent upserts by `session_id`. Terminal states are final;
+  stale/regressive transitions are ignored with HTTP 200 `accepted=false` and
+  reason `STALE_EVENT` or `ALREADY_TERMINAL` (no state or history change).
+- Only a **new live session** supersedes older active device sessions on the
+  same device (the old session becomes `CALL_FAILED` with failure code
+  `SUPERSEDED`, audited and broadcast). A terminal event for an unknown or older
+  session never supersedes a newer live session.
+- Live sessions with no accepted event for `MOBILE_DEVICE_CALL_STALE_SECONDS`
+  (default 14400s = 4h) expire to `CALL_FAILED` / outcome `FAILED` / failure
+  code `SESSION_EXPIRED` (lazily on endpoint access and in the background
+  expiry sweep, audited and broadcast).
+- An accepted event touches only `device.last_seen_at` / `updated_at`; it does
+  not overwrite the heartbeat-owned `device.call_state`.
+
+Server-side resolution and privacy rules:
+
+- Lead/customer resolution uses **only the reported phone number** on the
+  server: it is validated, matched to an existing lead via
+  `find_existing_lead_by_phone`, authorized for the current user, and optionally
+  matched to an accessible customer. Client-supplied `lead_id` is ignored. The
+  client-provided name is used only as a fallback when no lead/customer name is
+  resolved.
+- The current `OfficeSimMapping` is snapshotted on a new session and used to
+  compute informational `sim_match_status` (`VERIFIED`, `NOT_OFFICE_SIM`,
+  `OFFICE_SIM_NOT_CONFIGURED`, `OFFICE_SIM_UNVERIFIED`, `UNKNOWN`). Mapping
+  values are never copied into the reported `sim_*` fields, so the web shows
+  what the phone actually reported alongside the verification result.
+
+Real-time updates are published over the same authenticated
+`/ws/notifications` socket to the owning user:
+
+```json
+{
+  "type": "mobile_device_call",
+  "event": "DIALLING",
+  "call": { "...serialized device call..." }
+}
+```
+
+`POST /device-calls/events` responds with
+`{accepted, reason, message, event_id, call, server_time}`. Device-originated
+sessions are live-only: the endpoint **never** creates or updates CRM
+`call_logs` rows; the existing Android call-log sync remains responsible for
+call history. Web-only request actions (`can_cancel`, `can_end_call`,
+`end_requested`) are always false for these sessions.
 
 ---
 
@@ -272,6 +370,27 @@ and finalization.
   remote call appears once with source `Web to Mobile SIM`.
 - WebSocket updates are primary; polling/recovery runs as a fallback while a
   request is active or after refresh. The popup never invents status changes.
+- **Device-originated live calls** (incoming calls, calls dialled in the native
+  dialler, and in-app Mobile SIM calls that do not belong to a web request) open
+  the same dark live-call popup and are clearly labelled
+  **Incoming mobile call**, **Dialled on mobile** or **Mobile app call**. The
+  popup shows direction, registered device, the reported SIM snapshot,
+  informational SIM verification (`VERIFIED`, `NOT_OFFICE_SIM`,
+  `OFFICE_SIM_NOT_CONFIGURED`, `OFFICE_SIM_UNVERIFIED`, `UNKNOWN`), live
+  status, status history, outcome/failure guidance, and duration. Elapsed time
+  runs only during `OFFHOOK`/`IN_CALL` (measured from `offhook_at`); a terminal
+  duration is shown only when `duration_confirmed=true` (exact positive Android
+  Call Log evidence), otherwise it is labelled **Not confirmed**. Web-only
+  request actions (cancel, end, handoff, notes, follow-up) are hidden; the
+  popup tells the employee to control the call on the phone.
+- Device-call updates are delivered as WebSocket `mobile_device_call` events,
+  with recovery from `GET /device-calls/active` on mount/focus, a 10-second idle
+  poll, and a 2.5-second poll while a live device call is displayed. A live web
+  call request keeps display priority over a device call. Terminal device-call
+  cards are auto-dismissed after 10 seconds and can also be dismissed with the
+  X/Dismiss button; terminal events for unknown/old sessions never open or
+  replace a newer live call. Device calls never write call-log rows from the
+  live channel — use **View Call Logs** after the normal Android sync.
 
 ---
 
@@ -298,11 +417,16 @@ and finalization.
 6. Keep WACRM installed, signed in and allowed to run in the background. Set
    battery usage to **Unrestricted** so Android does not stop the polling
    service. If the device is replaced, re-register; the previous active device
-   is revoked and its pending requests are cancelled.
+   is revoked and its pending requests are cancelled. With a synced auth
+   config, consent recorded and the device registered, the app also reports
+   live calls that start directly on the phone (incoming, native dialler and
+   in-app Mobile SIM) to the web popup; see sections 4.1 and 8.10.
 7. Logging out, disabling remote calling, or revoking the device clears local
-   remote-call config/notifications, stops the polling service and invalidates
-   the device server-side on a best-effort basis. Stale FCM messages/heartbeat
-   responses received after logout/revocation are discarded and cannot dial.
+   remote-call config/notifications and any queued live device-call events,
+   stops the polling service and invalidates the device server-side on a
+   best-effort basis. Stale FCM messages/heartbeat responses received after
+   logout/revocation are discarded and cannot dial; the server also rejects
+   live device-call reports from revoked devices.
 
 ---
 
@@ -490,6 +614,52 @@ switching SIMs.
      handoff request without re-dispatching. Lead/customer access and source
      request ownership are validated on every call.
 
+10. **Device-originated live call reporting (incoming / native dialler / mobile app)**
+    - The existing `CallStateReceiver` keeps its `wacrm_call_state` saw-call
+      tracking and 8-second one-off history sync scheduling, and additionally
+      dispatches live reporting through `goAsync()` only when the native config
+      has auth config, `consent=true` and `registered=true`
+      (`RemoteCallStore.Config.canReportDeviceCalls`). Logged-out, consent-less
+      or unregistered devices do not report; the server independently rejects
+      revoked, inactive or consent-less devices (403/404).
+    - `DeviceCallLiveReporter` uses a persistent coalescing queue keyed by
+      device-generated `session_id` with an `event_id`, prunes entries older
+      than 24 hours, and replaces an older queued state for the same session
+      with the latest state (a terminal event still supersedes everything), so
+      reconnecting after an offline period sends the most useful state. Flushes
+      run after receiver events and from native/Flutter lifecycle hooks (config
+      save, app resume, settings, registration and heartbeat/polling).
+    - Flush retry rules: HTTP 2xx (accepted, stale or already terminal) removes
+      only that exact `event_id` from the queue; non-retryable 4xx rejections
+      (except 401, 408 and 429) drop that event; HTTP 0/network, 401, 408, 429
+      and 5xx stay queued for retry. Flushing requires a valid auth/consent/
+      registered config, and logout/disable/revoke clears the local queue.
+    - Outgoing calls dialled in the native dialler report `DEVICE_OUTGOING`,
+      incoming calls report `DEVICE_INCOMING`, and non-remote calls placed by
+      the in-app dialler report `MOBILE_APP`. For in-app calls the manager
+      synchronously writes a managed-call marker before starting the call,
+      emits `DIALLING`, emits `OFFHOOK` on the first off-hook transition, and
+      clears the marker plus emits the terminal event from the result map; the
+      receiver suppresses duplicate reporting for the marked session. Calls
+      that belong to a web request (`isRemoteCall`) skip this channel and stay
+      on the existing request flow.
+    - Terminal reporting looks up the matching Android CallLog row up to 4
+      attempts (~800 ms apart, with `CallLog` timestamp skew tolerance).
+      `COMPLETED` is sent only with a positive `duration_seconds`,
+      `duration_accuracy="exact"` and `evidence="ANDROID_CALL_LOG"`; if the call
+      connected but CallLog evidence is missing/unavailable the result is
+      reported conservatively as `CALL_FAILED` (`CALL_LOG_UNAVAILABLE`) or a
+      non-completed outcome rather than inventing connected duration. There is
+      never a live `CONNECTED` state for device calls: live statuses are
+      `RINGING`/`DIALLING`/`OFFHOOK`/`IN_CALL`, terminal statuses are
+      `CALL_ENDED`/`CALL_FAILED`.
+    - This channel is best-effort: OEM battery/background restrictions, process
+      death or missing `READ_CALL_LOG` can delay or drop live updates. The web
+      recovers from `/device-calls/active`, and abandoned sessions expire
+      server-side to `CALL_FAILED` / `SESSION_EXPIRED` after
+      `MOBILE_DEVICE_CALL_STALE_SECONDS`. The existing Android call-log sync
+      remains the only writer of CRM call-log history.
+
 ---
 
 ## 9. Device compatibility matrix
@@ -515,8 +685,14 @@ General checks for every OEM:
 - Verify **Phone** (`CALL_PHONE`, `READ_PHONE_STATE`), call-log access
   (`READ_CALL_LOG`), and optionally `ANSWER_PHONE_CALLS` in the Remote Calling
   settings screen.
-- Disable per-app data restriction / data saver for WACRM so FCM and callbacks
-  reach the app.
+- Disable per-app data restriction / data saver for WACRM so FCM, callbacks and
+  live device-call reports reach the app.
+- Keep WACRM installed and signed in with remote-calling consent granted and
+  the device registered; live device-call reporting stops when logged out,
+  consent is removed or the device is revoked, and queued events are cleared
+  locally on logout/revoke. Phone-state reporting also relies on Android
+  background delivery, so OEM battery/autostart settings affect incoming-call
+  popup timing.
 - Keep the Office SIM enabled and the configured SIM identity unchanged; if
   the SIM/mapping changes, re-verify in the app to obtain a fresh snapshot.
 - Recording automatic import depends on the OEM dialer/recorder exposing files
@@ -768,3 +944,48 @@ Changes added after the verification run above:
     active.
   - Standard Android/GSM APIs cannot transfer live cellular call audio; handoff
     remains a new callback placed by the teammate's phone.
+
+### Follow-up implementation: device-originated live calls (incoming / mobile-dialled)
+
+Changes added after the verification run above to surface calls that start
+directly on the Android phone in the web CRM:
+
+- **Backend**: new `mobile_device_calls` table/model and migration export,
+  `POST /api/mobile-calls/device-calls/events` and
+  `GET /api/mobile-calls/device-calls/active`, WebSocket
+  `mobile_device_call` broadcasts to the owning user, server-side lead/customer
+  resolution from the reported phone only, informational Office SIM match,
+  idempotent session upserts with stale/terminal guards, single-session
+  supersede, `MOBILE_DEVICE_CALL_STALE_SECONDS` expiry (default 4h) wired into
+  the existing expiry sweep, consent/revocation enforcement, and
+  `MOBILE_DEVICE_CALL_ENDED` / `MOBILE_DEVICE_CALL_FAILED` auditing. No CRM
+  call-log history rows are created by the live endpoints.
+- **Android/Flutter**: new `DeviceCallLiveReporter.kt` with a persistent
+  coalescing queue (24h prune, CallLog lookup up to 4 attempts / ~800ms, exact
+  positive CallLog evidence for `COMPLETED`, retry rules for network/401/408/
+  429/5xx, drop non-retryable 4xx), consent/auth/registration gating in
+  `CallStateReceiver` via `goAsync()` while preserving the existing call-log
+  sync behavior, managed-call marker hooks in `MobileSimCallManager` for
+  non-remote in-app calls (skipping `isRemoteCall`), and Flutter lifecycle
+  flush hooks in `MobileRemoteCallService` plus the
+  `flushPendingDeviceCallEvents` MethodChannel method.
+- **Web**: `MobileSimCallWidget` tracks device-originated calls separately from
+  web requests, listens for `mobile_device_call` WebSocket events, recovers from
+  `/device-calls/active` on mount/focus and idle/live polling, shows the dark
+  live-call popup with origin/direction/SIM snapshot/SIM match/status history,
+  hides web-only request actions, auto-dismisses terminal calls after 10
+  seconds, and keeps a live web request in display priority.
+- **Automated checks run**: backend
+  `python -m unittest tests.test_mobile_remote_calls -v` (54 tests passed,
+  including device-call lifecycle, auth/revocation/consent, validation,
+  stale/supersede/expiry, SIM-match and lead-isolation coverage); Android
+  `:app:compileDebugKotlin` (`BUILD SUCCESSFUL`); Flutter
+  `flutter analyze lib/core/services/mobile_remote_call_service.dart` (no
+  issues); frontend `npm run build` and scoped `npm run lint` on
+  `MobileSimCallWidget.jsx` passed.
+- **NOT VERIFIED yet**: live on-device incoming/native-dialer/mobile-app live
+  reporting and the web popup against a physical phone were not exercised in
+  the local environment; automated coverage is unit/compile/build-level only.
+  Live reporting requires installing a rebuilt APK with the new reporter. The
+  existing doc note that production was not touched by this follow-up still
+  applies.

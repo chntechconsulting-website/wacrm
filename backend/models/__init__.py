@@ -25,7 +25,7 @@ from models.business_development import BdAccessGrant
 from models.document_sign import BdDocumentSign, BdDocumentSignEvent
 from models.sales_target import SalesTarget
 from models.office_sim import OfficeSimMapping
-from models.mobile_call import MobileDevice, MobileCallRequest
+from models.mobile_call import MobileDevice, MobileCallRequest, MobileDeviceCall
 from models.team import Team
 from models.chat import (
     ChatChannel,
@@ -141,6 +141,7 @@ __all__ = [
     "OfficeSimMapping",
     "MobileDevice",
     "MobileCallRequest",
+    "MobileDeviceCall",
     "Team",
     "ChatChannel",
     "ChatChannelMember",

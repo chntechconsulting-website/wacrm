@@ -122,6 +122,10 @@ class RemoteCallManager(
                     result.success(RemoteCallRuntime.handleEndRequest(activity, requestId))
                 }
             }
+            "flushPendingDeviceCallEvents" -> {
+                DeviceCallLiveReporter.flushPending(activity.applicationContext)
+                result.success(true)
+            }
             "openNotificationSettings" -> openNotificationSettings(result)
             "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations())
             "openBatteryOptimizationSettings" -> openBatteryOptimizationSettings(result)

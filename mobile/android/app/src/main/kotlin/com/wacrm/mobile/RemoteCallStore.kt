@@ -34,6 +34,8 @@ class RemoteCallStore(context: Context) {
             get() = apiPrefix.isNotBlank() && authToken.isNotBlank() && deviceId.isNotBlank()
         val shouldPoll: Boolean
             get() = hasAuthConfig && consent && registered && pollingEnabled
+        val canReportDeviceCalls: Boolean
+            get() = hasAuthConfig && consent && registered
         val officeSim: JSONObject?
             get() = try {
                 if (officeSimJson.isBlank()) null else JSONObject(officeSimJson)
@@ -255,6 +257,210 @@ class RemoteCallStore(context: Context) {
         prefs.edit().remove(KEY_PENDING_LAUNCH_IDS).apply()
     }
 
+    // ------------------------------------------------------------------
+    // Live device-call event queue (incoming / native dialer / mobile app)
+    // ------------------------------------------------------------------
+
+    data class PendingDeviceCallEvent(
+        val sessionId: String,
+        val eventId: String,
+        val payload: JSONObject,
+        val queuedAt: Long,
+    )
+
+    data class ManagedDeviceCall(
+        val sessionId: String,
+        val phone: String,
+        val contactName: String?,
+        val startedAt: Long,
+        val subscriptionId: Int?,
+        val slotIndex: Int?,
+        val simLabel: String?,
+        val simPhoneNumber: String?,
+        val simAccountId: String?,
+        val simAccountComponent: String?,
+    )
+
+    /**
+     * Stores the latest pending live event per call session. A newer state for
+     * the same session replaces the older one so reconnecting after a long
+     * offline period only sends the most useful state, while the terminal event
+     * still supersedes everything once the call ends.
+     */
+    fun putPendingDeviceCallEvent(
+        sessionId: String,
+        eventId: String,
+        payload: JSONObject,
+    ) = synchronized(lock) {
+        if (sessionId.isBlank() || eventId.isBlank()) return@synchronized
+        val now = System.currentTimeMillis()
+        val map = readJsonObject(KEY_PENDING_DEVICE_CALL_EVENTS)
+        prunePendingDeviceCallEvents(map, now)
+        val copy = JSONObject(payload.toString())
+        copy.put("session_id", sessionId)
+        copy.put("event_id", eventId)
+        val entry = JSONObject().apply {
+            put("payload", copy)
+            put("queued_at", now)
+        }
+        map.put(sessionId, entry)
+        writeJsonObjectSync(KEY_PENDING_DEVICE_CALL_EVENTS, map)
+    }
+
+    /**
+     * Removes a queued event only when it still matches the exact event id.
+     * A newer event coalesced for the same session must not be deleted by a
+     * late acknowledgement of the older payload.
+     */
+    fun removePendingDeviceCallEvent(sessionId: String, eventId: String) = synchronized(lock) {
+        if (sessionId.isBlank()) return@synchronized
+        val map = readJsonObject(KEY_PENDING_DEVICE_CALL_EVENTS)
+        val entry = map.optJSONObject(sessionId) ?: return@synchronized
+        val payload = entry.optJSONObject("payload") ?: entry
+        val storedEventId = payload.optString("event_id", "").trim()
+        if (storedEventId == eventId) {
+            map.remove(sessionId)
+            writeJsonObjectSync(KEY_PENDING_DEVICE_CALL_EVENTS, map)
+        }
+    }
+
+    fun listPendingDeviceCallEvents(): List<PendingDeviceCallEvent> = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        val map = readJsonObject(KEY_PENDING_DEVICE_CALL_EVENTS)
+        var changed = prunePendingDeviceCallEvents(map, now)
+        val result = mutableListOf<PendingDeviceCallEvent>()
+        val keys = map.keys()
+        val remove = mutableListOf<String>()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val entry = map.optJSONObject(key)
+            val payload = entry?.optJSONObject("payload") ?: entry
+            if (payload == null) {
+                remove.add(key)
+                changed = true
+                continue
+            }
+            val sessionId = payload.optString("session_id", "").trim().ifEmpty { key }
+            val eventId = payload.optString("event_id", "").trim()
+            if (sessionId.isEmpty() || eventId.isEmpty()) {
+                remove.add(key)
+                changed = true
+                continue
+            }
+            result.add(
+                PendingDeviceCallEvent(
+                    sessionId = sessionId,
+                    eventId = eventId,
+                    payload = payload,
+                    queuedAt = entry?.optLong("queued_at", now) ?: now,
+                ),
+            )
+        }
+        remove.forEach { map.remove(it) }
+        if (changed) {
+            writeJsonObjectSync(KEY_PENDING_DEVICE_CALL_EVENTS, map)
+        }
+        result.sortedBy { it.queuedAt }
+    }
+
+    private fun prunePendingDeviceCallEvents(map: JSONObject, now: Long): Boolean {
+        val keys = map.keys()
+        val remove = mutableListOf<String>()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val entry = map.optJSONObject(key)
+            val queuedAt = entry?.optLong("queued_at", 0L) ?: 0L
+            if (queuedAt <= 0L || now - queuedAt > DEVICE_CALL_EVENT_RETENTION_MS) {
+                remove.add(key)
+            }
+        }
+        remove.forEach { map.remove(it) }
+        return remove.isNotEmpty()
+    }
+
+    /**
+     * Marker for a call started by the in-app dialer. It is written
+     * synchronously before ACTION_CALL so the phone-state receiver can tell an
+     * app-managed session apart from a native/dialer call even while the
+     * manager is alive. It is also the fallback handoff if the process dies.
+     */
+    fun markManagedDeviceCall(call: ManagedDeviceCall) = synchronized(lock) {
+        if (call.sessionId.isBlank()) return@synchronized
+        val json = JSONObject().apply {
+            put("managed_by_app", true)
+            put("session_id", call.sessionId)
+            put("phone", call.phone)
+            put("contact_name", call.contactName)
+            put("started_at", call.startedAt)
+            call.subscriptionId?.let { put("subscription_id", it) }
+            call.slotIndex?.let { put("slot_index", it) }
+            put("sim_label", call.simLabel)
+            put("sim_phone_number", call.simPhoneNumber)
+            put("sim_account_id", call.simAccountId)
+            put("sim_account_component", call.simAccountComponent)
+            put("created_at", System.currentTimeMillis())
+        }
+        prefs.edit().putString(KEY_MANAGED_DEVICE_CALL, json.toString()).commit()
+    }
+
+    fun loadManagedDeviceCall(): ManagedDeviceCall? = synchronized(lock) {
+        val raw = prefs.getString(KEY_MANAGED_DEVICE_CALL, null)
+        if (raw.isNullOrBlank()) return@synchronized null
+        try {
+            val json = JSONObject(raw)
+            val sessionId = json.optString("session_id", "").trim()
+            if (sessionId.isEmpty()) return@synchronized null
+            ManagedDeviceCall(
+                sessionId = sessionId,
+                phone = json.optString("phone", "").trim(),
+                contactName = optionalString(json, "contact_name"),
+                startedAt = json.optLong("started_at", 0L),
+                subscriptionId = optionalInt(json, "subscription_id"),
+                slotIndex = optionalInt(json, "slot_index"),
+                simLabel = optionalString(json, "sim_label"),
+                simPhoneNumber = optionalString(json, "sim_phone_number"),
+                simAccountId = optionalString(json, "sim_account_id"),
+                simAccountComponent = optionalString(json, "sim_account_component"),
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Clears the managed marker. When [sessionId] is provided the marker is
+     * only removed if it belongs to that session, so a delayed cleanup from an
+     * older call can never clear the marker of a newer call.
+     */
+    fun clearManagedDeviceCall(sessionId: String? = null) = synchronized(lock) {
+        if (sessionId != null) {
+            val raw = prefs.getString(KEY_MANAGED_DEVICE_CALL, null)
+            if (!raw.isNullOrBlank()) {
+                val stored = try {
+                    JSONObject(raw).optString("session_id", "").trim()
+                } catch (_: Exception) {
+                    ""
+                }
+                if (stored.isNotEmpty() && stored != sessionId) return@synchronized
+            }
+        }
+        prefs.edit().remove(KEY_MANAGED_DEVICE_CALL).commit()
+    }
+
+    private fun optionalString(json: JSONObject, key: String): String? {
+        if (!json.has(key) || json.isNull(key)) return null
+        return json.optString(key, "").trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun optionalInt(json: JSONObject, key: String): Int? {
+        if (!json.has(key) || json.isNull(key)) return null
+        return json.optInt(key)
+    }
+
+    private fun writeJsonObjectSync(key: String, value: JSONObject) {
+        prefs.edit().putString(key, value.toString()).commit()
+    }
+
     private fun pruneOldEntries(map: JSONObject, now: Long) {
         val keys = map.keys()
         val remove = mutableListOf<String>()
@@ -316,7 +522,10 @@ class RemoteCallStore(context: Context) {
         private const val KEY_CANCELLED_REQUESTS = "cancelled_requests"
         private const val KEY_ENDED_REQUESTS = "end_requests_claimed"
         private const val KEY_PENDING_LAUNCH_IDS = "pending_launch_ids"
+        private const val KEY_PENDING_DEVICE_CALL_EVENTS = "pending_device_call_events"
+        private const val KEY_MANAGED_DEVICE_CALL = "managed_device_call"
         private const val DEDUPE_RETENTION_MS = 24 * 60 * 60 * 1000L
+        private const val DEVICE_CALL_EVENT_RETENTION_MS = 24 * 60 * 60 * 1000L
     }
 }
 

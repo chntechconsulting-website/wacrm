@@ -207,6 +207,11 @@ class Settings(BaseSettings):
     MOBILE_CALL_EXPIRY_SWEEP_SECONDS: int = int(
         os.getenv("MOBILE_CALL_EXPIRY_SWEEP_SECONDS", "5")
     )
+    # Abandoned live device-call sessions older than this are closed as
+    # CALL_FAILED / SESSION_EXPIRED by the expiry sweep.
+    MOBILE_DEVICE_CALL_STALE_SECONDS: int = int(
+        os.getenv("MOBILE_DEVICE_CALL_STALE_SECONDS", "14400")
+    )
 
     # WA HRMS Channel Partner Integration (server-to-server only).
     # The API key and webhook signing secret must never reach the browser.

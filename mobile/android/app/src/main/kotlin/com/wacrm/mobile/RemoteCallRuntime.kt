@@ -110,6 +110,7 @@ object RemoteCallRuntime {
         )
         pollingAuthFailed = false
         syncPollingService(context)
+        DeviceCallLiveReporter.flushPending(context.applicationContext)
     }
 
     fun clearConfig(context: Context) {

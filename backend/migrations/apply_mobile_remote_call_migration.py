@@ -21,7 +21,7 @@ from sqlalchemy import inspect, text
 
 from database import Base, engine
 from models.call_log import CallLog  # noqa: F401 - ensure metadata is loaded
-from models.mobile_call import MobileCallRequest, MobileDevice
+from models.mobile_call import MobileCallRequest, MobileDevice, MobileDeviceCall
 
 
 CALLLOG_COLUMNS = {
@@ -34,7 +34,11 @@ def run_migration():
     print("=== Starting Mobile Remote Call DB Migration (additive) ===")
     Base.metadata.create_all(
         bind=engine,
-        tables=[MobileDevice.__table__, MobileCallRequest.__table__],
+        tables=[
+            MobileDevice.__table__,
+            MobileCallRequest.__table__,
+            MobileDeviceCall.__table__,
+        ],
         checkfirst=True,
     )
     inspector = inspect(engine)

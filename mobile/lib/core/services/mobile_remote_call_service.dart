@@ -240,6 +240,7 @@ class MobileRemoteCallService extends ChangeNotifier {
       if (!_registered) {
         await _ensureRegistered();
       }
+      await _flushPendingDeviceCallEvents();
       await _flushPendingResults();
       if (_registered) {
         await heartbeatNow();
@@ -269,6 +270,7 @@ class MobileRemoteCallService extends ChangeNotifier {
       await syncNativeConfig();
     }
     if (_registered && consentGranted && !_authInvalid) {
+      await _flushPendingDeviceCallEvents();
       await _flushPendingResults();
       await heartbeatNow(processPending: false);
     }
@@ -343,6 +345,7 @@ class MobileRemoteCallService extends ChangeNotifier {
                 'WACRM notification visible and allow background activity.'
           : 'Remote calling is enabled on this device.';
       _startHeartbeatTimer();
+      await _flushPendingDeviceCallEvents();
       await _flushPendingResults();
       await heartbeatNow(processPending: false);
       await _drainPendingLaunches();
@@ -371,6 +374,7 @@ class MobileRemoteCallService extends ChangeNotifier {
         await syncNativeConfig();
       }
       if (_registered && consentGranted && !_authInvalid) {
+        await _flushPendingDeviceCallEvents();
         await heartbeatNow(processPending: false);
       }
     } catch (error) {
@@ -410,6 +414,7 @@ class MobileRemoteCallService extends ChangeNotifier {
       await syncNativeConfig(registered: true);
       await syncNativeConfig();
       _startHeartbeatTimer();
+      await _flushPendingDeviceCallEvents();
       await _flushPendingResults();
       await heartbeatNow(processPending: false);
       _statusMessage = 'Device registration refreshed.';
@@ -720,6 +725,7 @@ class MobileRemoteCallService extends ChangeNotifier {
     if (_authInvalid || _heartbeatInFlight) return;
     _heartbeatInFlight = true;
     try {
+      await _flushPendingDeviceCallEvents();
       await _refreshDeviceInfo();
       final token = await _fetchFcmToken();
       final mapping = _officeSimMapping ?? await OfficeSimService.cached();
@@ -850,6 +856,7 @@ class MobileRemoteCallService extends ChangeNotifier {
     _activeHeartbeatInterval = interval;
     _heartbeatTimer = Timer.periodic(interval, (_) {
       if (!_listenerReady || _user == null) return;
+      unawaited(_flushPendingDeviceCallEvents());
       unawaited(_flushPendingResults());
       unawaited(heartbeatNow());
     });
@@ -1704,6 +1711,16 @@ class MobileRemoteCallService extends ChangeNotifier {
       'created_at': DateTime.now().toUtc().toIso8601String(),
     });
     await _savePendingResultEntries(userId, entries);
+  }
+
+  Future<void> _flushPendingDeviceCallEvents() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('flushPendingDeviceCallEvents');
+    } catch (_) {
+      // Native channel may be unavailable during hot restart; retried on the
+      // next heartbeat/resume triggers.
+    }
   }
 
   Future<void> _flushPendingResults() async {

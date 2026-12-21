@@ -30,7 +30,7 @@ from models.call_log import CallLog
 from models.employee import Employee
 from models.followup import Followup
 from models.lead import Lead
-from models.mobile_call import MobileCallRequest, MobileDevice
+from models.mobile_call import MobileCallRequest, MobileDevice, MobileDeviceCall
 from models.office_sim import OfficeSimMapping
 from models.user import User
 from routers import mobile_calls as mobile_calls_router
@@ -38,6 +38,7 @@ from services.auth import get_current_user
 from services.fcm_sender import BaseFCMSender, FCMResult, set_fcm_sender
 from services.mobile_call_service import (
     expire_due_requests,
+    expire_stale_device_calls,
     revoke_employee_devices,
 )
 from services.mobile_device_tokens import (
@@ -2078,6 +2079,405 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         self.assertEqual(repeat.json()["followup_id"], data["followup_id"])
         self.assertEqual(self.db.query(Followup).count(), 1)
         self.assertEqual(self._request_row(request_id).notes, "Updated notes")
+
+    # ------------------------------------------------------------------
+    # Live device-originated calls (incoming / native dialer / mobile app)
+    # ------------------------------------------------------------------
+    def _device_event(self, device_id="device-admin-1", **overrides):
+        body = {
+            "device_id": device_id,
+            "session_id": "dev-session-1",
+            "event_id": "evt-1",
+            "origin": "DEVICE_INCOMING",
+            "direction": "INCOMING",
+            "status": "RINGING",
+            "phone": "9876543210",
+            "started_at": get_ist_now().isoformat(),
+        }
+        body.update(overrides)
+        return self.client.post("/api/mobile-calls/device-calls/events", json=body)
+
+    def _device_call_row(self, session_id="dev-session-1"):
+        self.db.expire_all()
+        return (
+            self.db.query(MobileDeviceCall)
+            .filter(MobileDeviceCall.session_id == session_id)
+            .first()
+        )
+
+    def _device_ws_messages(self, session_id=None):
+        messages = []
+        for uid, msg in self.published:
+            if not isinstance(msg, dict) or msg.get("type") != "mobile_device_call":
+                continue
+            if session_id and (msg.get("call") or {}).get("session_id") != session_id:
+                continue
+            messages.append((uid, msg))
+        return messages
+
+    def test_device_call_lifecycle_reports_live_and_never_writes_call_log(self):
+        self._register_device()
+        before_call_logs = self.db.query(CallLog).count()
+        before_audit = self.db.query(AuditLog).count()
+
+        ringing = self._device_event(
+            session_id="dev-live-1",
+            event_id="e-ring",
+            phone="9876543210",
+            started_at=get_ist_now().isoformat(),
+        )
+        self.assertEqual(ringing.status_code, 200, ringing.text)
+        data = ringing.json()
+        self.assertTrue(data["accepted"])
+        self.assertEqual(data["event_id"], "e-ring")
+        call = data["call"]
+        self.assertTrue(call["is_device_call"])
+        self.assertEqual(call["session_id"], "dev-live-1")
+        self.assertEqual(call["status"], "RINGING")
+        self.assertFalse(call["is_terminal"])
+        self.assertEqual(call["origin"], "DEVICE_INCOMING")
+        self.assertEqual(call["origin_label"], "Incoming mobile call")
+        self.assertEqual(call["lead_id"], self.lead.id)
+        self.assertEqual(call["customer_phone"], "9876543210")
+        self.assertEqual(call["sim_match_status"], "UNKNOWN")
+        self.assertFalse(call["can_cancel"])
+        self.assertFalse(call["can_end_call"])
+        self.assertFalse(call["end_requested"])
+        self.assertEqual(call["duration_seconds"], 0)
+
+        active = self.client.get("/api/mobile-calls/device-calls/active")
+        self.assertEqual(active.status_code, 200, active.text)
+        self.assertEqual(
+            [c["session_id"] for c in active.json()["calls"]], ["dev-live-1"]
+        )
+
+        # Incoming answer transition: RINGING -> IN_CALL (rank increases).
+        in_call = self._device_event(
+            session_id="dev-live-1",
+            event_id="e-in-call",
+            status="IN_CALL",
+            offhook_at=get_ist_now().isoformat(),
+        )
+        self.assertEqual(in_call.status_code, 200, in_call.text)
+        self.assertTrue(in_call.json()["accepted"])
+        call = in_call.json()["call"]
+        self.assertEqual(call["status"], "IN_CALL")
+        self.assertEqual(call["status_label"], "In call")
+        self.assertIsNotNone(call["answered_at"])
+        # A stale regressive event is acknowledged but ignored.
+        stale = self._device_event(
+            session_id="dev-live-1", event_id="e-stale", status="RINGING"
+        )
+        self.assertEqual(stale.status_code, 200, stale.text)
+        self.assertFalse(stale.json()["accepted"])
+        self.assertEqual(stale.json()["reason"], "STALE_EVENT")
+        self.assertEqual(stale.json()["call"]["status"], "IN_CALL")
+
+        # COMPLETED without exact Android CallLog evidence is rejected.
+        invalid_complete = self._device_event(
+            session_id="dev-live-1",
+            event_id="e-bad-complete",
+            status="CALL_ENDED",
+            outcome="COMPLETED",
+            duration_seconds=0,
+            duration_accuracy="estimated",
+            evidence="OFFHOOK",
+        )
+        self.assertEqual(invalid_complete.status_code, 422, invalid_complete.text)
+        self.assertEqual(self._device_call_row("dev-live-1").status, "IN_CALL")
+
+        ended = self._device_event(
+            session_id="dev-live-1",
+            event_id="e-ended",
+            status="CALL_ENDED",
+            outcome="COMPLETED",
+            duration_seconds=42,
+            duration_accuracy="exact",
+            evidence="ANDROID_CALL_LOG",
+            native_call_reference="MOBILE_android_dev-live-1",
+            sim_account_id="office-account-2",
+            sim_subscription_id=2,
+            sim_label="Office SIM",
+            sim_slot=1,
+            ended_at=get_ist_now().isoformat(),
+        )
+        self.assertEqual(ended.status_code, 200, ended.text)
+        self.assertTrue(ended.json()["accepted"])
+        call = ended.json()["call"]
+        self.assertTrue(call["is_terminal"])
+        self.assertEqual(call["status"], "CALL_ENDED")
+        self.assertEqual(call["outcome"], "COMPLETED")
+        self.assertEqual(call["outcome_label"], "Completed")
+        self.assertEqual(call["duration_seconds"], 42)
+        self.assertTrue(call["duration_confirmed"])
+        self.assertEqual(call["sim_match_status"], "VERIFIED")
+        self.assertEqual(call["sim_label"], "Office SIM")
+        self.assertIsNotNone(call["ended_at"])
+
+        # Repeated terminal event is idempotently ignored.
+        duplicate = self._device_event(
+            session_id="dev-live-1",
+            event_id="e-ended-2",
+            status="CALL_ENDED",
+            outcome="MISSED",
+        )
+        self.assertEqual(duplicate.status_code, 200, duplicate.text)
+        self.assertFalse(duplicate.json()["accepted"])
+        self.assertEqual(duplicate.json()["reason"], "ALREADY_TERMINAL")
+
+        active = self.client.get("/api/mobile-calls/device-calls/active")
+        self.assertEqual(active.json()["calls"], [])
+
+        # No CRM call-log history row was created by the live endpoint.
+        self.assertEqual(self.db.query(CallLog).count(), before_call_logs)
+
+        # WS messages are JSON-safe and scoped to the owning user.
+        ws_messages = self._device_ws_messages("dev-live-1")
+        self.assertGreaterEqual(len(ws_messages), 3)
+        for uid, msg in ws_messages:
+            self.assertEqual(uid, self.admin_user.id)
+            json.dumps(msg)
+            self.assertIsInstance(msg["call"]["created_at"], str)
+        # Terminal transition audited exactly once.
+        self.db.expire_all()
+        ended_audits = (
+            self.db.query(AuditLog)
+            .filter(
+                AuditLog.action == "MOBILE_DEVICE_CALL_ENDED",
+                AuditLog.entity_id == "dev-live-1",
+            )
+            .all()
+        )
+        self.assertEqual(len(ended_audits), 1)
+        self.assertGreater(self.db.query(AuditLog).count(), before_audit)
+
+        # Heartbeat-owned device.call_state is untouched; last_seen is touched.
+        device = self._device()
+        self.db.refresh(device)
+        self.assertEqual(device.call_state, "IDLE")
+        self.assertIsNotNone(device.last_seen_at)
+
+    def test_device_call_auth_guards_session_reuse_and_collision(self):
+        self._register_device()
+        # Session id collision with an existing remote call request id.
+        created = self._create_request(request_id="req-collision")
+        self.assertEqual(created.status_code, 201, created.text)
+        collided = self._device_event(session_id="req-collision")
+        self.assertEqual(collided.status_code, 409, collided.text)
+
+        # Another employee cannot use this device id.
+        self._as(self.sales_user)
+        foreign_device = self._device_event()
+        self.assertEqual(foreign_device.status_code, 403, foreign_device.text)
+        self._as(self.admin_user)
+
+        # Consent missing blocks live reporting.
+        device = self._device()
+        device.consent_granted = False
+        self.db.commit()
+        no_consent = self._device_event(session_id="dev-no-consent")
+        self.assertEqual(no_consent.status_code, 403, no_consent.text)
+        device.consent_granted = True
+        self.db.commit()
+
+        # First device starts a live session, then is replaced by a new device.
+        first = self._device_event(session_id="dev-reuse-1")
+        self.assertEqual(first.status_code, 200, first.text)
+        replacement = self._register_device(device_id="device-admin-2")
+        self.assertEqual(replacement.status_code, 201, replacement.text)
+        reused = self._device_event(
+            device_id="device-admin-2", session_id="dev-reuse-1"
+        )
+        self.assertEqual(reused.status_code, 403, reused.text)
+
+        # Revoked device is rejected.
+        revoked = self.client.post(
+            "/api/mobile-calls/devices/revoke",
+            json={"device_id": "device-admin-2", "reason": "TEST"},
+        )
+        self.assertEqual(revoked.status_code, 200, revoked.text)
+        rejected = self._device_event(
+            device_id="device-admin-2", session_id="dev-after-revoke"
+        )
+        self.assertEqual(rejected.status_code, 403, rejected.text)
+
+    def test_device_call_supersede_recovery_and_stale_expiry(self):
+        self._register_device()
+        first = self._device_event(
+            session_id="dev-old", event_id="old-ring", status="RINGING"
+        )
+        self.assertEqual(first.status_code, 200, first.text)
+        second = self._device_event(
+            session_id="dev-new",
+            event_id="new-ring",
+            origin="DEVICE_OUTGOING",
+            direction="OUTGOING",
+            status="OFFHOOK",
+            phone="9876543211",
+        )
+        self.assertEqual(second.status_code, 200, second.text)
+
+        old_row = self._device_call_row("dev-old")
+        self.assertEqual(old_row.status, "CALL_FAILED")
+        self.assertEqual(old_row.outcome, "FAILED")
+        self.assertEqual(old_row.failure_code, "SUPERSEDED")
+        self.assertIsNotNone(old_row.ended_at)
+
+        # Delayed old terminal event must not supersede or modify the new call.
+        delayed = self._device_event(
+            session_id="dev-old",
+            event_id="old-end",
+            status="CALL_ENDED",
+            outcome="MISSED",
+        )
+        self.assertEqual(delayed.status_code, 200, delayed.text)
+        self.assertFalse(delayed.json()["accepted"])
+        self.assertEqual(delayed.json()["reason"], "ALREADY_TERMINAL")
+        self.assertEqual(self._device_call_row("dev-new").status, "OFFHOOK")
+
+        # Delayed terminal for an unknown session is stored terminal but must
+        # never supersede the active newer session on the device.
+        unknown_terminal = self._device_event(
+            session_id="dev-unknown-old",
+            event_id="unknown-end",
+            origin="DEVICE_OUTGOING",
+            direction="OUTGOING",
+            status="CALL_ENDED",
+            outcome="NO_ANSWER",
+        )
+        self.assertEqual(unknown_terminal.status_code, 200, unknown_terminal.text)
+        self.assertTrue(unknown_terminal.json()["accepted"])
+        self.assertEqual(self._device_call_row("dev-new").status, "OFFHOOK")
+
+        active = self.client.get("/api/mobile-calls/device-calls/active")
+        self.assertEqual(
+            [c["session_id"] for c in active.json()["calls"]], ["dev-new"]
+        )
+
+        # Stale live session expires to CALL_FAILED/SESSION_EXPIRED.
+        new_row = self._device_call_row("dev-new")
+        new_row.last_event_at = get_ist_now() - timedelta(hours=5)
+        self.db.commit()
+        expired = self.client.get("/api/mobile-calls/device-calls/active")
+        self.assertEqual(expired.status_code, 200, expired.text)
+        self.assertEqual(expired.json()["calls"], [])
+        new_row = self._device_call_row("dev-new")
+        self.assertEqual(new_row.status, "CALL_FAILED")
+        self.assertEqual(new_row.outcome, "FAILED")
+        self.assertEqual(new_row.failure_code, "SESSION_EXPIRED")
+        self.assertEqual(new_row.duration_seconds, 0)
+        # Explicit service call is idempotent once already terminal.
+        self.assertEqual(expire_stale_device_calls(self.db), [])
+
+    def test_device_call_evidence_rules_and_outcome_semantics(self):
+        self._register_device()
+        self.assertEqual(
+            self._device_event(session_id="dev-evidence").status_code, 200
+        )
+        # Unsupported values are rejected with 422.
+        self.assertEqual(
+            self._device_event(
+                session_id="dev-evidence", status="CONNECTED"
+            ).status_code,
+            422,
+        )
+        self.assertEqual(
+            self._device_event(
+                session_id="dev-evidence", origin="WEB"
+            ).status_code,
+            422,
+        )
+        self.assertEqual(
+            self._device_event(
+                session_id="dev-evidence",
+                status="CALL_ENDED",
+                outcome="FAILED",
+            ).status_code,
+            422,
+        )
+        # Non-COMPLETED terminals force duration to zero and never confirm it.
+        missed = self._device_event(
+            session_id="dev-evidence",
+            status="CALL_ENDED",
+            outcome="MISSED",
+            duration_seconds=35,
+            duration_accuracy="exact",
+            evidence="ANDROID_CALL_LOG",
+        )
+        self.assertEqual(missed.status_code, 200, missed.text)
+        call = missed.json()["call"]
+        self.assertEqual(call["outcome"], "MISSED")
+        self.assertEqual(call["duration_seconds"], 0)
+        self.assertFalse(call["duration_confirmed"])
+        # SIM match is informational and never blocks the event.
+        other_sim = self._device_event(
+            session_id="dev-other-sim",
+            event_id="sim-1",
+            origin="DEVICE_OUTGOING",
+            direction="OUTGOING",
+            status="OFFHOOK",
+            phone="9876543211",
+            sim_account_id="personal-account-9",
+            sim_subscription_id=9,
+        )
+        self.assertEqual(other_sim.status_code, 200, other_sim.text)
+        self.assertEqual(other_sim.json()["call"]["sim_match_status"], "NOT_OFFICE_SIM")
+        self.assertEqual(other_sim.json()["call"]["sim_account_id"], "personal-account-9")
+        self.assertEqual(other_sim.json()["call"]["sim_subscription_id"], 9)
+
+        failed = self._device_event(
+            session_id="dev-other-sim",
+            event_id="sim-2",
+            origin="DEVICE_OUTGOING",
+            direction="OUTGOING",
+            status="CALL_FAILED",
+        )
+        self.assertEqual(failed.status_code, 200, failed.text)
+        call = failed.json()["call"]
+        self.assertEqual(call["outcome"], "FAILED")
+        self.assertEqual(call["failure_code"], "CALL_FAILED_ON_DEVICE")
+        self.assertEqual(call["duration_seconds"], 0)
+        self.assertFalse(call["duration_confirmed"])
+
+    def test_device_call_customer_resolution_is_conservative_and_user_scoped(self):
+        self._as(self.sales_user)
+        self.assertEqual(
+            self._register_device(device_id="device-sales-1").status_code, 201
+        )
+        # Report the admin's lead phone from the sales user's device with a
+        # spoofed lead_id. It must not be linked or expose the admin's lead.
+        incoming = self._device_event(
+            device_id="device-sales-1",
+            session_id="dev-sales-1",
+            phone="9876543210",
+            lead_id=self.lead.id,
+            customer_name="Spoofed Name",
+        )
+        self.assertEqual(incoming.status_code, 200, incoming.text)
+        call = incoming.json()["call"]
+        self.assertIsNone(call["lead_id"])
+        self.assertIsNone(call["lead_name"])
+        self.assertEqual(call["customer_phone"], "9876543210")
+        self.assertEqual(call["customer_name"], "Spoofed Name")
+        # WS went only to the owning sales user.
+        for uid, _ in self._device_ws_messages("dev-sales-1"):
+            self.assertEqual(uid, self.sales_user.id)
+
+        # The sales user's own assigned lead resolves normally.
+        own = self._device_event(
+            device_id="device-sales-1",
+            session_id="dev-sales-2",
+            phone="9876543211",
+            event_id="e-own",
+        )
+        self.assertEqual(own.status_code, 200, own.text)
+        self.assertEqual(own.json()["call"]["lead_id"], self.sales_lead.id)
+        self.assertEqual(own.json()["call"]["customer_name"], "Bob Buyer")
+        # An admin cannot list the sales user's active device calls.
+        self._as(self.admin_user)
+        admin_active = self.client.get("/api/mobile-calls/device-calls/active")
+        self.assertEqual(admin_active.status_code, 200, admin_active.text)
+        self.assertEqual(admin_active.json()["calls"], [])
 
     # ------------------------------------------------------------------
     # WebSocket payload serialization

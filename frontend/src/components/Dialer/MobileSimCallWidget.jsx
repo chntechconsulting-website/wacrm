@@ -92,6 +92,134 @@ const STATUS_META = {
   }
 };
 
+const DEVICE_TERMINAL_STATUSES = new Set(['CALL_ENDED', 'CALL_FAILED']);
+
+const DEVICE_STATUS_META = {
+  RINGING: {
+    label: 'Incoming call',
+    tone: 'is-pending',
+    description: 'Your Android phone is ringing. Answer or decline the call on the phone.'
+  },
+  DIALLING: {
+    label: 'Dialling on mobile',
+    tone: 'is-dialing',
+    description: 'Your Android phone is dialling. Connection is not confirmed yet.'
+  },
+  OFFHOOK: {
+    label: 'Call in progress',
+    tone: 'is-dialing',
+    description: 'The call is active on your Android phone. Connected state is not confirmed until the call ends and Android Call Log evidence is available.'
+  },
+  IN_CALL: {
+    label: 'In call',
+    tone: 'is-dialing',
+    description: 'The call is active on your Android phone. Elapsed time is measured from the off-hook time; connected state is confirmed only from Call Log after the call ends.'
+  },
+  CALL_ENDED: {
+    label: 'Call ended',
+    tone: 'is-ended',
+    description: 'The call ended on your Android phone.'
+  },
+  CALL_FAILED: {
+    label: 'Call failed',
+    tone: 'is-error',
+    description: 'The call could not be completed on your Android phone. See the details below.'
+  }
+};
+
+const DEVICE_ORIGIN_LABELS = {
+  DEVICE_INCOMING: 'Incoming mobile call',
+  DEVICE_OUTGOING: 'Dialled on mobile',
+  MOBILE_APP: 'Mobile app call'
+};
+
+const DEVICE_DIRECTION_LABELS = {
+  INCOMING: 'Incoming',
+  OUTGOING: 'Outgoing',
+  UNKNOWN: 'Unknown'
+};
+
+const SIM_MATCH_META = {
+  VERIFIED: {
+    label: 'Office SIM verified',
+    tone: 'is-ok',
+    description: 'The SIM reported by Android matches the verified Office SIM.'
+  },
+  NOT_OFFICE_SIM: {
+    label: 'Not the Office SIM',
+    tone: 'is-warn',
+    description: 'The SIM reported by Android does not match the configured Office SIM.'
+  },
+  OFFICE_SIM_NOT_CONFIGURED: {
+    label: 'No Office SIM configured',
+    tone: 'is-warn',
+    description: 'No Office SIM mapping is configured for this employee.'
+  },
+  OFFICE_SIM_UNVERIFIED: {
+    label: 'Office SIM not verified',
+    tone: 'is-warn',
+    description: 'The employee Office SIM mapping has not been verified.'
+  },
+  UNKNOWN: {
+    label: 'SIM not reported',
+    tone: '',
+    description: 'Android did not report a SIM identifier for this call.'
+  }
+};
+
+const isDeviceCallTerminalStatus = (status) =>
+  DEVICE_TERMINAL_STATUSES.has(String(status || '').toUpperCase());
+
+const isDeviceCallTerminal = (call) =>
+  Boolean(call?.is_terminal) ||
+  isDeviceCallTerminalStatus(call?.status);
+
+const normalizeDeviceCall = (incoming) => {
+  if (!incoming || !incoming.session_id) return null;
+  const status = String(incoming.status || '').toUpperCase();
+  return { ...incoming, status };
+};
+
+const mergeDeviceCall = (prev, incoming) => {
+  if (!incoming || !incoming.session_id) return prev;
+  if (!prev) return incoming;
+  if (prev.session_id !== incoming.session_id) return prev;
+  if (isDeviceCallTerminal(prev) && !isDeviceCallTerminal(incoming)) return prev;
+  const prevTs = parseServerTs(
+    prev.last_event_at || prev.updated_at || prev.created_at
+  );
+  const incomingTs = parseServerTs(
+    incoming.last_event_at || incoming.updated_at || incoming.created_at
+  );
+  if (incomingTs && prevTs && incomingTs < prevTs) return prev;
+  const prevHistory = Array.isArray(prev.status_history)
+    ? prev.status_history.length
+    : 0;
+  const incomingHistory = Array.isArray(incoming.status_history)
+    ? incoming.status_history.length
+    : 0;
+  if (incomingHistory < prevHistory && incomingTs <= prevTs) return prev;
+  if (incomingTs && prevTs && incomingTs === prevTs && incomingHistory <= prevHistory) {
+    return prev;
+  }
+  return { ...prev, ...incoming };
+};
+
+const describeDeviceCallSim = (call) => {
+  const info = call?.office_sim || {};
+  const label = call?.sim_label || info.display_name || info.carrier_name || '';
+  const slot = call?.sim_slot ?? info.sim_slot;
+  const phoneNumber =
+    call?.sim_phone_number || info.phone_number || '';
+  const parts = [];
+  if (label) parts.push(label);
+  if (slot !== null && slot !== undefined && slot !== '') {
+    parts.push(`SIM slot ${slot}`);
+  }
+  if (phoneNumber) parts.push(phoneNumber);
+  return parts.join(' · ') || 'SIM not reported';
+};
+
 const FAILURE_GUIDANCE = {
   INVALID_PHONE:
     'Enter a valid customer phone number (7 to 15 digits, with optional +, spaces, hyphens or brackets).',
@@ -148,7 +276,11 @@ const FAILURE_GUIDANCE = {
   INVALID_NUMBER:
     'The phone rejected the customer number as invalid. Check the number and try again.',
   BACKGROUND_RESTRICTED:
-    'Android blocked background delivery. Set the mobile app’s battery usage to Unrestricted and allow background activity/autostart.'
+    'Android blocked background delivery. Set the mobile app’s battery usage to Unrestricted and allow background activity/autostart.',
+  SESSION_EXPIRED:
+    'The Android phone stopped sending live updates, so this live call session expired. Check the phone and the synced Call Logs for the final result.',
+  SUPERSEDED:
+    'Another call started on the phone before this live call session finished, so this live session was closed. Check the synced Call Logs for the final result.'
 };
 
 const isTerminalStatus = (status) =>
@@ -383,6 +515,13 @@ const MobileSimCallWidget = () => {
   // ---------------------------------------------------------------------
   const [activeRequest, setActiveRequest] = useState(null);
   const activeRequestRef = useRef(null);
+  // Device-originated live calls (incoming, native dialer, mobile app) are
+  // tracked separately from web call requests. A live web request keeps display
+  // priority, while a device call is still recovered/updated in the background.
+  const [activeDeviceCall, setActiveDeviceCall] = useState(null);
+  const activeDeviceCallRef = useRef(null);
+  const deviceStateUpdatedAtRef = useRef(0);
+  const dismissedDeviceSessionsRef = useRef(new Set());
   const [popupMinimized, setPopupMinimized] = useState(() => {
     try {
       const saved = localStorage.getItem('mobile_sim_dialer_minimized');
@@ -424,10 +563,19 @@ const MobileSimCallWidget = () => {
 
   const activeRequestId = activeRequest?.request_id || null;
   const activeStatus = activeRequest?.status ? String(activeRequest.status).toUpperCase() : null;
+  const activeDeviceCallSessionId = activeDeviceCall?.session_id || null;
+  const activeDeviceStatus = activeDeviceCall?.status
+    ? String(activeDeviceCall.status).toUpperCase()
+    : null;
+  const activeDeviceTerminal = isDeviceCallTerminal(activeDeviceCall);
 
   useEffect(() => {
     activeRequestRef.current = activeRequest;
   }, [activeRequest]);
+
+  useEffect(() => {
+    activeDeviceCallRef.current = activeDeviceCall;
+  }, [activeDeviceCall]);
 
   useEffect(() => {
     try {
@@ -465,7 +613,7 @@ const MobileSimCallWidget = () => {
     resetChooser();
     // With no call in progress, cancelling tucks the dialer back into its pill.
     // If a call display is active, closing the chooser returns to that display.
-    if (!activeRequestRef.current) {
+    if (!activeRequestRef.current && !activeDeviceCallRef.current) {
       setPopupMinimized(true);
     }
   }, [resetChooser]);
@@ -608,6 +756,87 @@ const MobileSimCallWidget = () => {
     }
   }, [resetInteractionState]);
 
+  const applyDeviceCall = useCallback((rawIncoming) => {
+    const incoming = normalizeDeviceCall(rawIncoming);
+    if (!incoming) return;
+    const current = activeDeviceCallRef.current;
+    const incomingTerminal = isDeviceCallTerminal(incoming);
+    if (incomingTerminal && dismissedDeviceSessionsRef.current.has(incoming.session_id)) {
+      return;
+    }
+    if (!current) {
+      // A terminal event for an unknown/old session must never surface a popup.
+      if (incomingTerminal) return;
+      activeDeviceCallRef.current = incoming;
+      deviceStateUpdatedAtRef.current = Date.now();
+      setActiveDeviceCall(incoming);
+      setPopupMinimized(false);
+      return;
+    }
+    if (current.session_id === incoming.session_id) {
+      const merged = mergeDeviceCall(current, incoming);
+      if (merged === current) return;
+      activeDeviceCallRef.current = merged;
+      deviceStateUpdatedAtRef.current = Date.now();
+      setActiveDeviceCall(merged);
+      return;
+    }
+    // Terminal events for a different/old session must not replace a newer live
+    // session (and must not create a popup for an unknown session).
+    if (incomingTerminal) return;
+    const currentTs = parseServerTs(
+      current.started_at || current.created_at || current.last_event_at
+    );
+    const incomingTs = parseServerTs(
+      incoming.started_at || incoming.created_at || incoming.last_event_at
+    );
+    if (incomingTs && currentTs && incomingTs < currentTs) return;
+    activeDeviceCallRef.current = incoming;
+    deviceStateUpdatedAtRef.current = Date.now();
+    setActiveDeviceCall(incoming);
+    setPopupMinimized(false);
+  }, []);
+
+  const recoverActiveDeviceCall = useCallback(async () => {
+    const startedAt = Date.now();
+    try {
+      const res = await API.get('/mobile-calls/device-calls/active', {
+        skipCache: true
+      });
+      // A newer WebSocket/poll update arrived while this request was in flight.
+      // Do not overwrite or clear the popup from the older snapshot.
+      if (deviceStateUpdatedAtRef.current >= startedAt) return;
+      const rows = Array.isArray(res.data?.calls) ? res.data.calls : [];
+      let newest = null;
+      let newestTs = -Infinity;
+      for (const row of rows) {
+        const normalized = normalizeDeviceCall(row);
+        if (!normalized || isDeviceCallTerminal(normalized)) continue;
+        const ts = parseServerTs(
+          normalized.last_event_at ||
+            normalized.updated_at ||
+            normalized.started_at ||
+            normalized.created_at
+        );
+        if (!newest || ts > newestTs) {
+          newest = normalized;
+          newestTs = ts;
+        }
+      }
+      if (newest) {
+        applyDeviceCall(newest);
+        return;
+      }
+      const current = activeDeviceCallRef.current;
+      if (current && !isDeviceCallTerminal(current)) {
+        activeDeviceCallRef.current = null;
+        setActiveDeviceCall(null);
+      }
+    } catch {
+      // Recovery is best-effort; WebSocket and the next poll retry later.
+    }
+  }, [applyDeviceCall]);
+
   // Real-time status updates over the existing authenticated notifications socket.
   useEffect(() => {
     let stopped = false;
@@ -643,8 +872,11 @@ const MobileSimCallWidget = () => {
         }
         if (message?.type === 'mobile_call_status' && message.request) {
           applyRequest(message.request);
+        } else if (message?.type === 'mobile_device_call' && message.call) {
+          applyDeviceCall(message.call);
         } else if (message?.type === 'connected') {
           recoverActiveRequest();
+          recoverActiveDeviceCall();
         }
       };
       currentSocket.onclose = () => {
@@ -673,7 +905,7 @@ const MobileSimCallWidget = () => {
         socket = null;
       }
     };
-  }, [applyRequest, recoverActiveRequest]);
+  }, [applyDeviceCall, applyRequest, recoverActiveDeviceCall, recoverActiveRequest]);
 
   // Recover in-progress calls after refresh/reconnect and catch requests created
   // in another tab if the WebSocket is unavailable.
@@ -702,6 +934,68 @@ const MobileSimCallWidget = () => {
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
   }, [recoverActiveRequest]);
+
+  // Recover live device-originated calls after refresh/reconnect and catch
+  // calls whose WebSocket updates were missed.
+  useEffect(() => {
+    const initialRecovery = window.setTimeout(() => {
+      recoverActiveDeviceCall();
+    }, 0);
+    const interval = window.setInterval(() => {
+      const current = activeDeviceCallRef.current;
+      if (!document.hidden && (!current || isDeviceCallTerminal(current))) {
+        recoverActiveDeviceCall();
+      }
+    }, 10000);
+    const onFocusOrVisible = () => {
+      const current = activeDeviceCallRef.current;
+      if (!document.hidden && (!current || isDeviceCallTerminal(current))) {
+        recoverActiveDeviceCall();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.clearTimeout(initialRecovery);
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [recoverActiveDeviceCall]);
+
+  // Polling fallback while a device-originated call is live.
+  useEffect(() => {
+    if (!activeDeviceCallSessionId || activeDeviceTerminal) return undefined;
+    const poll = () => {
+      if (document.hidden) return;
+      recoverActiveDeviceCall();
+    };
+    const interval = window.setInterval(poll, 2500);
+    const onFocusOrVisible = () => {
+      if (!document.hidden) poll();
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [activeDeviceCallSessionId, activeDeviceTerminal, recoverActiveDeviceCall]);
+
+  // Auto-dismiss a completed device-originated call after ~10 seconds.
+  useEffect(() => {
+    if (!activeDeviceCallSessionId || !activeDeviceTerminal) return undefined;
+    const sessionId = activeDeviceCallSessionId;
+    const timer = window.setTimeout(() => {
+      const current = activeDeviceCallRef.current;
+      if (current?.session_id === sessionId && isDeviceCallTerminal(current)) {
+        activeDeviceCallRef.current = null;
+        setActiveDeviceCall(null);
+      }
+    }, 10000);
+    return () => window.clearTimeout(timer);
+  }, [activeDeviceCallSessionId, activeDeviceTerminal]);
 
   // Polling fallback while a request is active; never invents status changes.
   useEffect(() => {
@@ -737,16 +1031,19 @@ const MobileSimCallWidget = () => {
     };
   }, [activeRequestId, activeStatus]);
 
-  // Live duration only while Android has confirmed the call as CONNECTED.
+  // Live duration only while Android has confirmed the call as CONNECTED, or
+  // for a device-originated call while it is OFFHOOK/IN_CALL (from offhook_at).
+  const deviceCallTimerActive =
+    activeDeviceStatus === 'OFFHOOK' || activeDeviceStatus === 'IN_CALL';
   useEffect(() => {
-    if (activeStatus !== 'CONNECTED' || !activeRequestId) return undefined;
+    if (activeStatus !== 'CONNECTED' && !deviceCallTimerActive) return undefined;
     const kickoff = window.setTimeout(() => setNowTick(Date.now()), 0);
     const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => {
       window.clearTimeout(kickoff);
       window.clearInterval(timer);
     };
-  }, [activeRequestId, activeStatus]);
+  }, [activeRequestId, activeStatus, activeDeviceCallSessionId, deviceCallTimerActive]);
 
   const loadContext = useCallback(async (phone, contact) => {
     const seq = ++contextSeqRef.current;
@@ -1128,6 +1425,22 @@ const MobileSimCallWidget = () => {
     setPopupMinimized(false);
   };
 
+  const closeDeviceCall = useCallback(() => {
+    const current = activeDeviceCallRef.current;
+    if (current?.session_id) {
+      const dismissed = dismissedDeviceSessionsRef.current;
+      dismissed.add(current.session_id);
+      while (dismissed.size > 50) {
+        const oldest = dismissed.values().next().value;
+        if (oldest === undefined) break;
+        dismissed.delete(oldest);
+      }
+    }
+    activeDeviceCallRef.current = null;
+    setActiveDeviceCall(null);
+    setPopupMinimized(false);
+  }, []);
+
   // ---------------------------------------------------------------------
   // Derived display values
   // ---------------------------------------------------------------------
@@ -1220,6 +1533,130 @@ const MobileSimCallWidget = () => {
       activeRequest.office_sim?.carrier ||
       'Office SIM'
     : '';
+
+  let activeDeviceMeta = null;
+  if (activeDeviceStatus) {
+    const base = DEVICE_STATUS_META[activeDeviceStatus] || {
+      label: activeDeviceStatus.replace(/_/g, ' '),
+      tone: 'is-pending',
+      description: ''
+    };
+    activeDeviceMeta = {
+      ...base,
+      label: activeDeviceCall?.status_label || base.label || activeDeviceStatus
+    };
+    if (activeDeviceStatus === 'CALL_ENDED' && activeDeviceCall?.duration_confirmed) {
+      activeDeviceMeta = {
+        ...activeDeviceMeta,
+        description:
+          'The call ended and the connected duration was confirmed by Android Call Log.'
+      };
+    }
+  }
+  const activeDeviceStatusLabel =
+    activeDeviceCall?.status_label ||
+    activeDeviceMeta?.label ||
+    activeDeviceStatus ||
+    '';
+
+  let deviceDisplayDurationSeconds = null;
+  if (activeDeviceCall) {
+    if (activeDeviceStatus === 'OFFHOOK' || activeDeviceStatus === 'IN_CALL') {
+      const offhookDate = parseServerDate(activeDeviceCall.offhook_at);
+      if (offhookDate) {
+        deviceDisplayDurationSeconds = Math.max(
+          0,
+          Math.floor((nowTick - offhookDate.getTime()) / 1000)
+        );
+      }
+    } else if (activeDeviceTerminal && activeDeviceCall.duration_confirmed) {
+      const finalDuration = Number(activeDeviceCall.duration_seconds) || 0;
+      if (finalDuration > 0) deviceDisplayDurationSeconds = finalDuration;
+    }
+  }
+  const showDeviceDuration = deviceDisplayDurationSeconds !== null;
+
+  const deviceFailureCode = activeDeviceCall?.failure_code
+    ? String(activeDeviceCall.failure_code).toUpperCase()
+    : null;
+  const deviceFailureGuidance = deviceFailureCode
+    ? FAILURE_GUIDANCE[deviceFailureCode] || null
+    : null;
+  const showDeviceFailurePanel =
+    Boolean(activeDeviceCall?.failure_message || deviceFailureCode) &&
+    activeDeviceStatus !== 'CALL_ENDED';
+
+  const deviceHistoryEntries = Array.isArray(activeDeviceCall?.status_history)
+    ? [...activeDeviceCall.status_history].reverse()
+    : [];
+
+  const deviceOrigin = activeDeviceCall?.origin
+    ? String(activeDeviceCall.origin).toUpperCase()
+    : '';
+  const deviceOriginLabel =
+    activeDeviceCall?.origin_label ||
+    DEVICE_ORIGIN_LABELS[deviceOrigin] ||
+    activeDeviceCall?.call_origin ||
+    'Mobile call';
+  const deviceDirection = activeDeviceCall?.direction
+    ? String(activeDeviceCall.direction).toUpperCase()
+    : '';
+  const deviceDirectionLabel =
+    activeDeviceCall?.direction_label ||
+    DEVICE_DIRECTION_LABELS[deviceDirection] ||
+    (deviceDirection ? deviceDirection.replace(/_/g, ' ') : '');
+  const deviceSimText = activeDeviceCall
+    ? describeDeviceCallSim(activeDeviceCall)
+    : '';
+  const deviceSimMatchKey = String(
+    activeDeviceCall?.sim_match_status || 'UNKNOWN'
+  ).toUpperCase();
+  const deviceSimMatchMeta =
+    SIM_MATCH_META[deviceSimMatchKey] || SIM_MATCH_META.UNKNOWN;
+  const deviceTitleName = activeDeviceCall
+    ? activeDeviceCall.customer_name ||
+      activeDeviceCall.lead_name ||
+      activeDeviceCall.contact_name ||
+      activeDeviceCall.customer_phone ||
+      activeDeviceCall.phone ||
+      'Unknown caller'
+    : '';
+  const devicePhone =
+    activeDeviceCall?.customer_phone || activeDeviceCall?.phone || '';
+  const deviceSubtitlePhone =
+    devicePhone &&
+    String(devicePhone).trim() !== String(deviceTitleName).trim()
+      ? devicePhone
+      : null;
+  const deviceInitials = activeDeviceCall
+    ? getCallInitials(deviceTitleName, devicePhone)
+    : '';
+  const deviceSimLabel = activeDeviceCall
+    ? activeDeviceCall.sim_label ||
+      activeDeviceCall.office_sim?.display_name ||
+      activeDeviceCall.office_sim?.carrier_name ||
+      ''
+    : '';
+  const deviceOutcome = activeDeviceCall?.outcome
+    ? String(activeDeviceCall.outcome).toUpperCase()
+    : null;
+  const deviceOutcomeLabel =
+    activeDeviceCall?.outcome_label ||
+    (deviceOutcome ? deviceOutcome.replace(/_/g, ' ') : '');
+
+  const requestLive = Boolean(activeRequest && !activeTerminal);
+  let displayMode = 'chooser';
+  if (chooser) {
+    displayMode = 'chooser';
+  } else if (requestLive) {
+    displayMode = 'request';
+  } else if (activeDeviceCall) {
+    displayMode = 'device';
+  } else if (activeRequest) {
+    displayMode = 'request';
+  }
+  const showLiveCallWindow = displayMode !== 'chooser';
+
   const endRequested = Boolean(
     activeRequest?.request_id &&
       (activeRequest.end_requested ||
@@ -1239,10 +1676,17 @@ const MobileSimCallWidget = () => {
 
   let pillDotTone = 'is-ready';
   let pillSubtitle = 'Office SIM · Ready';
-  if (activeRequest) {
+  if (displayMode === 'request' && activeRequest) {
     pillDotTone = activeMeta?.tone || 'is-pending';
     pillSubtitle = `${activeStatusLabel}${
       showDuration ? ` · ${formatDuration(displayDurationSeconds)}` : ''
+    }`;
+  } else if (displayMode === 'device' && activeDeviceCall) {
+    pillDotTone = activeDeviceMeta?.tone || 'is-pending';
+    pillSubtitle = `${activeDeviceStatusLabel}${
+      showDeviceDuration
+        ? ` · ${formatDuration(deviceDisplayDurationSeconds)}`
+        : ''
     }`;
   } else if (chooser) {
     pillDotTone = 'is-pending';
@@ -1255,8 +1699,9 @@ const MobileSimCallWidget = () => {
   }
 
   // DooCTI-capable accounts keep their own floating window in the same corner;
-  // only surface Mobile SIM for an explicit chooser or a live call request.
-  if (dooctiWidgetMounted && !chooser && !activeRequest) {
+  // only surface Mobile SIM for an explicit chooser, a live call request or a
+  // live device-originated call.
+  if (dooctiWidgetMounted && !chooser && !activeRequest && !activeDeviceCall) {
     return null;
   }
 
@@ -1288,7 +1733,7 @@ const MobileSimCallWidget = () => {
       ) : (
         <section
           className={`msc-window ${
-            activeRequest && !chooser ? 'has-active-call is-in-call' : ''
+            showLiveCallWindow ? 'has-active-call is-in-call' : ''
           }`}
           role="dialog"
           aria-modal="false"
@@ -1304,12 +1749,18 @@ const MobileSimCallWidget = () => {
               </span>
               <span
                 className={`msc-header-pill ${
-                  activeRequest && !chooser
-                    ? activeMeta?.tone || 'is-pending'
+                  showLiveCallWindow
+                    ? displayMode === 'request'
+                      ? activeMeta?.tone || 'is-pending'
+                      : activeDeviceMeta?.tone || 'is-pending'
                     : ''
                 }`}
               >
-                {activeRequest && !chooser ? activeStatusLabel : 'Office SIM'}
+                {showLiveCallWindow
+                  ? displayMode === 'request'
+                    ? activeStatusLabel
+                    : activeDeviceStatusLabel
+                  : 'Office SIM'}
               </span>
             </div>
             <div className="msc-window-actions">
@@ -1325,13 +1776,24 @@ const MobileSimCallWidget = () => {
                   <X size={16} />
                 </button>
               ) : null}
-              {!chooser && activeRequest && activeTerminal ? (
+              {displayMode === 'request' && activeTerminal ? (
                 <button
                   type="button"
                   className="msc-header-btn"
                   onClick={closePopup}
                   aria-label="Close call status"
                   title="Dismiss call status"
+                >
+                  <X size={16} />
+                </button>
+              ) : null}
+              {displayMode === 'device' && activeDeviceTerminal ? (
+                <button
+                  type="button"
+                  className="msc-header-btn"
+                  onClick={closeDeviceCall}
+                  aria-label="Close device call status"
+                  title="Dismiss device call status"
                 >
                   <X size={16} />
                 </button>
@@ -1351,7 +1813,7 @@ const MobileSimCallWidget = () => {
 
           <div className="msc-window-body">
             {/* Chooser or idle manual dial view */}
-            {!activeRequest || chooser ? (
+            {displayMode === 'chooser' ? (
               <>
                 <div className="msc-chooser-head">
                   <div className="msc-chooser-head-text">
@@ -1707,7 +2169,7 @@ const MobileSimCallWidget = () => {
             ) : null}
 
             {/* Live remote call display */}
-            {activeRequest && !chooser ? (
+            {displayMode === 'request' && activeRequest ? (
               <>
                 <div className="msc-call-hero">
                   <div className="msc-incall-top">
@@ -2292,6 +2754,216 @@ const MobileSimCallWidget = () => {
             </span>
             <span>Source: {activeRequest.call_origin || 'Web to Mobile SIM'}</span>
           </div>
+              </>
+            ) : null}
+
+            {/* Live device-originated call display (incoming / native dialler / mobile app) */}
+            {displayMode === 'device' && activeDeviceCall ? (
+              <>
+                <div className="msc-call-hero">
+                  <div className="msc-incall-top">
+                    <span
+                      className="msc-incall-sim-pill"
+                      title={`${deviceOriginLabel}${
+                        deviceSimLabel ? ` — ${deviceSimLabel}` : ''
+                      }`}
+                    >
+                      <Smartphone size={13} />
+                      <span>
+                        {deviceOriginLabel}
+                        {deviceSimLabel ? ` • ${deviceSimLabel}` : ''}
+                      </span>
+                    </span>
+                  </div>
+                  <div
+                    className={`msc-incall-avatar ${
+                      activeDeviceMeta?.tone || 'is-pending'
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {deviceInitials}
+                  </div>
+                  <h3 id="msc-popup-title" className="msc-incall-name">
+                    {deviceTitleName}
+                  </h3>
+                  {deviceSubtitlePhone ? (
+                    <span className="msc-incall-phone">
+                      {deviceSubtitlePhone}
+                    </span>
+                  ) : null}
+                  <div className="msc-incall-status-pill" role="status">
+                    <span
+                      className={`msc-incall-status-dot ${
+                        activeDeviceMeta?.tone || 'is-pending'
+                      }`}
+                    />
+                    <span>{activeDeviceStatusLabel}</span>
+                    {showDeviceDuration ? (
+                      <>
+                        <span className="msc-incall-divider" />
+                        <span className="msc-incall-duration">
+                          {formatDuration(deviceDisplayDurationSeconds)}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                  {activeDeviceMeta?.description ? (
+                    <p className="msc-status-desc">
+                      {activeDeviceMeta.description}
+                    </p>
+                  ) : null}
+
+                  {showDeviceFailurePanel ? (
+                    <div className="msc-failure-panel">
+                      <AlertCircle size={16} />
+                      <div>
+                        {deviceFailureCode ? (
+                          <span className="msc-failure-code">
+                            {deviceFailureCode}
+                          </span>
+                        ) : null}
+                        {activeDeviceCall.failure_message ? (
+                          <p>{activeDeviceCall.failure_message}</p>
+                        ) : null}
+                        {deviceFailureGuidance ? (
+                          <p className="msc-guidance">{deviceFailureGuidance}</p>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="msc-incall-controls">
+                  {activeDeviceTerminal ? (
+                    <button
+                      type="button"
+                      className="msc-btn-secondary"
+                      onClick={closeDeviceCall}
+                    >
+                      <X size={15} /> Dismiss
+                    </button>
+                  ) : (
+                    <span className="msc-end-note">
+                      This call started on your Android phone. Control it on the
+                      phone — web call controls are not available for
+                      device-originated calls.
+                    </span>
+                  )}
+                </div>
+
+                <div className="msc-details">
+                  <DetailRow
+                    label="Employee"
+                    value={activeDeviceCall.employee_name || '—'}
+                  />
+                  <DetailRow
+                    label="Call source"
+                    value={deviceOriginLabel}
+                    sub={
+                      deviceDirectionLabel
+                        ? `${deviceDirectionLabel} call`
+                        : activeDeviceCall.call_origin || null
+                    }
+                  />
+                  <DetailRow
+                    label="Calling method"
+                    value={
+                      activeDeviceCall.calling_method_label ||
+                      'Call via Mobile SIM'
+                    }
+                    sub={activeDeviceCall.call_origin || 'Mobile call'}
+                  />
+                  <DetailRow
+                    label="Registered device"
+                    value={
+                      activeDeviceCall.device_label ||
+                      activeDeviceCall.device_id ||
+                      '—'
+                    }
+                    sub={activeDeviceCall.device_id || null}
+                  />
+                  <DetailRow label="Office SIM" value={deviceSimText} />
+                  <DetailRow
+                    label="SIM verification"
+                    value={deviceSimMatchMeta.label}
+                    badge={deviceSimMatchKey}
+                    badgeTone={deviceSimMatchMeta.tone}
+                    sub={deviceSimMatchMeta.description}
+                  />
+                  {activeDeviceTerminal ? (
+                    <DetailRow
+                      label="Outcome"
+                      value={deviceOutcomeLabel || '—'}
+                      sub={deviceOutcome || null}
+                    />
+                  ) : null}
+                  {activeDeviceTerminal &&
+                  activeDeviceCall.duration_confirmed ? (
+                    <DetailRow
+                      label="Duration"
+                      value={formatDuration(
+                        activeDeviceCall.duration_seconds
+                      )}
+                      sub="Confirmed by Android Call Log"
+                    />
+                  ) : null}
+                  {activeDeviceTerminal &&
+                  !activeDeviceCall.duration_confirmed ? (
+                    <DetailRow
+                      label="Duration"
+                      value="Not confirmed"
+                      sub="No exact connected duration from Android Call Log."
+                    />
+                  ) : null}
+                </div>
+
+                {deviceHistoryEntries.length > 0 ? (
+                  <details className="msc-history">
+                    <summary>
+                      Status history ({deviceHistoryEntries.length})
+                      <ChevronDown size={14} />
+                    </summary>
+                    <ul>
+                      {deviceHistoryEntries.map((entry, index) => {
+                        const entryStatus = String(
+                          entry?.status || ''
+                        ).toUpperCase();
+                        const entryLabel =
+                          entry?.label ||
+                          DEVICE_STATUS_META[entryStatus]?.label ||
+                          entryStatus.replace(/_/g, ' ');
+                        return (
+                          <li
+                            key={`${entryStatus}-${entry?.at || index}-${index}`}
+                            className="msc-history-item"
+                          >
+                            <span className="msc-history-dot" />
+                            <span className="msc-history-label">
+                              {entryLabel}
+                              {entry?.failure_code ? (
+                                <code>{entry.failure_code}</code>
+                              ) : null}
+                            </span>
+                            <span className="msc-history-time">
+                              {formatServerTime(entry?.at)}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
+                ) : null}
+
+                <div className="msc-popup-foot">
+                  <span>
+                    <User size={13} />{' '}
+                    {activeDeviceCall.employee_name || 'Employee'}
+                  </span>
+                  <span>
+                    Source:{' '}
+                    {activeDeviceCall.call_origin || deviceOriginLabel}
+                  </span>
+                </div>
               </>
             ) : null}
           </div>

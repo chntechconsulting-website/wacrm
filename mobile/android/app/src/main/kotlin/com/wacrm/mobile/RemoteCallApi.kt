@@ -115,6 +115,24 @@ object RemoteCallApi {
         payload: JSONObject,
     ): Response = postJson(config, "/mobile-calls/requests/$requestId/result", payload)
 
+    fun postDeviceCallEvent(
+        config: RemoteCallStore.Config,
+        payload: JSONObject,
+    ): Response {
+        if (!config.hasAuthConfig) {
+            return Response(0, null, null)
+        }
+        val body = try {
+            JSONObject(payload.toString())
+        } catch (_: Exception) {
+            payload
+        }
+        // The device id is resolved from the current native config at POST time
+        // so a queued event cannot be attributed to an old/removed device.
+        body.put("device_id", config.deviceId)
+        return postJson(config, "/mobile-calls/device-calls/events", body)
+    }
+
     fun postDeviceToken(
         config: RemoteCallStore.Config,
         fcmToken: String,

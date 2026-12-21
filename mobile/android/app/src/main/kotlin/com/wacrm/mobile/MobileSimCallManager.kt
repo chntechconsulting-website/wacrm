@@ -1426,6 +1426,20 @@ class MobileSimCallManager(
         }
     }
 
+    private fun managedDeviceCallInfo(current: ActiveCall): RemoteCallStore.ManagedDeviceCall =
+        RemoteCallStore.ManagedDeviceCall(
+            sessionId = current.callId,
+            phone = current.phone,
+            contactName = current.contactName,
+            startedAt = current.startAt,
+            subscriptionId = current.subscriptionId,
+            slotIndex = current.slotIndex,
+            simLabel = current.simLabel,
+            simPhoneNumber = current.simPhoneNumber,
+            simAccountId = current.simAccountId,
+            simAccountComponent = current.simAccountComponent,
+        )
+
     // ------------------------------------------------------------------
     // Call start
     // ------------------------------------------------------------------
@@ -1559,6 +1573,14 @@ class MobileSimCallManager(
         saveActiveCall(current)
         registerCallStateListener()
         scheduleWatchdog(current)
+        if (!current.isRemoteCall) {
+            // Mark the managed session synchronously before ACTION_CALL so the
+            // phone-state receiver can suppress duplicate live sessions.
+            DeviceCallLiveReporter.onManagedCallStarted(
+                activity.applicationContext,
+                managedDeviceCallInfo(current),
+            )
+        }
 
         try {
             val intent = Intent(Intent.ACTION_CALL, Uri.fromParts("tel", phone, null)).apply {
@@ -1612,6 +1634,13 @@ class MobileSimCallManager(
             unregisterCallStateListener()
             cancelWatchdog()
             resetAudioControls()
+            if (!current.isRemoteCall) {
+                DeviceCallLiveReporter.onManagedCallStartFailed(
+                    activity.applicationContext,
+                    managedDeviceCallInfo(current),
+                    error.message,
+                )
+            }
             result.error("CALL_FAILED", error.message ?: "Unable to start the call.", null)
         }
     }
@@ -1708,7 +1737,15 @@ class MobileSimCallManager(
             TelephonyManager.CALL_STATE_OFFHOOK -> {
                 current.sawOffhook = true
                 if (current.offhookAt == null) {
-                    current.offhookAt = System.currentTimeMillis()
+                    val offhookAt = System.currentTimeMillis()
+                    current.offhookAt = offhookAt
+                    if (!current.isRemoteCall) {
+                        DeviceCallLiveReporter.onManagedCallOffhook(
+                            activity.applicationContext,
+                            current.callId,
+                            offhookAt,
+                        )
+                    }
                 }
                 cancelWatchdog()
                 emitActiveCallState(current, "OFFHOOK")
@@ -1807,6 +1844,13 @@ class MobileSimCallManager(
 
         val resultMap = buildCallResult(current)
         savePendingResult(resultMap)
+        if (!current.isRemoteCall) {
+            DeviceCallLiveReporter.onManagedCallFinished(
+                activity.applicationContext,
+                current.callId,
+                resultMap,
+            )
+        }
         reportRemoteNativeResult(current, resultMap)
         try {
             channel.invokeMethod("onCallEnded", resultMap)
@@ -2680,22 +2724,32 @@ class MobileSimCallManager(
      * call log and leave it for Flutter to sync on the next launch.
      */
     private fun recoverInterruptedCall() {
-        val raw = prefs.getString(KEY_ACTIVE_CALL, null) ?: return
+        val appContext = activity.applicationContext
+        val raw = prefs.getString(KEY_ACTIVE_CALL, null)
+        if (raw.isNullOrBlank()) {
+            // No in-manager active call survived, so any leftover managed-call
+            // marker belongs to an old finished session.
+            DeviceCallLiveReporter.clearManagedMarker(appContext)
+            return
+        }
         try {
             val json = JSONObject(raw)
             val startAt = json.optLong("startAt", 0L)
             val callId = json.optString("callId", "")
             if (callId.isEmpty() || startAt <= 0L) {
                 clearActiveCall()
+                DeviceCallLiveReporter.clearManagedMarker(appContext)
                 return
             }
             if (System.currentTimeMillis() - startAt > STALE_ACTIVE_CALL_MS) {
                 clearActiveCall()
+                DeviceCallLiveReporter.clearManagedMarker(appContext)
                 return
             }
             // A completed result already exists; do not overwrite it.
             if (!prefs.getString(KEY_PENDING_RESULT, null).isNullOrBlank()) {
                 clearActiveCall()
+                DeviceCallLiveReporter.clearManagedMarker(appContext)
                 return
             }
 
@@ -2741,6 +2795,13 @@ class MobileSimCallManager(
                     val resultMap = buildCallResult(current)
                     savePendingResult(resultMap)
                     reportRemoteNativeResult(current, resultMap)
+                    if (!current.isRemoteCall) {
+                        DeviceCallLiveReporter.onManagedCallFinished(
+                            appContext,
+                            current.callId,
+                            resultMap,
+                        )
+                    }
                     clearActiveCall()
                 }
                 return
@@ -2758,6 +2819,13 @@ class MobileSimCallManager(
             val resultMap = buildCallResult(current)
             savePendingResult(resultMap)
             reportRemoteNativeResult(current, resultMap)
+            if (!current.isRemoteCall) {
+                DeviceCallLiveReporter.onManagedCallFinished(
+                    appContext,
+                    current.callId,
+                    resultMap,
+                )
+            }
             clearActiveCall()
         } catch (_: Exception) {
             // Keep the marker for a later attempt; it expires after 24 hours.
