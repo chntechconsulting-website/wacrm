@@ -740,9 +740,31 @@ Changes added after the verification run above:
   + `mobile_active_call_test.dart` + `in_call_screen_test.dart`,
   `flutter build apk --debug`, frontend `npm run build`, scoped `oxlint`, and
   53 frontend utility node tests passed.
-- **NOT VERIFIED yet**: live polling End Call on `RZ8W904AJHV` requires
-  installing the newly built APK (`mobile/build/app/outputs/flutter-apk/app-debug.apk`
-  was built but not installed); live callback handoff between two employees and
-  live production behavior are not verified until deployed/installed. Standard
-  Android/GSM APIs still cannot transfer live cellular audio; handoff remains a
-  new callback placed by the teammate's phone.
+- **Deployed**: commits `9c0c98a` (dark in-call UI, polling End Call,
+  callback handoff) and `213f173` (`web_end_call` capability gating) were pushed
+  to `origin/main`; GitHub Actions "Deploy WaCRM to Bluehost" run 349 completed
+  successfully at `2026-12-21T09:15:16Z`.
+- **Production read-only smoke after deploy** (`2026-12-21T09:16Z`):
+  `/api/health` returned 200 (`status=ok`, `database=ok`); authenticated
+  `/api/mobile-calls/devices` and `/context` showed device
+  `and_1797829674636_8e5f390c` (`RZ8W904AJHV`, app 1.0.3) online with raw
+  `capabilities.can_end_call=true`, `background_polling=true`, and no
+  `web_end_call`; `/api/mobile-calls/team-targets` returned
+  `handoff_mode=CALLBACK_HANDOFF`, `live_audio_transfer=false`, `targets=[]`
+  with the honest handoff message; the active requests list was empty.
+  `/communication/calls` loaded the Mobile SIM Dialer pill (manual dialer opened)
+  with no console errors; production JS/CSS assets contained the dark in-call
+  styles (`#080d18`, `.msc-window.is-in-call`) and honest End Call /
+  callback-handoff strings. No live call request was created, so production
+  request-time gating was not exercised live; the 49 backend tests cover it.
+- **NOT VERIFIED yet**:
+  - Live polling End Call on `RZ8W904AJHV` requires installing the rebuilt debug
+    APK (`mobile/build/app/outputs/flutter-apk/app-debug.apk`, built after
+    `web_end_call`; not installed pending approval).
+  - Live callback handoff between two employees: only one eligible registered
+    Android device exists, so `/team-targets` is empty.
+  - Live FCM delivery/cancel/end: the live device has no Firebase token,
+    `push_enabled=false`, `push_configured=false`, and polling fallback is
+    active.
+  - Standard Android/GSM APIs cannot transfer live cellular call audio; handoff
+    remains a new callback placed by the teammate's phone.
