@@ -40,7 +40,12 @@ from models.customer import Customer
 from models.employee import Employee
 from models.followup import Followup
 from models.lead import Lead
-from models.support import EmployeeLeave, SupportCoverageAssignment, SupportInteraction
+from models.support import (
+    CustomerPOC,
+    EmployeeLeave,
+    SupportCoverageAssignment,
+    SupportInteraction,
+)
 from models.user import User
 from models.workflow import SupportHandoff
 from routers.support import (
@@ -536,6 +541,45 @@ class SupportHistoryCoverageTests(unittest.TestCase):
             self._assign_backup(leave["id"])
         self.assertEqual(conflict.exception.status_code, 409)
         self.assertIn("also on approved leave", conflict.exception.detail.lower())
+
+    # Manager overview exposes existing contact targets for mobile call actions.
+    def test_08_manager_overview_includes_contact_targets(self):
+        poc = CustomerPOC(
+            lead_id=self.lead.id,
+            customer_id=self.customer.id,
+            name="Site Contact",
+            mobile="9000000001",
+            is_primary=True,
+        )
+        self.db.add(poc)
+        self.db.commit()
+        self.db.refresh(poc)
+
+        create_support_interaction(
+            self.lead.id,
+            self._interaction_payload(
+                follow_up_at=get_ist_now() + timedelta(hours=3),
+                pending_issues="Waiting for site contact confirmation.",
+            ),
+            db=self.db,
+            current_user=self.support_a_user,
+        )
+
+        overview = support_manager_overview(
+            db=self.db, current_user=self.manager_user
+        )
+        self.assertEqual(len(overview["pending_issues"]), 1)
+        pending = overview["pending_issues"][0]
+        self.assertEqual(pending["phone"], "9899000111")
+        self.assertEqual(pending["primary_poc"]["id"], poc.id)
+        self.assertEqual(pending["primary_poc"]["name"], "Site Contact")
+        self.assertEqual(pending["primary_poc"]["mobile"], "9000000001")
+
+        self.assertEqual(len(overview["upcoming_follow_ups"]), 1)
+        upcoming = overview["upcoming_follow_ups"][0]
+        self.assertEqual(upcoming["phone"], "9899000111")
+        self.assertEqual(upcoming["primary_poc"]["id"], poc.id)
+        self.assertEqual(upcoming["primary_poc"]["mobile"], "9000000001")
 
 
 if __name__ == "__main__":

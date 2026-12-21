@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/constants/app_colors.dart';
+import '../../../core/services/doocti_call_service.dart';
 import '../../../core/widgets/error_view.dart';
 import '../../../core/widgets/loading_indicator.dart';
 import '../../../core/widgets/pingo_mascot_widget.dart';
@@ -9,6 +10,8 @@ import '../../../core/widgets/wacrm_badge.dart';
 import '../../../core/widgets/wacrm_card.dart';
 import '../../../core/widgets/wacrm_drawer.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../calls/presentation/call_logs_screen.dart';
+import '../../calls/presentation/dialer_screen.dart';
 import '../../dashboard/providers/dashboard_provider.dart';
 import '../models/support_models.dart';
 import '../providers/support_manager_provider.dart';
@@ -77,6 +80,55 @@ class _SupportManagerDashboardScreenState
     );
   }
 
+  void _openCalls() {
+    if (widget.onNavigateToCalls != null) {
+      widget.onNavigateToCalls!();
+      return;
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const CallLogsScreen()),
+    );
+  }
+
+  void _openDialer() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const DialerScreen()),
+    );
+  }
+
+  String _resolvedPhone(String? primaryMobile, String? phone) {
+    final primary = (primaryMobile ?? '').trim();
+    if (primary.isNotEmpty) return primary;
+    return (phone ?? '').trim();
+  }
+
+  void _callContact({
+    required String? phone,
+    SupportPoc? poc,
+    int? leadId,
+    String? contactName,
+  }) {
+    final target = _resolvedPhone(poc?.mobile, phone);
+    if (target.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No phone number saved for this contact.'),
+        ),
+      );
+      return;
+    }
+    DooctiCallService.makeCall(
+      context,
+      phone: target,
+      leadId: leadId,
+      contactName: contactName,
+      customerPocId: poc?.id,
+      pocName: poc?.name,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = context.watch<AuthProvider>().currentUser;
@@ -84,6 +136,8 @@ class _SupportManagerDashboardScreenState
     final dashboard = context.watch<DashboardProvider>();
     final support = dashboard.stats?.support;
     final overview = manager.overview;
+    final canViewCalls = user?.hasPermission('calls', 'view') == true;
+    final canCall = user?.canCallSupportCustomer == true;
 
     if (manager.isLoading && overview == null && support == null) {
       return const Scaffold(
@@ -130,6 +184,12 @@ class _SupportManagerDashboardScreenState
           ),
         ),
         actions: [
+          if (canViewCalls)
+            IconButton(
+              icon: const Icon(Icons.phone_in_talk_rounded),
+              tooltip: 'Call Logs',
+              onPressed: _openCalls,
+            ),
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
             tooltip: 'Refresh',
@@ -307,6 +367,24 @@ class _SupportManagerDashboardScreenState
                     color: const Color(0xFF9333EA),
                     onTap: widget.onNavigateToCustomers,
                   ),
+                  if (canViewCalls) ...[
+                    SupportKpiCard(
+                      title: 'Call Logs',
+                      value: '${support?.todaySupportCalls ?? 0}',
+                      subtitle: "Today's Support calls",
+                      icon: Icons.phone_callback_rounded,
+                      color: const Color(0xFF2563EB),
+                      onTap: _openCalls,
+                    ),
+                    SupportKpiCard(
+                      title: 'Dial Pad',
+                      value: 'Call',
+                      subtitle: 'Place a customer call',
+                      icon: Icons.dialpad_rounded,
+                      color: const Color(0xFF0D9488),
+                      onTap: _openDialer,
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 20),
@@ -463,66 +541,9 @@ class _SupportManagerDashboardScreenState
                   ),
                 )
               else
-                ...overview!.pendingIssues
-                    .take(6)
-                    .map(
-                      (issue) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: WacrmCard(
-                          padding: const EdgeInsets.all(12),
-                          onTap: () => _openCustomer(
-                            issue.leadId,
-                            customerId: issue.customerId,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      issue.customerName ?? 'Support Customer',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppColors.textMain,
-                                      ),
-                                    ),
-                                  ),
-                                  const WacrmBadge(
-                                    label: 'PENDING',
-                                    backgroundColor: Color(0xFFFEE2E2),
-                                    textColor: Color(0xFFDC2626),
-                                    fontSize: 9,
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                issue.pendingIssues ?? 'No description saved.',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: AppColors.textMuted,
-                                ),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                '${issue.handlingEmployeeName ?? 'Unassigned'}'
-                                ' • ${supportFormatDateTime(issue.interactionAt)}',
-                                style: const TextStyle(
-                                  fontSize: 10,
-                                  color: AppColors.textLight,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
+                ...overview!.pendingIssues.take(6).map(
+                  (issue) => _pendingIssueTile(issue, canCall: canCall),
+                ),
               const SizedBox(height: 16),
               SupportSectionHeader(
                 title: 'Follow-up Monitoring',
@@ -541,10 +562,22 @@ class _SupportManagerDashboardScreenState
               else ...[
                 ...(overview?.overdueFollowUps ?? const [])
                     .take(5)
-                    .map((item) => _followupTile(item, isOverdue: true)),
+                    .map(
+                      (item) => _followupTile(
+                        item,
+                        isOverdue: true,
+                        canCall: canCall,
+                      ),
+                    ),
                 ...(overview?.upcomingFollowUps ?? const [])
                     .take(5)
-                    .map((item) => _followupTile(item, isOverdue: false)),
+                    .map(
+                      (item) => _followupTile(
+                        item,
+                        isOverdue: false,
+                        canCall: canCall,
+                      ),
+                    ),
               ],
               const SizedBox(height: 16),
               const SupportSectionHeader(title: 'Trial / Expiry Reminders'),
@@ -602,6 +635,13 @@ class _SupportManagerDashboardScreenState
                                   ],
                                 ),
                               ),
+                              if (canCall)
+                                _quickCallButton(
+                                  phone: customer.phone,
+                                  poc: customer.primaryPoc,
+                                  leadId: customer.leadId,
+                                  contactName: customer.displayCompany,
+                                ),
                               const Icon(
                                 Icons.chevron_right_rounded,
                                 size: 18,
@@ -666,6 +706,13 @@ class _SupportManagerDashboardScreenState
                                   ],
                                 ),
                               ),
+                              if (canCall)
+                                _quickCallButton(
+                                  phone: backup.history.phone,
+                                  poc: backup.history.primaryPoc,
+                                  leadId: backup.history.leadId,
+                                  contactName: backup.history.customerName,
+                                ),
                               const Icon(
                                 Icons.chevron_right_rounded,
                                 size: 18,
@@ -726,6 +773,7 @@ class _SupportManagerDashboardScreenState
   Widget _followupTile(
     SupportFollowupMonitorItem item, {
     required bool isOverdue,
+    required bool canCall,
   }) {
     final color = isOverdue ? const Color(0xFFDC2626) : const Color(0xFFD97706);
     return Padding(
@@ -776,6 +824,13 @@ class _SupportManagerDashboardScreenState
                 ],
               ),
             ),
+            if (canCall)
+              _quickCallButton(
+                phone: item.phone,
+                poc: item.primaryPoc,
+                leadId: item.leadId,
+                contactName: item.customerName,
+              ),
             WacrmBadge(
               label: isOverdue ? 'OVERDUE' : 'UPCOMING',
               backgroundColor: color.withValues(alpha: 0.12),
@@ -784,6 +839,99 @@ class _SupportManagerDashboardScreenState
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _pendingIssueTile(
+    SupportPendingIssue issue, {
+    required bool canCall,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: WacrmCard(
+        padding: const EdgeInsets.all(12),
+        onTap: () => _openCustomer(issue.leadId, customerId: issue.customerId),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    issue.customerName ?? 'Support Customer',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textMain,
+                    ),
+                  ),
+                ),
+                if (canCall)
+                  _quickCallButton(
+                    phone: issue.phone,
+                    poc: issue.primaryPoc,
+                    leadId: issue.leadId,
+                    contactName: issue.customerName,
+                  ),
+                const WacrmBadge(
+                  label: 'PENDING',
+                  backgroundColor: Color(0xFFFEE2E2),
+                  textColor: Color(0xFFDC2626),
+                  fontSize: 9,
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              issue.pendingIssues ?? 'No description saved.',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textMuted,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              '${issue.handlingEmployeeName ?? 'Unassigned'}'
+              ' • ${supportFormatDateTime(issue.interactionAt)}',
+              style: const TextStyle(
+                fontSize: 10,
+                color: AppColors.textLight,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _quickCallButton({
+    required String? phone,
+    SupportPoc? poc,
+    int? leadId,
+    String? contactName,
+  }) {
+    final target = _resolvedPhone(poc?.mobile, phone);
+    if (target.isEmpty) return const SizedBox.shrink();
+    return IconButton(
+      visualDensity: VisualDensity.compact,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      padding: EdgeInsets.zero,
+      tooltip: 'Call customer',
+      icon: const Icon(
+        Icons.phone_rounded,
+        size: 18,
+        color: AppColors.success,
+      ),
+      onPressed: () => _callContact(
+        phone: phone,
+        poc: poc,
+        leadId: leadId,
+        contactName: contactName,
       ),
     );
   }

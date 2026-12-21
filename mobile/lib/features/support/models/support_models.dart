@@ -1080,6 +1080,8 @@ class SupportPendingIssue {
   final int? handlingEmployeeId;
   final String? handlingEmployeeName;
   final String? interactionAt;
+  final String? phone;
+  final SupportPoc? primaryPoc;
 
   const SupportPendingIssue({
     required this.interactionId,
@@ -1090,9 +1092,12 @@ class SupportPendingIssue {
     this.handlingEmployeeId,
     this.handlingEmployeeName,
     this.interactionAt,
+    this.phone,
+    this.primaryPoc,
   });
 
   factory SupportPendingIssue.fromJson(Map<String, dynamic> json) {
+    final primaryPocJson = json['primary_poc'];
     return SupportPendingIssue(
       interactionId: _asInt(json['interaction_id']),
       leadId: _asNullableInt(json['lead_id']),
@@ -1102,6 +1107,10 @@ class SupportPendingIssue {
       handlingEmployeeId: _asNullableInt(json['handling_employee_id']),
       handlingEmployeeName: _asNullableString(json['handling_employee_name']),
       interactionAt: _asNullableString(json['interaction_at']),
+      phone: _asNullableString(json['phone']),
+      primaryPoc: primaryPocJson is Map
+          ? SupportPoc.fromJson(Map<String, dynamic>.from(primaryPocJson))
+          : null,
     );
   }
 }
@@ -1114,6 +1123,8 @@ class SupportFollowupMonitorItem {
   final String? followUpAt;
   final String? nextAction;
   final String? handlingEmployeeName;
+  final String? phone;
+  final SupportPoc? primaryPoc;
 
   const SupportFollowupMonitorItem({
     required this.interactionId,
@@ -1123,9 +1134,12 @@ class SupportFollowupMonitorItem {
     this.followUpAt,
     this.nextAction,
     this.handlingEmployeeName,
+    this.phone,
+    this.primaryPoc,
   });
 
   factory SupportFollowupMonitorItem.fromJson(Map<String, dynamic> json) {
+    final primaryPocJson = json['primary_poc'];
     return SupportFollowupMonitorItem(
       interactionId: _asInt(json['interaction_id']),
       leadId: _asNullableInt(json['lead_id']),
@@ -1134,6 +1148,10 @@ class SupportFollowupMonitorItem {
       followUpAt: _asNullableString(json['follow_up_at']),
       nextAction: _asNullableString(json['next_action']),
       handlingEmployeeName: _asNullableString(json['handling_employee_name']),
+      phone: _asNullableString(json['phone']),
+      primaryPoc: primaryPocJson is Map
+          ? SupportPoc.fromJson(Map<String, dynamic>.from(primaryPocJson))
+          : null,
     );
   }
 }

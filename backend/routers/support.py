@@ -57,6 +57,7 @@ from services.permission_service import (
 from services.support_service import (
     active_coverage_for_lead,
     active_coverage_query,
+    batch_customer_pocs,
     build_customer_history,
     build_support_summary,
     clean_poc_phone,
@@ -1862,6 +1863,37 @@ def support_manager_overview(
     ]
     upcoming_followup_rows.sort(key=lambda row: row.follow_up_at)
 
+    # Contact targets let the Support Manager workspace show the existing
+    # customer call action without a second lookup. `phone` is the saved
+    # lead/customer phone; `primary_poc` is the primary contact (or the POC
+    # recorded on this interaction when no primary POC is set).
+    overview_contact_rows = (
+        pending_issue_rows + overdue_rows + upcoming_followup_rows[:25]
+    )
+    lead_pocs_by_lead = batch_customer_pocs(
+        db, (row.lead_id for row in overview_contact_rows if row.lead_id)
+    )
+
+    def interaction_contact(row: SupportInteraction) -> Dict[str, Any]:
+        primary_poc = primary_poc_from_list(
+            lead_pocs_by_lead.get(row.lead_id, []) if row.lead_id else []
+        )
+        if primary_poc is None:
+            primary_poc = row.customer_poc
+        phone = ""
+        for candidate in (
+            row.lead.phone if row.lead else None,
+            row.customer.phone if row.customer else None,
+            row.support_handoff.phone if row.support_handoff else None,
+        ):
+            if (candidate or "").strip():
+                phone = candidate.strip()
+                break
+        return {
+            "phone": phone or None,
+            "primary_poc": serialize_poc(primary_poc),
+        }
+
     return {
         "employees": availability,
         "approved_leaves": [serialize_leave(leave) for leave in approved_leaves],
@@ -1884,6 +1916,7 @@ def support_manager_overview(
                 "interaction_at": (
                     row.interaction_at.isoformat() if row.interaction_at else None
                 ),
+                **interaction_contact(row),
             }
             for row in pending_issue_rows
         ],
@@ -1903,6 +1936,7 @@ def support_manager_overview(
                 "handling_employee_name": (
                     row.handling_employee.name if row.handling_employee else None
                 ),
+                **interaction_contact(row),
             }
             for row in overdue_rows
         ],
@@ -1922,6 +1956,7 @@ def support_manager_overview(
                 "handling_employee_name": (
                     row.handling_employee.name if row.handling_employee else None
                 ),
+                **interaction_contact(row),
             }
             for row in upcoming_followup_rows[:25]
         ],
