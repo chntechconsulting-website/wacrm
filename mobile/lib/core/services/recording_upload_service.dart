@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../features/calls/models/call_log_model.dart';
 import '../../features/calls/providers/calls_provider.dart';
+import '../utils/backend_datetime.dart';
 import 'mobile_call_recording_manager.dart';
 import 'pending_recording_upload_queue.dart';
 
@@ -34,6 +35,10 @@ class RecordingQueueResult {
 class RecordingUploadService {
   static bool _running = false;
 
+  /// Widest call age an explicit manual repair pass re-queues. Automatic
+  /// passes keep their much smaller default windows.
+  static const Duration manualRepairMaxAge = Duration(days: 30);
+
   /// Enqueues a completed call whose OEM/dialer recording still has to be
   /// discovered or uploaded. Safe to call repeatedly for the same call id.
   static Future<PendingRecordingUpload?> enqueueForCall({
@@ -48,6 +53,7 @@ class RecordingUploadService {
     String? simAccountId,
     int? simSubscriptionId,
     String source = 'AUTO',
+    bool reactivateTerminal = false,
   }) async {
     if (callId <= 0 || durationSeconds <= 0) return null;
     final queue = PendingRecordingUploadQueue(employeeKey);
@@ -64,16 +70,26 @@ class RecordingUploadService {
       simAccountId: simAccountId,
       simSubscriptionId: simSubscriptionId,
       source: source,
+      reactivateTerminal: reactivateTerminal,
     );
   }
 
   /// Adds recent Mobile SIM calls that are still marked PENDING_SYNC (or whose
   /// upload failed) to the durable queue. This repairs rows that were synced
   /// by an older app version before recording retries existed.
+  ///
+  /// The optional `include*` flags and max-age windows widen the scan for
+  /// explicit manual repair passes. Automatic passes keep the bounded
+  /// defaults and never reopen terminal calls on their own.
   static Future<int> enqueueFromCalls(
     Iterable<CallLogModel> calls, {
     required String employeeKey,
     DateTime? now,
+    bool includeUnavailable = false,
+    bool includeVerificationFailed = false,
+    Duration pendingMaxAge = const Duration(hours: 24),
+    Duration failedMaxAge = const Duration(days: 7),
+    bool reactivateQueueEntries = false,
   }) async {
     final current = (now ?? DateTime.now()).toUtc();
     var queued = 0;
@@ -81,20 +97,24 @@ class RecordingUploadService {
       if (!call.isMobile || call.id <= 0 || call.hasRecording) continue;
       if (call.durationSeconds <= 0) continue;
       final status = call.recordingSyncStatus;
-      final retryableStatus =
-          status == RecordingSyncStatus.pendingSync ||
-          status == RecordingSyncStatus.uploadFailed;
-      if (!retryableStatus) continue;
-      final rawStarted = call.startedAt ?? call.createdAt;
-      final started = rawStarted == null
-          ? null
-          : DateTime.tryParse(rawStarted)?.toUtc();
+      Duration maxAge;
+      if (status == RecordingSyncStatus.pendingSync) {
+        maxAge = pendingMaxAge;
+      } else if (status == RecordingSyncStatus.uploadFailed) {
+        maxAge = failedMaxAge;
+      } else if (status == RecordingSyncStatus.recordingUnavailable) {
+        if (!includeUnavailable) continue;
+        maxAge = failedMaxAge;
+      } else if (status == RecordingSyncStatus.verificationFailed) {
+        if (!includeVerificationFailed) continue;
+        maxAge = failedMaxAge;
+      } else {
+        continue;
+      }
+      final started = parseBackendDateTime(call.startedAt ?? call.createdAt);
       if (started == null) continue;
-      final maxAge = status == RecordingSyncStatus.uploadFailed
-          ? const Duration(days: 7)
-          : const Duration(hours: 24);
       if (current.difference(started) > maxAge ||
-          current.difference(started) < const Duration(days: -1)) {
+          started.isAfter(current.add(const Duration(days: 1)))) {
         continue;
       }
       final entry = await enqueueForCall(
@@ -102,15 +122,14 @@ class RecordingUploadService {
         employeeKey: employeeKey,
         phone: call.customerNumber,
         startedAt: started,
-        endedAt: call.endedAt == null
-            ? null
-            : DateTime.tryParse(call.endedAt!)?.toUtc(),
+        endedAt: parseBackendDateTime(call.endedAt),
         durationSeconds: call.durationSeconds,
         direction: call.callType,
         nativeReference: call.nativeCallReference,
-        simAccountId: call.simAccountId,
-        simSubscriptionId: call.simSubscriptionId,
+        simAccountId: call.effectiveSimAccountId,
+        simSubscriptionId: call.effectiveSimSubscriptionId,
         source: 'REPAIR',
+        reactivateTerminal: reactivateQueueEntries,
       );
       if (entry != null) queued += 1;
     }
@@ -123,6 +142,7 @@ class RecordingUploadService {
     required String employeeKey,
     CallsProvider? callsProvider,
     bool forceRetry = false,
+    bool reactivateTerminal = false,
     int maxEntries = 6,
   }) async {
     if (_running) {
@@ -140,6 +160,9 @@ class RecordingUploadService {
     _running = true;
     final queue = PendingRecordingUploadQueue(employeeKey);
     await queue.reload();
+    if (reactivateTerminal) {
+      await queue.reactivateTerminalEntries();
+    }
     var uploaded = 0;
     var failed = 0;
     String? lastError;
@@ -346,6 +369,7 @@ class RecordingUploadService {
       simAccountId: simAccountId,
       simSubscriptionId: simSubscriptionId,
       source: 'MANUAL',
+      reactivateTerminal: true,
     );
     if (entry == null) return RecordingUploadOutcome.uploadFailed;
     entry = await queue.withRecording(
@@ -390,6 +414,7 @@ class RecordingUploadService {
       simAccountId: simAccountId,
       simSubscriptionId: simSubscriptionId,
       source: 'MANUAL',
+      reactivateTerminal: true,
     );
     if (entry == null) return RecordingUploadOutcome.uploadFailed;
     entry = await queue.withRecording(
@@ -434,7 +459,7 @@ class RecordingUploadService {
       consent: true,
       callDurationSeconds: entry.durationSeconds,
       simAccountId: entry.simAccountId,
-      simSubscriptionId: entry.simSubscriptionId,
+      simSubscriptionId: entry.effectiveSimSubscriptionId,
       enforceSimIdentity: enforceSimIdentity,
     );
 

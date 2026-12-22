@@ -12,6 +12,7 @@ import '../../../core/services/device_call_log_sync_service.dart';
 import '../../../core/services/mobile_sim_call_service.dart';
 import '../../../core/services/office_sim_service.dart';
 import '../../../core/services/pending_call_sync_queue.dart';
+import '../../../core/services/recording_upload_service.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../../core/widgets/wacrm_button.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -332,10 +333,26 @@ class _OfficeSimSetupScreenState extends State<OfficeSimSetupScreen>
       }
 
       final employeeKey = _employeeKey;
+      // Explicit manual repair: reopen older pending/failed/unavailable calls
+      // and terminal recording tasks before the single queue pass inside sync.
+      try {
+        await RecordingUploadService.enqueueFromCalls(
+          callsProvider.calls,
+          employeeKey: employeeKey,
+          includeUnavailable: true,
+          includeVerificationFailed: true,
+          pendingMaxAge: RecordingUploadService.manualRepairMaxAge,
+          failedMaxAge: RecordingUploadService.manualRepairMaxAge,
+          reactivateQueueEntries: true,
+        );
+      } catch (_) {
+        // Continue with the regular sync pass; cached queue tasks still retry.
+      }
       final result = await DeviceCallLogSyncService.sync(
         callsProvider,
         employeeKey: employeeKey,
         forceRetryPending: true,
+        repairRecordings: true,
       );
       final mapping = await OfficeSimService.fetch(force: true);
       final pending = await PendingCallSyncQueue.pendingCount(employeeKey);
@@ -882,12 +899,14 @@ class _OfficeSimSetupScreenState extends State<OfficeSimSetupScreen>
           if (mapping.syncActivatedAt != null)
             _buildDetailRow(
               'Activated',
-              DateFormatter.formatDateTime(mapping.syncActivatedAt),
+              DateFormatter.formatDateTime(mapping.syncActivatedAt!.toLocal()),
             ),
           _buildDetailRow(
             'Last sync',
             mapping.lastSuccessfulSyncAt != null
-                ? DateFormatter.formatDateTime(mapping.lastSuccessfulSyncAt)
+                ? DateFormatter.formatDateTime(
+                    mapping.lastSuccessfulSyncAt!.toLocal(),
+                  )
                 : 'Not yet',
           ),
           _buildDetailRow(

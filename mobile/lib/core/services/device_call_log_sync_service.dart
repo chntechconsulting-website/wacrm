@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../features/calls/data/calls_repository.dart';
 import '../../features/calls/providers/calls_provider.dart';
 import '../network/api_exceptions.dart';
+import '../utils/backend_datetime.dart';
 import 'mobile_call_recording_manager.dart';
 import 'mobile_sim_call_service.dart';
 import 'office_sim_service.dart';
@@ -85,17 +86,9 @@ class DeviceCallLogEntry {
     return date > baselineDateMs || (date == baselineDateMs && id > baselineId);
   }
 
-  DateTime? get startedDateTime {
-    final raw = startedAt;
-    if (raw == null || raw.isEmpty) return null;
-    return DateTime.tryParse(raw)?.toUtc();
-  }
+  DateTime? get startedDateTime => parseBackendDateTime(startedAt);
 
-  DateTime? get endedDateTime {
-    final raw = endedAt;
-    if (raw == null || raw.isEmpty) return null;
-    return DateTime.tryParse(raw)?.toUtc();
-  }
+  DateTime? get endedDateTime => parseBackendDateTime(endedAt);
 
   factory DeviceCallLogEntry.fromMap(Map<String, dynamic> map) {
     final explicit = _direction(map['direction']);
@@ -108,9 +101,7 @@ class DeviceCallLogEntry {
       deviceCallLogId: _text(map['deviceCallLogId']),
       dateMillis:
           _int(map['dateMillis']) ??
-          DateTime.tryParse((map['startedAt'] ?? '').toString())
-              ?.toUtc()
-              .millisecondsSinceEpoch,
+          parseBackendDateTime(map['startedAt'])?.millisecondsSinceEpoch,
       phone: (map['phone'] ?? '').toString().trim(),
       androidCallType: _int(map['type']),
       nativeDirection: (map['direction'] ?? '').toString().trim().toUpperCase(),
@@ -272,6 +263,7 @@ class DeviceCallLogSyncService {
     required String employeeKey,
     bool autoUploadRecordings = true,
     bool forceRetryPending = false,
+    bool repairRecordings = false,
     bool reportSimChanges = true,
   }) async {
     if (!isSupported) return const DeviceCallLogSyncResult();
@@ -664,6 +656,7 @@ class DeviceCallLogSyncService {
           employeeKey: scope,
           callsProvider: callsProvider,
           forceRetry: forceRetryPending,
+          reactivateTerminal: repairRecordings,
         );
         recordings = recordingResult.uploaded;
       }

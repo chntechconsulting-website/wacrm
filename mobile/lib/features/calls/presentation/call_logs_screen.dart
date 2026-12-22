@@ -11,6 +11,7 @@ import '../../../core/services/mobile_sim_call_service.dart';
 import '../../../core/services/office_sim_service.dart';
 import '../../../core/services/pending_recording_upload_queue.dart';
 import '../../../core/services/recording_upload_service.dart';
+import '../../../core/utils/backend_datetime.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../../core/widgets/empty_state.dart';
 import '../../../core/widgets/error_view.dart';
@@ -145,7 +146,13 @@ class _CallLogsScreenState extends State<CallLogsScreen>
   /// by an older app version) and processes due recording tasks. The queue is
   /// durable, so a call whose dialer has not written its file yet stays here
   /// until WorkManager or the next foreground pass can retry it.
-  Future<void> _processPendingRecordings({bool forceRetry = false}) async {
+  ///
+  /// [repair] is only set by explicit folder (re)authorization: it widens the
+  /// scan and reactivates terminal tasks for this manual repair pass.
+  Future<void> _processPendingRecordings({
+    bool forceRetry = false,
+    bool repair = false,
+  }) async {
     if (_processingRecordings || !mounted) return;
     _processingRecordings = true;
     try {
@@ -154,11 +161,21 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       await RecordingUploadService.enqueueFromCalls(
         provider.calls,
         employeeKey: employeeKey,
+        includeUnavailable: repair,
+        includeVerificationFailed: repair,
+        pendingMaxAge: repair
+            ? RecordingUploadService.manualRepairMaxAge
+            : const Duration(hours: 24),
+        failedMaxAge: repair
+            ? RecordingUploadService.manualRepairMaxAge
+            : const Duration(days: 7),
+        reactivateQueueEntries: repair,
       );
       final result = await RecordingUploadService.processQueue(
         employeeKey: employeeKey,
         callsProvider: provider,
         forceRetry: forceRetry,
+        reactivateTerminal: repair,
       );
       if (result.uploaded > 0 && mounted) {
         await provider.fetchCalls(showLoading: false);
@@ -414,8 +431,8 @@ class _CallLogsScreenState extends State<CallLogsScreen>
         durationSeconds: selectedCall.durationSeconds,
         direction: selectedCall.callType,
         nativeReference: selectedCall.nativeCallReference,
-        simAccountId: selectedCall.simAccountId,
-        simSubscriptionId: selectedCall.simSubscriptionId,
+        simAccountId: selectedCall.effectiveSimAccountId,
+        simSubscriptionId: selectedCall.effectiveSimSubscriptionId,
       );
       if (!mounted) return;
       final uploaded =
@@ -451,8 +468,8 @@ class _CallLogsScreenState extends State<CallLogsScreen>
           mapping.isVerified &&
           OfficeSimService.callMatches(
             mapping,
-            simAccountId: call.simAccountId,
-            subscriptionId: call.simSubscriptionId,
+            simAccountId: call.effectiveSimAccountId,
+            subscriptionId: call.effectiveSimSubscriptionId,
           );
       if (!allowed) {
         if (!mounted) return;
@@ -688,9 +705,10 @@ class _CallLogsScreenState extends State<CallLogsScreen>
           durationSeconds: call.durationSeconds,
           direction: call.callType,
           nativeReference: call.nativeCallReference,
-          simAccountId: call.simAccountId,
-          simSubscriptionId: call.simSubscriptionId,
+          simAccountId: call.effectiveSimAccountId,
+          simSubscriptionId: call.effectiveSimSubscriptionId,
           source: 'MANUAL',
+          reactivateTerminal: true,
         );
         await AutomaticCallSyncService.scheduleOneOffSync();
         if (!mounted) return;
@@ -731,8 +749,8 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       recording: recording,
       direction: call.callType,
       nativeReference: call.nativeCallReference,
-      simAccountId: call.simAccountId,
-      simSubscriptionId: call.simSubscriptionId,
+      simAccountId: call.effectiveSimAccountId,
+      simSubscriptionId: call.effectiveSimSubscriptionId,
     );
     if (!mounted) return;
     final uploaded =
@@ -773,8 +791,9 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       );
       await AutomaticCallSyncService.scheduleOneOffSync();
       // Re-authorizing the folder should immediately retry pending calls
-      // instead of waiting for their previous backoff window.
-      await _processPendingRecordings(forceRetry: true);
+      // (including older unavailable/failed calls) instead of waiting for
+      // their previous backoff window.
+      await _processPendingRecordings(forceRetry: true, repair: true);
       if (mounted) await _refreshRecordingSetup();
       return true;
     }
@@ -810,12 +829,11 @@ class _CallLogsScreenState extends State<CallLogsScreen>
 
   DateTime? _startedAtFor(CallLogModel call) {
     final raw = call.startedAt ?? call.createdAt;
-    return raw == null ? null : DateTime.tryParse(raw)?.toUtc();
+    return parseBackendDateTime(raw);
   }
 
   DateTime? _endedAtFor(CallLogModel call) {
-    final raw = call.endedAt;
-    return raw == null ? null : DateTime.tryParse(raw)?.toUtc();
+    return parseBackendDateTime(call.endedAt);
   }
 
   ImportedCallRecording _importedFromPicked(PickedRecording picked) {

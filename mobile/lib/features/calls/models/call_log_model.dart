@@ -1,4 +1,5 @@
 import '../../../core/services/mobile_call_recording_manager.dart';
+import '../../../core/utils/sim_identity.dart';
 
 class CallLogModel {
   final int id;
@@ -64,6 +65,20 @@ class CallLogModel {
   });
 
   bool get isMobileSim => (provider ?? '').toUpperCase().contains('MOBILE_SIM');
+
+  /// Backend responses may omit `sim_subscription_id` while `sim_account_id`
+  /// still carries the canonical `subId:<id>` token. Recover the id so SIM
+  /// matching and recording uploads see the exact subscription.
+  int? get effectiveSimSubscriptionId =>
+      simSubscriptionId ?? subscriptionIdFromSimAccountId(simAccountId);
+
+  /// Exact SIM token for this call, reconstructing `subId:<id>` when only the
+  /// numeric subscription id was returned.
+  String? get effectiveSimAccountId {
+    final explicit = (simAccountId ?? '').trim();
+    if (explicit.isNotEmpty) return explicit;
+    return simAccountIdFromSubscriptionId(effectiveSimSubscriptionId);
+  }
 
   /// Display-level source. The backend sends `call_source`; older responses
   /// fall back to the provider so a SIM call can never appear as DooCTI.

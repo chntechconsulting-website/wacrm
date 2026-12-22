@@ -279,6 +279,24 @@ void main() {
       expect(entry.isAfterBaseline(baselineDateMs: 0, baselineId: 0), isFalse);
     });
 
+    test('interprets naive backend timestamps as IST', () {
+      final entry = DeviceCallLogEntry.fromMap({
+        'nativeCallReference': 'native-z',
+        'phone': '+919876543210',
+        'direction': 'OUTBOUND',
+        'status': 'COMPLETED',
+        'startedAt': '2026-11-02 10:00:00',
+        'endedAt': '2026-11-02 10:01:00',
+        'simIdentity': 'subId:2',
+      });
+      expect(entry.startedDateTime, DateTime.utc(2026, 11, 2, 4, 30));
+      expect(entry.endedDateTime, DateTime.utc(2026, 11, 2, 4, 31));
+      expect(
+        entry.dateMillis,
+        DateTime.utc(2026, 11, 2, 4, 30).millisecondsSinceEpoch,
+      );
+    });
+
     test(
       'derives dateMillis from startedAt when the native field is absent',
       () {
@@ -341,13 +359,26 @@ void main() {
       expect(mapping.syncBaselineId, 500);
       expect(mapping.syncWatermarkDateMs, 1700000009000);
       expect(mapping.syncWatermarkId, 509);
-      expect(mapping.syncActivatedAt, isNotNull);
-      expect(mapping.lastSuccessfulSyncAt, isNotNull);
+      expect(mapping.syncActivatedAt, DateTime.utc(2026, 11, 2, 4, 30));
+      expect(mapping.lastSuccessfulSyncAt, DateTime.utc(2026, 11, 2, 4, 35));
 
       final restored = OfficeSimMapping.fromJson(mapping.toJson());
       expect(restored.syncStatus, 'PAUSED');
       expect(restored.syncBaselineId, 500);
       expect(restored.syncWatermarkDateMs, 1700000009000);
+      expect(restored.syncActivatedAt, DateTime.utc(2026, 11, 2, 4, 30));
+    });
+
+    test('preserves explicit timezone offsets in sync timestamps', () {
+      final utc = OfficeSimMapping.fromJson({
+        'sync_activated_at': '2026-11-02T10:00:00Z',
+      });
+      final offset = OfficeSimMapping.fromJson({
+        'sync_activated_at': '2026-11-02T10:00:00+05:30',
+      });
+
+      expect(utc.syncActivatedAt, DateTime.utc(2026, 11, 2, 10));
+      expect(offset.syncActivatedAt, DateTime.utc(2026, 11, 2, 4, 30));
     });
 
     test('REQUIRES_SIM_VERIFICATION is treated as needing re-verification', () {

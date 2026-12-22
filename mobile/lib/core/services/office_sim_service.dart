@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/api_endpoints.dart';
 import '../network/api_client.dart';
+import '../utils/backend_datetime.dart';
 import 'mobile_sim_call_service.dart';
 
 /// The employee's registered Office SIM as stored by the backend.
@@ -151,7 +152,7 @@ class OfficeSimMapping {
 DateTime? _parseDate(Object? raw) {
   final text = (raw ?? '').toString().trim();
   if (text.isEmpty) return null;
-  return DateTime.tryParse(text)?.toLocal();
+  return parseBackendDateTime(text);
 }
 
 enum OfficeSimState {

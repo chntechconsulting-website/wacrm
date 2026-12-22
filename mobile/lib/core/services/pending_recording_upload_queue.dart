@@ -2,6 +2,9 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../utils/backend_datetime.dart';
+import '../utils/sim_identity.dart';
+
 /// Retry timing shared by the foreground and WorkManager upload passes.
 ///
 /// The OEM dialer may need several minutes to finish writing and indexing a
@@ -107,11 +110,14 @@ class PendingRecordingUpload {
   bool get hasFile =>
       (filePath ?? '').trim().isNotEmpty && recordingDurationSeconds > 0;
 
-  DateTime? get startedDateTime =>
-      startedAt == null ? null : DateTime.tryParse(startedAt!)?.toUtc();
+  bool get isTerminal => !retryable;
 
-  DateTime? get endedDateTime =>
-      endedAt == null ? null : DateTime.tryParse(endedAt!)?.toUtc();
+  int? get effectiveSimSubscriptionId =>
+      simSubscriptionId ?? subscriptionIdFromSimAccountId(simAccountId);
+
+  DateTime? get startedDateTime => parseBackendDateTime(startedAt);
+
+  DateTime? get endedDateTime => parseBackendDateTime(endedAt);
 
   PendingRecordingUpload copyWith({
     String? filePath,
@@ -120,6 +126,9 @@ class PendingRecordingUpload {
     String? mimeType,
     String? checksum,
     int? recordingDurationSeconds,
+    String? simAccountId,
+    int? simSubscriptionId,
+    bool clearSimSubscriptionId = false,
     DateTime? discoveredAt,
     DateTime? lastAttemptAt,
     DateTime? nextAttemptAt,
@@ -140,8 +149,10 @@ class PendingRecordingUpload {
       startedAt: startedAt,
       endedAt: endedAt,
       durationSeconds: durationSeconds,
-      simAccountId: simAccountId,
-      simSubscriptionId: simSubscriptionId,
+      simAccountId: simAccountId ?? this.simAccountId,
+      simSubscriptionId: clearSimSubscriptionId
+          ? null
+          : (simSubscriptionId ?? this.simSubscriptionId),
       source: source,
       filePath: filePath ?? this.filePath,
       fileName: fileName ?? this.fileName,
@@ -185,14 +196,10 @@ class PendingRecordingUpload {
       checksum: _text(json['checksum']),
       recordingDurationSeconds: _int(json['recordingDurationSeconds']) ?? 0,
       queuedAt:
-          DateTime.tryParse((json['queuedAt'] ?? '').toString())?.toUtc() ??
-          DateTime.now().toUtc(),
-      discoveredAt: DateTime.tryParse((json['discoveredAt'] ?? '').toString())
-          ?.toUtc(),
-      lastAttemptAt: DateTime.tryParse((json['lastAttemptAt'] ?? '').toString())
-          ?.toUtc(),
-      nextAttemptAt: DateTime.tryParse((json['nextAttemptAt'] ?? '').toString())
-          ?.toUtc(),
+          parseBackendDateTime(json['queuedAt']) ?? DateTime.now().toUtc(),
+      discoveredAt: parseBackendDateTime(json['discoveredAt']),
+      lastAttemptAt: parseBackendDateTime(json['lastAttemptAt']),
+      nextAttemptAt: parseBackendDateTime(json['nextAttemptAt']),
       attempts: _int(json['attempts']) ?? 0,
       lastError: _text(json['lastError']),
       lastStatus: _text(json['lastStatus']),
@@ -302,12 +309,22 @@ class PendingRecordingUploadQueue {
     String? simAccountId,
     int? simSubscriptionId,
     String source = 'AUTO',
+    bool reactivateTerminal = false,
   }) async {
     if (callId <= 0) return null;
     if (!_loaded) await reload();
     final key = '$callId';
     for (final existing in _entries) {
-      if (existing.key == key) return existing;
+      if (existing.key == key) {
+        if (reactivateTerminal && existing.isTerminal) {
+          return reactivate(
+            existing,
+            simAccountId: simAccountId,
+            simSubscriptionId: simSubscriptionId,
+          );
+        }
+        return existing;
+      }
     }
     final entry = PendingRecordingUpload(
       key: key,
@@ -435,6 +452,57 @@ class PendingRecordingUploadQueue {
     );
     await _persist(updated);
     _replace(updated);
+  }
+
+  /// Makes a terminal task eligible again without discarding a cached
+  /// app-owned recording copy or its verified metadata. Used only by explicit
+  /// repair actions (manual Sync Now / folder re-authorization); normal
+  /// automatic passes keep respecting the terminal state.
+  Future<PendingRecordingUpload> reactivate(
+    PendingRecordingUpload entry, {
+    String? simAccountId,
+    int? simSubscriptionId,
+  }) async {
+    final incomingAccount = (simAccountId ?? '').trim();
+    final nextSimAccountId = incomingAccount.isNotEmpty
+        ? incomingAccount
+        : entry.simAccountId;
+    final identityChanged =
+        incomingAccount.isNotEmpty && incomingAccount != entry.simAccountId;
+    final nextSimSubscriptionId =
+        simSubscriptionId ??
+        subscriptionIdFromSimAccountId(incomingAccount) ??
+        (identityChanged ? null : entry.simSubscriptionId);
+    final updated = entry.copyWith(
+      simAccountId: nextSimAccountId,
+      simSubscriptionId: nextSimSubscriptionId,
+      clearSimSubscriptionId:
+          nextSimSubscriptionId == null && entry.simSubscriptionId != null,
+      attempts: 0,
+      retryable: true,
+      lastError: '',
+      lastStatus: 'PENDING_SYNC',
+      lastStatusDetail: entry.hasFile
+          ? 'Recording found on the device and awaiting upload.'
+          : 'Recording retry requested; waiting for the device recording.',
+      clearNextAttemptAt: true,
+    );
+    await _persist(updated);
+    _replace(updated);
+    return updated;
+  }
+
+  /// Re-arms every terminally stopped task in the queue. Returns the number of
+  /// tasks reactivated so manual repair passes can report their effect.
+  Future<int> reactivateTerminalEntries() async {
+    if (!_loaded) await reload();
+    var reactivated = 0;
+    for (final entry in List<PendingRecordingUpload>.of(_entries)) {
+      if (!entry.isTerminal) continue;
+      await reactivate(entry);
+      reactivated += 1;
+    }
+    return reactivated;
   }
 
   Future<void> markAttempt(PendingRecordingUpload entry) async {

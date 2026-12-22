@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 
 import '../../features/calls/data/calls_repository.dart';
 import '../../features/calls/providers/calls_provider.dart';
+import '../utils/backend_datetime.dart';
+import '../utils/sim_identity.dart';
 import 'office_sim_service.dart';
 import 'recording_upload_service.dart';
 
@@ -829,6 +831,8 @@ class MobileSimCallService {
         : (result.simSubscriptionId != null
               ? 'subId:${result.simSubscriptionId}'
               : (result.simAccountId ?? '').trim());
+    final effectiveSubscriptionId =
+        result.simSubscriptionId ?? subscriptionIdFromSimAccountId(identity);
     // Fail closed: once an Office SIM is registered, a live result from any
     // other SIM (or with no exact SIM identity) never reaches the CRM.
     final mapping = await OfficeSimService.fetch();
@@ -868,7 +872,7 @@ class MobileSimCallService {
         endedAt: result.endedAt,
         recordingUrl: result.hasRecording ? result.recordingUrl : null,
         simAccountId: identity.isEmpty ? null : identity,
-        simSubscriptionId: result.simSubscriptionId,
+        simSubscriptionId: effectiveSubscriptionId,
         simLabel: result.simLabel,
         simSlot: result.simSlot,
         simPhoneNumber: result.simPhoneNumber,
@@ -883,24 +887,20 @@ class MobileSimCallService {
       // result. The dialer often indexes the file seconds after the call ends,
       // so this durable task, not a one-shot lookup, owns discovery/upload.
       if (rowId != null && !result.hasRecording && result.durationSeconds > 0) {
-        final started = result.startedAt == null
-            ? null
-            : DateTime.tryParse(result.startedAt!);
+        final started = parseBackendDateTime(result.startedAt);
         if (started != null) {
           try {
             await RecordingUploadService.enqueueForCall(
               callId: rowId,
               employeeKey: employeeKey,
               phone: result.customerPhone,
-              startedAt: started.toUtc(),
-              endedAt: result.endedAt == null
-                  ? null
-                  : DateTime.tryParse(result.endedAt!)?.toUtc(),
+              startedAt: started,
+              endedAt: parseBackendDateTime(result.endedAt),
               durationSeconds: result.durationSeconds,
               direction: result.callDirection,
               nativeReference: result.nativeCallReference,
-              simAccountId: result.simIdentity ?? result.simAccountId,
-              simSubscriptionId: result.simSubscriptionId,
+              simAccountId: identity.isEmpty ? result.simAccountId : identity,
+              simSubscriptionId: effectiveSubscriptionId,
             );
           } catch (_) {
             // The call row is saved; the foreground queue repair can enqueue

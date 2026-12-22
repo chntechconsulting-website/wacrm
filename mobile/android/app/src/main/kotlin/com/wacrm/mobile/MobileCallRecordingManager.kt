@@ -20,6 +20,10 @@ import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.util.Calendar
+import java.util.GregorianCalendar
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 /**
@@ -71,9 +75,116 @@ class MobileCallRecordingManager(
         private const val FOLDER_STATE_INVALID = "INVALID"
         private const val MAX_FOLDER_SCAN_DEPTH = 4
         private const val MAX_FOLDER_SCAN_NODES = 4000
+        private const val MAX_FOLDER_LISTING_ROWS = 1000
+        private const val MAX_MEDIASTORE_LISTING_ROWS = 400
+        private const val MAX_MEDIASTORE_FILENAME_ROWS = 400
+        private const val MAX_FOLDER_DURATION_PROBES = 160
+        private const val MAX_MEDIASTORE_DURATION_PROBES = 80
+        private const val RECORDING_ANCHOR_SLACK_MS = 10 * 60 * 1000L
         private const val MAX_RECORDING_BYTES = 25L * 1024 * 1024
         private const val MIN_RECORDING_BYTES = 1024L
         private const val RECENT_WINDOW_DAYS = 30
+
+        private val FOUR_DIGIT_FILENAME_TIMESTAMP = Regex(
+            """(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_\- ]?([01]\d|2[0-3])([0-5]\d)([0-5]\d)(?!\d)""",
+        )
+        private val TWO_DIGIT_FILENAME_TIMESTAMP = Regex(
+            """(?<!\d)(\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[_\- ]?([01]\d|2[0-3])([0-5]\d)([0-5]\d)(?!\d)""",
+        )
+
+        /**
+         * Parses OEM call-recorder timestamps embedded in filenames such as
+         * `_231015_143022` or `_20231015_143022` as device-local wall time.
+         * Returns null when no valid recent timestamp is present.
+         */
+        internal fun parseFilenameTimestampMillis(
+            name: String,
+            timeZone: TimeZone = TimeZone.getDefault(),
+        ): Long? {
+            if (name.isBlank()) return null
+            for (pattern in listOf(
+                FOUR_DIGIT_FILENAME_TIMESTAMP,
+                TWO_DIGIT_FILENAME_TIMESTAMP,
+            )) {
+                for (match in pattern.findAll(name)) {
+                    val values = match.groupValues
+                    val rawYear = values[1].toIntOrNull() ?: continue
+                    val year = if (values[1].length == 2) 2000 + rawYear else rawYear
+                    if (year !in 2020..2039) continue
+                    val month = values[2].toIntOrNull() ?: continue
+                    val day = values[3].toIntOrNull() ?: continue
+                    val hour = values[4].toIntOrNull() ?: continue
+                    val minute = values[5].toIntOrNull() ?: continue
+                    val second = values[6].toIntOrNull() ?: continue
+                    try {
+                        val calendar = GregorianCalendar(timeZone, Locale.US).apply {
+                            isLenient = false
+                            clear()
+                            set(year, month - 1, day, hour, minute, second)
+                        }
+                        val millis = calendar.timeInMillis
+                        val verify = GregorianCalendar(timeZone, Locale.US).apply {
+                            timeInMillis = millis
+                        }
+                        if (verify.get(Calendar.YEAR) == year &&
+                            verify.get(Calendar.MONTH) == month - 1 &&
+                            verify.get(Calendar.DAY_OF_MONTH) == day &&
+                            verify.get(Calendar.HOUR_OF_DAY) == hour &&
+                            verify.get(Calendar.MINUTE) == minute &&
+                            verify.get(Calendar.SECOND) == second
+                        ) {
+                            return millis
+                        }
+                    } catch (_: Exception) {
+                        // Try another candidate match.
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun filenameDatePatterns(
+            startedAt: Long,
+            callEnd: Long,
+            timeZone: TimeZone = TimeZone.getDefault(),
+        ): List<String> {
+            val startDay = Calendar.getInstance(timeZone, Locale.US).apply {
+                timeInMillis = startedAt - RECORDING_ANCHOR_SLACK_MS
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val endDay = Calendar.getInstance(timeZone, Locale.US).apply {
+                timeInMillis = callEnd + RECORDING_ANCHOR_SLACK_MS
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val patterns = linkedSetOf<String>()
+            var guard = 0
+            while (!startDay.after(endDay) && guard < 16) {
+                val year = startDay.get(Calendar.YEAR)
+                val month = startDay.get(Calendar.MONTH) + 1
+                val day = startDay.get(Calendar.DAY_OF_MONTH)
+                patterns.add(
+                    String.format(Locale.US, "%%%04d%02d%02d%%", year, month, day),
+                )
+                patterns.add(
+                    String.format(
+                        Locale.US,
+                        "%%%02d%02d%02d%%",
+                        year % 100,
+                        month,
+                        day,
+                    ),
+                )
+                startDay.add(Calendar.DAY_OF_MONTH, 1)
+                guard += 1
+            }
+            return patterns.toList()
+        }
         private const val GOOGLE_PHONE_PACKAGE = "com.google.android.dialer"
         private const val STATUS_GOOGLE_PHONE_RESTRICTED =
             "GOOGLE_PHONE_STORAGE_RESTRICTED"
@@ -632,7 +743,55 @@ class MobileCallRecordingManager(
         val size: Long,
         val mimeType: String,
         val relativePath: String,
+        val filenameTimestampMs: Long? = null,
     )
+
+    private data class RecordingAnchor(
+        val timeMs: Long?,
+        val fromFilename: Boolean,
+    ) {
+        val hasTime: Boolean get() = timeMs != null && timeMs > 0L
+    }
+
+    private data class RecordingCandidate<T>(
+        val row: T,
+        val nameMatches: Boolean,
+        val anchorMs: Long?,
+        val anchorDistanceMs: Long?,
+    )
+
+    /**
+     * The filename timestamp is the primary anchor because Android's modified
+     * time can be reset by a copy, backup restore or media scan. Modified time
+     * is only a fallback when the filename has no timestamp.
+     */
+    private fun resolveRecordingAnchor(
+        name: String,
+        modifiedMs: Long,
+        filenameTimestampMs: Long? = null,
+    ): RecordingAnchor {
+        val filenameTime =
+            filenameTimestampMs ?: parseFilenameTimestampMillis(name)
+        if (filenameTime != null && filenameTime > 0L) {
+            return RecordingAnchor(filenameTime, true)
+        }
+        if (modifiedMs > 0L) {
+            return RecordingAnchor(modifiedMs, false)
+        }
+        return RecordingAnchor(null, false)
+    }
+
+    private fun anchorDistanceMs(
+        anchorMs: Long,
+        startedAt: Long,
+        callEnd: Long,
+    ): Long {
+        return when {
+            anchorMs < startedAt -> startedAt - anchorMs
+            anchorMs > callEnd -> anchorMs - callEnd
+            else -> 0L
+        }
+    }
 
     private fun audioVolumes(): List<String> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -656,10 +815,11 @@ class MobileCallRecordingManager(
     }
 
     private fun queryAudioRows(
-        sinceSec: Long,
-        untilSec: Long,
+        sinceSec: Long?,
+        untilSec: Long?,
         limit: Int = 200,
         excludeMusic: Boolean = true,
+        namePatterns: List<String> = emptyList(),
     ): List<AudioRow> {
         if (!hasAudioPermission()) return emptyList()
         val projection = buildList {
@@ -673,14 +833,29 @@ class MobileCallRecordingManager(
                 add(MediaStore.Audio.Media.RELATIVE_PATH)
             }
         }.toTypedArray()
-        val selection = buildString {
-            if (excludeMusic) {
-                append(MediaStore.Audio.Media.IS_MUSIC).append(" = 0")
-                append(" AND ")
-            }
-            append(MediaStore.Audio.Media.DATE_MODIFIED)
-            append(" >= ? AND ").append(MediaStore.Audio.Media.DATE_MODIFIED).append(" <= ?")
+        val selectionParts = mutableListOf<String>()
+        val selectionArgs = mutableListOf<String>()
+        if (sinceSec != null && untilSec != null) {
+            selectionParts.add(
+                "(${MediaStore.Audio.Media.DATE_MODIFIED} >= ? AND " +
+                    "${MediaStore.Audio.Media.DATE_MODIFIED} <= ?)",
+            )
+            selectionArgs.add(sinceSec.toString())
+            selectionArgs.add(untilSec.toString())
         }
+        for (pattern in namePatterns) {
+            selectionParts.add(
+                "${MediaStore.Audio.Media.DISPLAY_NAME} LIKE ?",
+            )
+            selectionArgs.add(pattern)
+        }
+        if (selectionParts.isEmpty()) return emptyList()
+        var selection = selectionParts.joinToString(" OR ")
+        if (selectionParts.size > 1) selection = "($selection)"
+        if (excludeMusic) {
+            selection = "${MediaStore.Audio.Media.IS_MUSIC} = 0 AND $selection"
+        }
+        val selectionArgsArray = selectionArgs.toTypedArray()
         val rows = mutableListOf<AudioRow>()
         val seen = mutableSetOf<String>()
         for (volume in audioVolumes()) {
@@ -689,7 +864,7 @@ class MobileCallRecordingManager(
                     volumeUri(volume),
                     projection,
                     selection,
-                    arrayOf(sinceSec.toString(), untilSec.toString()),
+                    selectionArgsArray,
                     "${MediaStore.Audio.Media.DATE_MODIFIED} DESC",
                 )?.use { cursor ->
                     val idIndex = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
@@ -708,14 +883,15 @@ class MobileCallRecordingManager(
                         if (id <= 0L) continue
                         val uri = Uri.withAppendedPath(volumeUri(volume), id.toString())
                         if (!seen.add(uri.toString())) continue
+                        val name = (if (nameIndex >= 0) {
+                            cursor.getString(nameIndex)
+                        } else {
+                            null
+                        }).orEmpty()
                         rows.add(
                             AudioRow(
                                 uri = uri,
-                                name = (if (nameIndex >= 0) {
-                                    cursor.getString(nameIndex)
-                                } else {
-                                    null
-                                }).orEmpty(),
+                                name = name,
                                 durationMs = if (durationIndex >= 0) {
                                     cursor.getLong(durationIndex)
                                 } else {
@@ -738,6 +914,8 @@ class MobileCallRecordingManager(
                                 } else {
                                     ""
                                 },
+                                filenameTimestampMs =
+                                    parseFilenameTimestampMillis(name),
                             ),
                         )
                     }
@@ -811,13 +989,22 @@ class MobileCallRecordingManager(
         val nowSec = System.currentTimeMillis() / 1000L
         val sinceSec = nowSec - RECENT_WINDOW_DAYS * 24L * 60L * 60L
         val readableRows = if (audioPermission) {
-            queryAudioRows(sinceSec, nowSec + 60L, limit = 200)
+            queryAudioRows(
+                sinceSec,
+                nowSec + 60L,
+                limit = MAX_MEDIASTORE_LISTING_ROWS,
+            )
         } else {
             emptyList()
         }
         val folderRows = folderUri?.let { treeUri ->
             try {
-                listFolderAudioRows(treeUri, sinceSec, nowSec + 60L, limit = 50)
+                listFolderAudioRows(
+                    treeUri,
+                    sinceSec,
+                    nowSec + 60L,
+                    limit = MAX_FOLDER_LISTING_ROWS,
+                )
             } catch (error: Exception) {
                 Log.w(
                     TAG,
@@ -1348,6 +1535,7 @@ class MobileCallRecordingManager(
         val size: Long,
         val modifiedMs: Long,
         val mimeType: String,
+        val filenameTimestampMs: Long? = null,
     )
 
     /**
@@ -1361,7 +1549,7 @@ class MobileCallRecordingManager(
         treeUri: Uri,
         sinceSec: Long,
         untilSec: Long,
-        limit: Int = 200,
+        limit: Int = MAX_FOLDER_LISTING_ROWS,
         includeUnknownModified: Boolean = false,
     ): List<FolderAudioRow> {
         val rows = mutableListOf<FolderAudioRow>()
@@ -1449,12 +1637,20 @@ class MobileCallRecordingManager(
                         } else {
                             0L
                         }
-                        if (modifiedMs > 0L) {
-                            val modifiedSec = modifiedMs / 1000L
-                            if (modifiedSec < sinceSec || modifiedSec > untilSec) {
-                                continue
-                            }
-                        } else if (!includeUnknownModified) {
+                        val filenameTimestampMs =
+                            parseFilenameTimestampMillis(name)
+                        val modifiedInWindow = modifiedMs > 0L &&
+                            modifiedMs / 1000L >= sinceSec &&
+                            modifiedMs / 1000L <= untilSec
+                        val filenameInWindow = filenameTimestampMs != null &&
+                            filenameTimestampMs / 1000L >= sinceSec &&
+                            filenameTimestampMs / 1000L <= untilSec
+                        val unknownTime =
+                            modifiedMs <= 0L && filenameTimestampMs == null
+                        if (!modifiedInWindow &&
+                            !filenameInWindow &&
+                            !(unknownTime && includeUnknownModified)
+                        ) {
                             continue
                         }
                         rows.add(
@@ -1467,6 +1663,7 @@ class MobileCallRecordingManager(
                                 size = size,
                                 modifiedMs = modifiedMs,
                                 mimeType = mime,
+                                filenameTimestampMs = filenameTimestampMs,
                             ),
                         )
                     }
@@ -1525,38 +1722,60 @@ class MobileCallRecordingManager(
         val callDurationMs = durationSeconds * 1000L
         val callEnd = if (endedAt > 0L) endedAt else startedAt + callDurationMs
         val phoneKey = phone.replace(Regex("[^0-9]"), "").takeLast(10)
-        val namedToleranceMs = maxOf(20_000L, (callDurationMs * 0.30).toLong())
-        val strictToleranceMs = maxOf(8_000L, (callDurationMs * 0.20).toLong())
-        val minModifiedSec = (startedAt - 600_000L) / 1000L
-        val maxModifiedSec = (callEnd + 1_800_000L) / 1000L
-        val ordered = listFolderAudioRows(
+        val durationToleranceMs = maxOf(20_000L, (callDurationMs * 0.30).toLong())
+        val minModifiedSec = (startedAt - RECORDING_ANCHOR_SLACK_MS) / 1000L
+        val maxModifiedSec = (callEnd + RECORDING_ANCHOR_SLACK_MS) / 1000L
+        val scanned = listFolderAudioRows(
             treeUri,
             minModifiedSec,
             maxModifiedSec,
             includeUnknownModified = true,
-        ).sortedWith(
-            compareByDescending<FolderAudioRow> {
-                nameContainsPhone(it.name, phoneKey)
-            }.thenByDescending { it.modifiedMs },
+        )
+        val ordered = scanned.mapNotNull { row ->
+            val nameMatches = nameContainsPhone(row.name, phoneKey)
+            val anchor = resolveRecordingAnchor(
+                row.name,
+                row.modifiedMs,
+                row.filenameTimestampMs,
+            )
+            val distance = anchor.timeMs?.let {
+                anchorDistanceMs(it, startedAt, callEnd)
+            }
+            when {
+                distance != null -> {
+                    if (distance > RECORDING_ANCHOR_SLACK_MS) {
+                        null
+                    } else {
+                        RecordingCandidate(row, nameMatches, anchor.timeMs, distance)
+                    }
+                }
+                // A file with no timestamp metadata is only considered when
+                // the filename itself names the called number; anything else
+                // cannot be proven to belong to this call.
+                nameMatches -> RecordingCandidate(row, nameMatches, null, null)
+                else -> null
+            }
+        }.sortedWith(
+            compareBy<RecordingCandidate<FolderAudioRow>> {
+                it.anchorDistanceMs == null
+            }
+                .thenBy { it.anchorDistanceMs ?: Long.MAX_VALUE }
+                .thenByDescending { it.nameMatches }
+                .thenByDescending { it.row.modifiedMs },
         )
 
-        val candidates = mutableListOf<Pair<FolderAudioRow, Boolean>>()
+        val candidates = mutableListOf<RecordingCandidate<FolderAudioRow>>()
         var durationProbes = 0
-        for (row in ordered) {
-            val nameMatches = nameContainsPhone(row.name, phoneKey)
-            // Filename matches are checked first. The cap keeps a large music
+        for (entry in ordered) {
+            // Closest anchors are probed first. The cap keeps a large music
             // folder from making one call block for minutes.
-            if (!nameMatches && durationProbes >= 40) continue
+            if (durationProbes >= MAX_FOLDER_DURATION_PROBES) break
             durationProbes += 1
-            val durationMs = (readMetadata(row.uri)["durationMs"] as? Long) ?: 0L
+            val durationMs = (readMetadata(entry.row.uri)["durationMs"] as? Long) ?: 0L
             if (durationMs <= 0L) continue
             val durationDelta = kotlin.math.abs(durationMs - callDurationMs)
-            val toleranceMs = if (nameMatches) namedToleranceMs else strictToleranceMs
-            if (durationDelta > toleranceMs) continue
-            val timeClose = row.modifiedMs > 0L &&
-                kotlin.math.abs(row.modifiedMs - callEnd) <= 600_000L
-            if (!nameMatches && !(durationDelta <= 5_000L && timeClose)) continue
-            candidates.add(row to timeClose)
+            if (durationDelta > durationToleranceMs) continue
+            candidates.add(entry)
         }
 
         val chosen = chooseUniqueCandidate(candidates)
@@ -1564,20 +1783,20 @@ class MobileCallRecordingManager(
             Log.d(
                 TAG,
                 "Folder lookup found no unique match " +
-                    "(scanned=${ordered.size} candidates=${candidates.size} " +
-                    "phoneSuffix=${phoneKey.takeLast(4)}).",
+                    "(scanned=${scanned.size} ordered=${ordered.size} " +
+                    "candidates=${candidates.size} phoneSuffix=${phoneKey.takeLast(4)}).",
             )
             return null
         }
         Log.i(
             TAG,
-            "Folder lookup matched ${chosen.name} " +
-                "(modifiedMs=${chosen.modifiedMs} scanned=${ordered.size} " +
-                "candidates=${candidates.size}).",
+            "Folder lookup matched ${chosen.row.name} " +
+                "(anchorMs=${chosen.anchorMs} distanceMs=${chosen.anchorDistanceMs} " +
+                "scanned=${scanned.size} candidates=${candidates.size}).",
         )
-        val copied = copyRecordingToStorage(chosen.uri, "FOLDER_MATCH")
+        val copied = copyRecordingToStorage(chosen.row.uri, "FOLDER_MATCH")
         return copied + mapOf(
-            "matchedBy" to if (nameContainsPhone(chosen.name, phoneKey)) {
+            "matchedBy" to if (chosen.nameMatches) {
                 "folder_filename_and_duration"
             } else {
                 "folder_duration_and_time"
@@ -1636,19 +1855,27 @@ class MobileCallRecordingManager(
     }
 
     /**
-     * Prefers the single candidate whose file time is close to this call. That
-     * separates consecutive calls to the same number whose recordings can both
-     * fall inside the duration tolerance. When no file exposes usable time
-     * metadata, a single name/duration match is still accepted; anything else
-     * is ambiguous and must not be attached.
+     * Prefers the single candidate whose anchor (filename timestamp, or file
+     * time when no filename timestamp exists) is closest to this call's
+     * interval. That separates consecutive calls to the same number whose
+     * recordings can both fall inside the duration tolerance. A tie is
+     * ambiguous and is rejected. When no candidate exposes usable time
+     * metadata, a single filename/duration match is still accepted; anything
+     * else must not be attached.
      */
-    private fun <T> chooseUniqueCandidate(candidates: List<Pair<T, Boolean>>): T? {
-        val timeClose = candidates.filter { it.second }
-        return when {
-            timeClose.size == 1 -> timeClose.first().first
-            timeClose.isEmpty() && candidates.size == 1 -> candidates.first().first
-            else -> null
+    private fun <T> chooseUniqueCandidate(
+        candidates: List<RecordingCandidate<T>>,
+    ): RecordingCandidate<T>? {
+        val anchored = candidates.filter {
+            it.anchorMs != null && it.anchorDistanceMs != null
         }
+        if (anchored.isNotEmpty()) {
+            val closest = anchored.minOf { it.anchorDistanceMs!! }
+            val nearest = anchored.filter { it.anchorDistanceMs == closest }
+            return nearest.singleOrNull()
+        }
+        val unanchored = candidates.filter { it.anchorMs == null }
+        return unanchored.singleOrNull()?.takeIf { it.nameMatches }
     }
 
     private fun findMediaStoreRecording(
@@ -1662,59 +1889,105 @@ class MobileCallRecordingManager(
         val phoneKey = phone.replace(Regex("[^0-9]"), "").takeLast(10)
         // A dialer may start writing when the call connects, so the file can be
         // shorter than the call. Others include ring time, so it can also be
-        // longer. Match the backend's tolerance (max 20 seconds or 30%) when
-        // the filename contains the phone number; keep the stricter duration
-        // and time rule when the filename has no phone number.
-        val namedToleranceMs = maxOf(20_000L, (callDurationMs * 0.30).toLong())
-        val strictToleranceMs = maxOf(8_000L, (callDurationMs * 0.20).toLong())
-        // Some dialers finalise/scan the file shortly after the call ends, and
-        // some change the file time while indexing it.
-        val minModifiedSec = (startedAt - 600_000L) / 1000L
-        val maxModifiedSec = (callEnd + 1_800_000L) / 1000L
+        // longer. Match the backend's tolerance (max 20 seconds or 30%) once
+        // the filename timestamp / file time anchors the recording to the call.
+        val toleranceMs = maxOf(20_000L, (callDurationMs * 0.30).toLong())
+        val minModifiedSec = (startedAt - RECORDING_ANCHOR_SLACK_MS) / 1000L
+        val maxModifiedSec = (callEnd + RECORDING_ANCHOR_SLACK_MS) / 1000L
 
         // Read-only metadata lookup across every accessible volume. The file
         // itself is opened only after the match is proven unique. Music is not
         // excluded here because some OEMs classify call recordings as music;
-        // the strict name/duration/time matcher below decides.
-        val candidates = mutableListOf<Pair<AudioRow, Boolean>>()
-        var durationProbes = 0
+        // the anchor/duration matcher below decides. A second lookup by
+        // filename date catches rows whose modified time was reset by a copy
+        // or media scan while the filename still identifies the call date.
+        val rowsByUri = linkedMapOf<String, AudioRow>()
         for (row in queryAudioRows(
             minModifiedSec,
             maxModifiedSec,
-            limit = 200,
+            limit = MAX_MEDIASTORE_LISTING_ROWS,
             excludeMusic = false,
         )) {
-            if (row.size !in MIN_RECORDING_BYTES..MAX_RECORDING_BYTES) continue
+            rowsByUri[row.uri.toString()] = row
+        }
+        val datePatterns = filenameDatePatterns(startedAt, callEnd)
+        if (datePatterns.isNotEmpty()) {
+            for (row in queryAudioRows(
+                null,
+                null,
+                limit = MAX_MEDIASTORE_FILENAME_ROWS,
+                excludeMusic = false,
+                namePatterns = datePatterns,
+            )) {
+                rowsByUri.putIfAbsent(row.uri.toString(), row)
+            }
+        }
+
+        val ordered = rowsByUri.values.mapNotNull { row ->
+            if (row.size !in MIN_RECORDING_BYTES..MAX_RECORDING_BYTES) {
+                return@mapNotNull null
+            }
             val nameMatches = nameContainsPhone(row.name, phoneKey)
+            val anchor = resolveRecordingAnchor(
+                row.name,
+                row.modifiedMs,
+                row.filenameTimestampMs,
+            )
+            val distance = anchor.timeMs?.let {
+                anchorDistanceMs(it, startedAt, callEnd)
+            }
+            when {
+                distance != null -> {
+                    if (distance > RECORDING_ANCHOR_SLACK_MS) {
+                        null
+                    } else {
+                        RecordingCandidate(row, nameMatches, anchor.timeMs, distance)
+                    }
+                }
+                nameMatches -> RecordingCandidate(row, nameMatches, null, null)
+                else -> null
+            }
+        }.sortedWith(
+            compareBy<RecordingCandidate<AudioRow>> {
+                it.anchorDistanceMs == null
+            }
+                .thenBy { it.anchorDistanceMs ?: Long.MAX_VALUE }
+                .thenByDescending { it.nameMatches }
+                .thenByDescending { it.row.modifiedMs },
+        )
+
+        val candidates = mutableListOf<RecordingCandidate<AudioRow>>()
+        var durationProbes = 0
+        for (entry in ordered) {
+            val row = entry.row
             var durationMs = row.durationMs
             if (durationMs <= 0L) {
                 // Some OEM recorders leave DURATION empty until (or even after)
-                // the media scan. Read the real duration only for files whose
-                // name already identifies the called number.
-                if (!nameMatches || durationProbes >= 12) continue
+                // the media scan. Probe real metadata only within a bounded
+                // number of the best anchored candidates.
+                if (durationProbes >= MAX_MEDIASTORE_DURATION_PROBES) continue
                 durationProbes += 1
                 durationMs = (readMetadata(row.uri)["durationMs"] as? Long) ?: 0L
             }
             if (durationMs <= 0L) continue
             val durationDelta = kotlin.math.abs(durationMs - callDurationMs)
-            val toleranceMs = if (nameMatches) namedToleranceMs else strictToleranceMs
-            val exactDuration = durationDelta <= 5_000L
-            val timeClose = kotlin.math.abs(row.modifiedMs - callEnd) <= 600_000L
             if (durationDelta > toleranceMs) continue
-            if (!nameMatches && !(exactDuration && timeClose)) continue
-            candidates.add(row.copy(durationMs = durationMs) to timeClose)
+            candidates.add(
+                entry.copy(row = row.copy(durationMs = durationMs)),
+            )
         }
 
         val chosen = chooseUniqueCandidate(candidates) ?: return null
-        if (chosen.mimeType.isNotBlank() &&
-            !chosen.mimeType.startsWith("audio/") &&
-            !chosen.mimeType.startsWith("video/3gpp")
+        val chosenRow = chosen.row
+        if (chosenRow.mimeType.isNotBlank() &&
+            !chosenRow.mimeType.startsWith("audio/") &&
+            !chosenRow.mimeType.startsWith("video/3gpp")
         ) {
             return null
         }
-        val copied = copyRecordingToStorage(chosen.uri, "MEDIASTORE_MATCH")
+        val copied = copyRecordingToStorage(chosenRow.uri, "MEDIASTORE_MATCH")
         return copied + mapOf(
-            "matchedBy" to if (nameContainsPhone(chosen.name, phoneKey)) {
+            "matchedBy" to if (chosen.nameMatches) {
                 "filename_and_duration"
             } else {
                 "duration_and_time"
