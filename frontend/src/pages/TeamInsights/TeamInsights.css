@@ -640,7 +640,7 @@
 
 .ti-metric-card-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }
@@ -1104,4 +1104,254 @@
   .ti-modal-container {
     max-height: 95vh;
   }
+}
+
+
+/* Responsive fixes */
+@media (max-width: 1024px) {
+  .ti-container {
+    padding: 18px 20px 40px;
+  }
+
+  .ti-grid-3-col {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ti-modal-container {
+    max-height: 90dvh;
+  }
+}
+
+@media (max-width: 768px) {
+  .ti-container {
+    padding: 14px 12px 36px;
+  }
+
+  .ti-header {
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .ti-header-left {
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .ti-header-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ti-header-actions > * {
+    max-width: 100%;
+  }
+
+  .ti-timezone-pill {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ti-filter-toolbar {
+    padding: 12px;
+    margin-bottom: 16px;
+  }
+
+  .ti-filter-top-row,
+  .ti-filter-bottom-row,
+  .ti-filter-bottom-row > div {
+    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .ti-presets-group {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .ti-dropdown-group,
+  .ti-select-wrapper,
+  .ti-select,
+  .ti-custom-date-inputs {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .ti-custom-date-inputs {
+    flex-wrap: wrap;
+  }
+
+  .ti-date-input {
+    flex: 1 1 130px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .ti-kpi-grid-8 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .ti-kpi-card {
+    padding: 14px;
+  }
+
+  .ti-kpi-value {
+    font-size: 1.35rem;
+  }
+
+  .ti-section {
+    padding: 14px;
+    border-radius: 12px;
+  }
+
+  .ti-section-header {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .ti-grid-2-col,
+  .ti-grid-3-col {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .ti-table-toolbar {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .ti-table-responsive {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ti-table {
+    min-width: 720px;
+  }
+
+  .ti-card {
+    overflow: hidden;
+  }
+
+  .ti-modal-overlay {
+    padding: 8px;
+    min-height: 100dvh;
+  }
+
+  .ti-modal-container {
+    max-height: 92dvh;
+    border-radius: 14px;
+  }
+
+  .ti-modal-header {
+    padding: 12px 14px;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .ti-modal-header-left {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .ti-modal-title {
+    font-size: 1rem;
+    overflow-wrap: anywhere;
+  }
+
+  .ti-modal-close-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .ti-modal-toolbar {
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ti-modal-search-box {
+    max-width: none !important;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .ti-modal-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ti-modal-actions > * {
+    max-width: 100%;
+  }
+
+  .ti-modal-body {
+    padding: 14px;
+  }
+
+  .ti-modal-footer {
+    padding: 12px 14px;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .ti-modal-footer-info {
+    width: 100%;
+  }
+
+  .ti-pagination {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .ti-pagination-btn {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}
+
+@media (max-width: 480px) {
+  .ti-kpi-grid-8 {
+    grid-template-columns: 1fr;
+  }
+
+  .ti-header-actions > * {
+    flex: 1 1 130px;
+  }
+
+  .ti-section {
+    padding: 12px;
+  }
+
+  .ti-modal-container {
+    width: 100%;
+  }
+
+  .ti-modal-toolbar > * {
+    width: 100%;
+  }
+}
+
+/* Grid & header overflow hardening */
+.ti-card { min-width: 0; }
+.ti-grid-2-col > *, .ti-grid-3-col > * { min-width: 0; }
+.ti-header-left { min-width: 0; }
+.ti-header-title-area { min-width: 0; flex: 1; }
+.ti-header-title-area h1 { overflow-wrap: anywhere; }
+.ti-header-subtitle { flex-wrap: wrap; }
+@media (max-width: 768px) {
+  .ti-header-left { width: 100%; }
+  .ti-header-actions { width: 100%; }
+  .ti-table-responsive { max-width: 100%; }
+}
+@media (max-width: 380px) {
+  .ti-container { padding: 10px 8px 32px; }
+  .ti-header-title-area h1 { font-size: 1.22rem; }
+  .ti-header-actions > * { flex: 1 1 100%; }
+  .ti-card { padding: 14px; }
+  .ti-section { padding: 10px; }
 }

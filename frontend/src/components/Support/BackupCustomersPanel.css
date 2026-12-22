@@ -286,3 +286,17 @@
     padding: 7px 9px;
   }
 }
+
+/* Responsive extras */
+@media (max-width: 760px) {
+  .backup-customers-header { flex-wrap: wrap; gap: 10px; }
+  .backup-customers-header-actions { flex-wrap: wrap; }
+  .backup-customers-header-actions button { min-height: 40px; }
+  .backup-customer-grid { grid-template-columns: 1fr; }
+  .backup-customers-modal-backdrop { padding: 8px; min-height: 100dvh; box-sizing: border-box; }
+  .backup-customers-modal { max-height: 92dvh; max-width: 100%; }
+  .backup-customers-modal-head { flex-wrap: wrap; gap: 8px; }
+  .backup-customers-modal-head button { min-width: 40px; min-height: 40px; }
+  .backup-customer-contact, .backup-customer-coverage { flex-wrap: wrap; }
+  .backup-customer-name { overflow-wrap: anywhere; }
+}

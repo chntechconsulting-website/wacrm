@@ -548,8 +548,8 @@ const Employees = () => {
   return (
     <div className="page-container">
       {/* Header */}
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
-        <div>
+      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '12px' }}>
+        <div style={{ minWidth: 0, flex: '1 1 240px' }}>
           <h1 className="page-title" style={{ fontSize: '1.6rem', fontWeight: '800', margin: 0, color: '#0f172a', letterSpacing: '-0.02em' }}>
             Users & Reporting Hierarchy
           </h1>
@@ -588,7 +588,9 @@ const Employees = () => {
         padding: '5px',
         borderRadius: '12px',
         marginBottom: '22px',
-        border: '1px solid #e2e8f0'
+        border: '1px solid #e2e8f0',
+        flexWrap: 'wrap',
+        maxWidth: '100%'
       }}>
         <button
           type="button"

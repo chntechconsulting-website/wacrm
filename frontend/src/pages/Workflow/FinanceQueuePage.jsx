@@ -830,7 +830,7 @@ const FinanceQueuePage = () => {
                 The complete customer and Proforma information submitted by Sales. Use the direct links to open the original Lead, Customer and Proforma records.
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px 18px', fontSize: '0.82rem', marginBottom: '16px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 230px), 1fr))', gap: '10px 18px', fontSize: '0.82rem', marginBottom: '16px' }}>
                 <div><span style={{ color: '#64748b' }}>Customer Name:</span> <strong>{detailsModalDoc.customer_name || '—'}</strong></div>
                 <div><span style={{ color: '#64748b' }}>Company Name:</span> <strong>{detailsModalDoc.company_name || '—'}</strong></div>
                 <div><span style={{ color: '#64748b' }}>Contact Person:</span> <strong>{detailsModalDoc.contact_person || detailsModalDoc.customer_name || '—'}</strong></div>
@@ -843,7 +843,7 @@ const FinanceQueuePage = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px 18px', fontSize: '0.82rem', marginBottom: '16px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: '12px 14px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 230px), 1fr))', gap: '10px 18px', fontSize: '0.82rem', marginBottom: '16px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: '12px 14px' }}>
                 <div><span style={{ color: '#64748b' }}>Lead ID:</span> <strong>#{detailsModalDoc.lead_id}</strong></div>
                 <div><span style={{ color: '#64748b' }}>Proforma Number:</span> <strong>{detailsModalDoc.proforma_number || detailsModalDoc.quotation_number || '—'}</strong></div>
                 <div><span style={{ color: '#64748b' }}>Proforma Amount:</span> <strong>{formatINR(detailsModalDoc.final_amount)}</strong></div>

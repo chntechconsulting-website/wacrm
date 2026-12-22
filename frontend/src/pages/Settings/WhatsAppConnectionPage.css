@@ -874,3 +874,15 @@
     max-width: none;
   }
 }
+
+/* Banner overflow hardening */
+.wa-conn-banner,
+.wa-conn-banner * { overflow-wrap: anywhere; word-break: break-word; }
+.wa-conn-banner { max-width: 100%; min-width: 0; box-sizing: border-box; }
+.wa-conn-banner ul { padding-left: 1.1rem; margin: 0; }
+@media (max-width: 420px) {
+  .wa-conn-page { padding: 12px 10px; }
+  .wa-conn-banner { padding: 12px; }
+  .wa-conn-header-actions { flex-wrap: wrap; gap: 8px; }
+  .wa-conn-btn { min-height: 44px; }
+}

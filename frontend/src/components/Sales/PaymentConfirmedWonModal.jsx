@@ -166,32 +166,38 @@ const PaymentConfirmedWonModal = () => {
   return (
     <>
       <div
+        className="lead-assignment-overlay"
         style={{
           position: 'fixed',
           inset: 0,
+          minHeight: '100dvh',
           backgroundColor: 'rgba(15, 23, 42, 0.62)',
           backdropFilter: 'blur(4px)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           zIndex: 10040,
-          padding: '16px'
+          padding: 'clamp(8px, 2vw, 16px)'
         }}
         role="dialog"
         aria-modal="true"
         aria-label={FALLBACK_TITLE}
       >
         <div
+          className="lead-assignment-card"
           style={{
             width: '100%',
             maxWidth: '660px',
+            maxHeight: '90dvh',
+            overflowY: 'auto',
+            overflowX: 'hidden',
             background: '#ffffff',
             borderRadius: '20px',
-            boxShadow: '0 28px 60px -18px rgba(15, 23, 42, 0.55)',
-            overflow: 'hidden'
+            boxShadow: '0 28px 60px -18px rgba(15, 23, 42, 0.55)'
           }}
         >
           <div
+            className="lead-assignment-header"
             style={{
               padding: '20px 24px',
               background: 'linear-gradient(135deg, #047857 0%, #0d9488 55%, #0284c7 100%)',
@@ -202,7 +208,7 @@ const PaymentConfirmedWonModal = () => {
               gap: '14px'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', minWidth: 0, flex: 1 }}>
               <div
                 style={{
                   width: '44px',
@@ -217,8 +223,8 @@ const PaymentConfirmedWonModal = () => {
               >
                 <CheckCircle2 size={24} />
               </div>
-              <div>
-                <h2 style={{ margin: 0, fontSize: '1.18rem', fontWeight: 800, lineHeight: 1.25 }}>
+              <div style={{ minWidth: 0 }}>
+                <h2 style={{ margin: 0, fontSize: '1.18rem', fontWeight: 800, lineHeight: 1.25, overflowWrap: 'anywhere' }}>
                   {activeItem.title || FALLBACK_TITLE}
                 </h2>
                 <p style={{ margin: '5px 0 0', fontSize: '0.84rem', lineHeight: 1.5, color: 'rgba(255,255,255,0.9)' }}>
@@ -249,11 +255,11 @@ const PaymentConfirmedWonModal = () => {
             </button>
           </div>
 
-          <div style={{ padding: '20px 24px' }}>
+          <div className="lead-assignment-body" style={{ padding: '20px 24px' }}>
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))',
                 gap: '10px',
                 fontSize: '0.83rem'
               }}
@@ -318,6 +324,7 @@ const PaymentConfirmedWonModal = () => {
           </div>
 
           <div
+            className="lead-assignment-footer"
             style={{
               padding: '15px 24px',
               borderTop: '1px solid #e2e8f0',

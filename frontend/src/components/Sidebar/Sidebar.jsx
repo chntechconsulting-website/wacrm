@@ -314,24 +314,24 @@ const Sidebar = ({
     localStorage.setItem('crm_sidebar_theme', activeThemeId);
   }, [activeThemeId]);
 
-  // Screen width tracking for tablet icon-only sidebar
-  const [windowWidth, setWindowWidth] = useState(() => typeof window !== 'undefined' ? window.innerWidth : 1200);
-
-  useEffect(() => {
-    const handleResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  // Collapse state (internal fallback or external controlled)
+  // Collapse state (internal fallback or external controlled).
+  // Screens <=1024px use the off-canvas hamburger layout (managed by Layout).
   const [internalCollapsed, setInternalCollapsed] = useState(() => {
     return localStorage.getItem('crm_sidebar_collapsed') === 'true';
   });
 
-  const isTablet = windowWidth >= 768 && windowWidth <= 1024;
-  const isCollapsed = isMobileOpen 
-    ? false 
-    : (isTablet ? true : (externalIsCollapsed !== undefined ? externalIsCollapsed : internalCollapsed));
+  const isCollapsed = isMobileOpen
+    ? false
+    : (externalIsCollapsed !== undefined ? externalIsCollapsed : internalCollapsed);
+
+  useEffect(() => {
+    if (!isMobileOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && onMobileClose) onMobileClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isMobileOpen, onMobileClose]);
 
   const toggleSidebar = () => {
     const nextState = !isCollapsed;

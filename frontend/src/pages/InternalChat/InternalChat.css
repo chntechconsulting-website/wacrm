@@ -3111,3 +3111,15 @@
     top: 66px;
   }
 }
+
+/* Hide closed off-canvas detail panel from layout/overflow calculations */
+@media (max-width: 1279px) {
+  .ic-detail-panel:not(.is-open) {
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .ic-detail-panel.is-open {
+    visibility: visible;
+    pointer-events: auto;
+  }
+}

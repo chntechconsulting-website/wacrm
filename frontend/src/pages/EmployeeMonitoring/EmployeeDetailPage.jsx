@@ -163,7 +163,7 @@ const EmployeeDetailPage = () => {
       </div>
 
       {/* Top Metric Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px', marginBottom: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: '16px', marginBottom: '24px' }}>
         <div className="stat-card" style={{ padding: '16px', borderRadius: '14px' }}>
           <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: '600' }}>Assigned Leads</div>
           <div style={{ fontSize: '1.4rem', fontWeight: '800', color: '#0f172a' }}>{m.assigned_leads || 0}</div>

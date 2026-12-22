@@ -275,7 +275,7 @@ const Customers = () => {
                     <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '8px' }}>
                       Create Independent Product Documents
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: '8px' }}>
                       <button
                         type="button"
                         onClick={() => handleCreateDocForCustomer(selectedCustomer, 'quotation', 'wahrms')}
@@ -453,10 +453,10 @@ const Customers = () => {
                                     {dType}
                                   </td>
                                   <td style={{ padding: '8px 12px', color: '#64748b' }}>
-                                    {d.issueDateFormatted || 'â€”'}
+                                    {d.issueDateFormatted || '—'}
                                   </td>
                                   <td style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 600 }}>
-                                    â‚¹ {(d.grandTotal || 0).toLocaleString('en-IN')}
+                                    ₹ {(d.grandTotal || 0).toLocaleString('en-IN')}
                                   </td>
                                   <td style={{ padding: '8px 12px' }}>
                                     {isInvoice ? (

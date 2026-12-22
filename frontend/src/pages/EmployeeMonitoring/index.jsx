@@ -213,9 +213,9 @@ const EmployeeMonitoring = () => {
             <Link to="/dashboard" style={{ color: 'var(--accent)', textDecoration: 'none' }}>Dashboard</Link> / {' '}
             <span style={{ color: 'var(--text-main)', fontWeight: 600 }}>Team Insights</span>
           </div>
-          <h1 className="page-title" style={{ fontSize: '1.65rem', fontWeight: '800', margin: 0, display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <ShieldCheck size={26} style={{ color: '#2563eb' }} />
-            <span>Team Insights & Performance Analytics</span>
+          <h1 className="page-title" style={{ fontSize: '1.65rem', fontWeight: '800', margin: 0, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', maxWidth: '100%', overflowWrap: 'anywhere' }}>
+            <ShieldCheck size={26} style={{ color: '#2563eb', flexShrink: 0 }} />
+            <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>Team Insights & Performance Analytics</span>
           </h1>
           <p className="page-subtitle" style={{ color: 'var(--text-muted)', marginTop: '4px' }}>
             Comprehensive team performance analytics: Call stats, lead conversion rates, business activities, and field visits.
@@ -224,7 +224,7 @@ const EmployeeMonitoring = () => {
 
         {/* Date Filter */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', backgroundColor: '#ffffff', padding: '4px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', backgroundColor: '#ffffff', padding: '4px', borderRadius: '12px', border: '1px solid #e2e8f0', flexWrap: 'wrap', maxWidth: '100%' }}>
             {[
               { id: 'ALL', label: 'All Time' },
               { id: 'THIS_MONTH', label: 'This Month' },
@@ -349,7 +349,7 @@ const EmployeeMonitoring = () => {
       {activeTab === 'overview' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
           {/* Overview Cards */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '16px' }}>
             <div className="stat-card" style={{ padding: '18px 20px', borderRadius: '16px' }}>
               <div style={{ width: '44px', height: '44px', borderRadius: '12px', backgroundColor: 'rgba(37, 99, 235, 0.12)', color: '#2563eb', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <Users size={22} />
@@ -803,7 +803,7 @@ const EmployeeMonitoring = () => {
             Live App Presence & Attendance Status
           </h3>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '16px' }}>
             {displayEmployees.map(e => (
               <div key={e.employee_id} style={{ background: '#f8fafc', padding: '16px', borderRadius: '14px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -861,7 +861,7 @@ const EmployeeMonitoring = () => {
                   </span>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', margin: '14px 0', fontSize: '0.82rem', background: '#f8fafc', padding: '12px', borderRadius: '10px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '12px', margin: '14px 0', fontSize: '0.82rem', background: '#f8fafc', padding: '12px', borderRadius: '10px' }}>
                   <div>
                     <span style={{ color: '#64748b', fontWeight: '600' }}>GPS Location:</span>{' '}
                     <strong>{visit.checkin_lat && visit.checkin_lng ? `${visit.checkin_lat}, ${visit.checkin_lng}` : 'Not captured'}</strong>
@@ -971,8 +971,8 @@ const EmployeeMonitoring = () => {
 
       {/* Field Visit Check-In Modal */}
       {showCheckinModal && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15,23,42,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: '20px' }}>
-          <div className="content-card" style={{ width: '100%', maxWidth: '500px', borderRadius: '18px', padding: '28px' }}>
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15,23,42,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1050, padding: '20px', overflowY: 'auto' }}>
+          <div className="content-card" style={{ width: '100%', maxWidth: '500px', borderRadius: '18px', padding: '28px', maxHeight: '92dvh', overflowY: 'auto', boxSizing: 'border-box' }}>
             <h3 style={{ fontSize: '1.2rem', fontWeight: '800', color: '#0f172a', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <MapPin size={20} style={{ color: '#2563eb' }} />
               Field Visit Check-In Form

@@ -64,7 +64,7 @@ const CustomerPurchasesPage = () => {
   }, [searchTerm, page]);
 
   return (
-    <div className="page-container" style={{ padding: '24px 32px 60px' }}>
+    <div className="page-container" style={{ padding: 'clamp(14px, 2.5vw, 24px) clamp(12px, 2.5vw, 32px) 60px' }}>
       
       {/* 1. HEADER */}
       <div style={{
@@ -99,7 +99,7 @@ const CustomerPurchasesPage = () => {
         </div>
 
         {/* Search */}
-        <div style={{ position: 'relative', minWidth: '300px' }}>
+        <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 0, maxWidth: '100%' }}>
           <Search size={16} color="#94a3b8" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
           <input
             type="text"
@@ -269,7 +269,7 @@ const CustomerPurchasesPage = () => {
 
       {/* 3. DRILL DOWN MODAL */}
       {showModal && selectedCustomer && (
-        <div style={{
+        <div className="finance-modal-overlay" style={{
           position: 'fixed',
           top: 0,
           left: 0,

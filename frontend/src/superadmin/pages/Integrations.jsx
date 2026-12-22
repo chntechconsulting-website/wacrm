@@ -269,7 +269,7 @@ const Integrations = () => {
       <SuccessBanner message={success} />
 
       <div className="sa-filter-bar">
-        <div className="sa-field" style={{ minWidth: '320px' }}>
+        <div className="sa-field" style={{ minWidth: 'min(100%, 320px)' }}>
           <label>Company</label>
           <select
             className="sa-select"
@@ -494,3 +494,4 @@ const Integrations = () => {
 };
 
 export default Integrations;
+

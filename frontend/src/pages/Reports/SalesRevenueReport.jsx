@@ -794,6 +794,7 @@ const SalesRevenueReport = () => {
               </div>
             </div>
 
+            <div className="sr-source-table-wrap">
             <table className="sr-source-table">
               <thead>
                 <tr>
@@ -821,6 +822,7 @@ const SalesRevenueReport = () => {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
 
@@ -911,34 +913,9 @@ const SalesRevenueReport = () => {
 
       {/* Edit Won Deal Modal */}
       {editingDeal && (
-        <div style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          backgroundColor: 'rgba(15, 23, 42, 0.65)',
-          backdropFilter: 'blur(3px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 9999
-        }}>
-          <div style={{
-            background: '#ffffff',
-            borderRadius: '16px',
-            width: '100%',
-            maxWidth: '440px',
-            boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)',
-            overflow: 'hidden'
-          }}>
-            <div style={{
-              padding: '18px 22px',
-              borderBottom: '1px solid #f1f5f9',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center'
-            }}>
+        <div className="sr-modal-overlay">
+          <div className="sr-modal-card">
+            <div className="sr-modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Edit3 size={18} color="#2563eb" />
                 <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#0f172a' }}>
@@ -954,7 +931,7 @@ const SalesRevenueReport = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSaveDealAmount} style={{ padding: '20px 22px' }}>
+            <form onSubmit={handleSaveDealAmount} className="sr-modal-form">
               <div style={{ marginBottom: '14px' }}>
                 <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
                   Customer / Deal
@@ -1000,7 +977,7 @@ const SalesRevenueReport = () => {
                 </div>
               )}
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <div className="sr-modal-actions">
                 <button
                   type="button"
                   onClick={() => setEditingDeal(null)}

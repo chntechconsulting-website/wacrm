@@ -1194,3 +1194,35 @@
     justify-content: space-between;
   }
 }
+
+/* Responsive completion */
+.ci-modal-backdrop { padding: clamp(8px, 3vw, 20px); min-height: 100dvh; box-sizing: border-box; }
+.ci-modal { max-height: 92dvh; max-width: min(680px, 100%); }
+.ci-notes-modal { max-width: min(720px, 100%); }
+.ci-followup-modal { max-width: min(620px, 100%); }
+.ci-followups-modal { max-width: min(720px, 100%); }
+@media (max-width: 720px) {
+  .ci-modal { max-height: 92dvh; width: 100%; }
+  .ci-modal-header { flex-wrap: wrap; gap: 10px; }
+  .ci-modal-header h3 { overflow-wrap: anywhere; }
+  .ci-modal-footer, .ci-form-footer { flex-wrap: wrap; }
+  .ci-modal-footer > button, .ci-form-footer > button { flex: 1 1 130px; min-height: 44px; justify-content: center; }
+  .ci-summary-name { white-space: normal; overflow-wrap: anywhere; }
+  .ci-note-head { flex-wrap: wrap; gap: 6px; }
+  .ci-note-actions { flex-wrap: wrap; }
+  .ci-btn, .ci-type-btn { min-height: 40px; }
+  .ci-followup-actions > button { flex: 1 1 100px; }
+  .ci-type-grid { flex-wrap: wrap; }
+  .dashboard-followup-item-side { flex-wrap: wrap; gap: 6px; }
+}
+@media (max-width: 420px) {
+  .ci-type-btn { min-width: 0; flex: 1 1 70px; }
+}
+
+/* Dashboard followup item mobile containment */
+@media (max-width: 720px) {
+  .dashboard-followup-item { min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .dashboard-followup-item-main { width: 100%; max-width: 100%; }
+  .dashboard-followup-item-main > div:last-child { flex: 1; min-width: 0; }
+  .dashboard-followup-item-side { max-width: 100%; box-sizing: border-box; }
+}

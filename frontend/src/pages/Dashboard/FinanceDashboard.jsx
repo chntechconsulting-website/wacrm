@@ -375,7 +375,7 @@ const FinanceDashboard = ({ data, onRefresh }) => {
       {/* 2. 6 KPI CARDS GRID */}
       <div style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))',
         gap: '16px'
       }}>
         {kpis.map((kpi) => {
@@ -440,7 +440,7 @@ const FinanceDashboard = ({ data, onRefresh }) => {
       {/* 3. REVENUE TREND & PAYMENT BREAKDOWN */}
       <div style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))',
         gap: '20px'
       }}>
         

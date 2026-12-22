@@ -1676,7 +1676,7 @@ export default function QuotationModal({
                 onChange={(e) => handleCompanyChange(e.target.value)}
                 style={{
                   flex: 1,
-                  minWidth: '280px',
+                  minWidth: 'min(100%, 280px)',
                   padding: '9px 12px',
                   fontSize: '0.86rem',
                   fontWeight: 700,
@@ -1760,7 +1760,7 @@ export default function QuotationModal({
                   placeholder="e.g. client@example.com" 
                 />
               </div>
-              <div className="quote-field" style={{ gridColumn: 'span 2' }}>
+              <div className="quote-field quote-field-wide">
                 <label>Billing Address</label>
                 <input 
                   type="text" 

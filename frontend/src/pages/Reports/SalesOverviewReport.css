@@ -673,3 +673,40 @@ input.so-filter-select:focus {
 .so-type-email {
   color: #ea580c;
 }
+
+/* Responsive */
+@media (max-width: 767px) {
+  .sales-overview-container {
+    padding: 14px;
+    min-height: 100dvh;
+  }
+  .so-title-area { min-width: 0; }
+  .so-title-text h1 { font-size: 1.2rem; }
+  .so-filters-bar { gap: 6px !important; }
+  .so-date-btn { padding: 8px 10px !important; }
+  .so-card { padding: 14px; border-radius: 12px; }
+  .so-card-header { flex-wrap: wrap; gap: 8px; }
+  .so-table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .so-table { min-width: 560px; }
+  .so-chart-container,
+  .so-funnel-svg-container { height: 210px; }
+  .so-location-row { grid-template-columns: 72px 1fr 34px; gap: 8px; }
+  select.so-filter-select,
+  input.so-filter-select { max-width: 100%; min-width: 0 !important; width: 100% !important; }
+  .so-filters-bar > div { min-width: 0; }
+}
+@media (max-width: 600px) {
+  .so-donut-layout {
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+  .so-donut-legend-list { width: 100%; }
+  .so-donut-legend-row { min-width: 0; }
+  .so-type-cell { white-space: nowrap; }
+}
+@media (max-width: 380px) {
+  .sales-overview-container { padding: 10px; }
+  .so-kpi-val { font-size: 1.3rem !important; }
+  .so-donut-svg-wrapper { width: 130px; height: 130px; }
+}

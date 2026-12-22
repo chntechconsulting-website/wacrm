@@ -137,7 +137,7 @@
 
 .cp-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
   gap: 12px;
 }
 
@@ -556,7 +556,7 @@ a.cp-kpi:hover {
 
 .cp-onboarding-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr);
+  grid-template-columns: minmax(0, 1.7fr) minmax(min(100%, 320px), 1fr);
   gap: 18px;
   align-items: start;
 }
@@ -757,7 +757,7 @@ a.cp-kpi:hover {
 
 .cp-definitions {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: 14px 18px;
   margin: 0;
 }

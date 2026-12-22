@@ -85,32 +85,38 @@ const ConvertToSupportDialog = ({
 
   return (
     <div
+      className="lead-assignment-overlay"
       style={{
         position: 'fixed',
         inset: 0,
+        minHeight: '100dvh',
         backgroundColor: 'rgba(15, 23, 42, 0.72)',
         backdropFilter: 'blur(5px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         zIndex: 10050,
-        padding: '16px'
+        padding: 'clamp(8px, 2vw, 16px)'
       }}
       role="dialog"
       aria-modal="true"
       aria-label="Confirm Convert to Support"
     >
       <div
+        className="lead-assignment-card"
         style={{
           width: '100%',
           maxWidth: '560px',
+          maxHeight: '90dvh',
+          overflowY: 'auto',
+          overflowX: 'hidden',
           background: '#ffffff',
           borderRadius: '18px',
-          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
-          overflow: 'hidden'
+          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)'
         }}
       >
         <div
+          className="lead-assignment-header"
           style={{
             padding: '18px 22px',
             background: 'linear-gradient(135deg, #5b21b6 0%, #7c3aed 100%)',
@@ -121,7 +127,7 @@ const ConvertToSupportDialog = ({
             gap: '12px'
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
             <div
               style={{
                 width: '40px',
@@ -136,8 +142,8 @@ const ConvertToSupportDialog = ({
             >
               <UserCheck size={21} />
             </div>
-            <div>
-              <h2 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 800 }}>{title}</h2>
+            <div style={{ minWidth: 0 }}>
+              <h2 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 800, overflowWrap: 'anywhere' }}>{title}</h2>
               <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: 'rgba(255,255,255,0.82)' }}>
                 Customer {customerName}
               </p>
@@ -165,7 +171,7 @@ const ConvertToSupportDialog = ({
           </button>
         </div>
 
-        <div style={{ padding: '20px 22px' }}>
+        <div className="lead-assignment-body" style={{ padding: '20px 22px' }}>
           <div
             style={{
               display: 'flex',
@@ -190,7 +196,7 @@ const ConvertToSupportDialog = ({
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))',
               gap: '10px',
               fontSize: '0.82rem'
             }}
@@ -238,6 +244,7 @@ const ConvertToSupportDialog = ({
         </div>
 
         <div
+          className="lead-assignment-footer"
           style={{
             padding: '14px 22px',
             borderTop: '1px solid #e2e8f0',

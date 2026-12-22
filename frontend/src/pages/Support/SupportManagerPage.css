@@ -46,7 +46,7 @@
 
 .support-manager-kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
   gap: 12px;
 }
 
@@ -561,4 +561,32 @@
   .support-manager-leave-form {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Responsive extras */
+.support-manager-modal-backdrop { padding: clamp(8px, 3vw, 20px); min-height: 100dvh; box-sizing: border-box; }
+.support-manager-modal { max-height: 92dvh; max-width: min(560px, 100%); }
+@media (max-width: 760px) {
+  .support-manager-page-header { flex-wrap: wrap; gap: 10px; }
+  .support-manager-page-header h1 { font-size: 1.25rem; }
+  .support-manager-refresh { min-height: 44px; }
+  .support-manager-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .support-manager-card { padding: 14px; }
+  .support-manager-card-head { flex-wrap: wrap; gap: 8px; }
+  .support-manager-table { min-width: 640px; }
+  .support-manager-row-actions { flex-wrap: wrap; gap: 6px; }
+  .support-manager-row-actions button, .support-manager-list-row button { min-height: 36px; }
+  .support-manager-list-row { flex-wrap: wrap; gap: 8px; }
+  .support-manager-leave-form select, .support-manager-leave-form input,
+  .support-manager-leave-form button { min-height: 42px; }
+  .support-manager-modal-head { padding: 14px 16px; flex-wrap: wrap; gap: 8px; }
+  .support-manager-modal-head button { min-width: 40px; min-height: 40px; }
+  .support-manager-modal-body { padding: 14px; }
+  .support-manager-modal-foot { padding: 12px 14px; flex-wrap: wrap; }
+  .support-manager-modal-foot button { flex: 1 1 130px; min-height: 44px; }
+  .support-manager-toast { left: 12px; right: 12px; max-width: none; }
+  .support-manager-field { min-width: 0; max-width: 100%; }
+}
+@media (max-width: 420px) {
+  .support-manager-kpis { grid-template-columns: 1fr; }
 }

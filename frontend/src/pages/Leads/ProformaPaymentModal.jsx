@@ -211,6 +211,7 @@ const ProformaPaymentModal = ({ isOpen, onClose, lead, proformaId, onUpdated }) 
       role="dialog"
       aria-modal="true"
       aria-label={modalTitle}
+      className="pm-modal-overlay"
       style={{
         position: 'fixed',
         inset: 0,
@@ -228,6 +229,7 @@ const ProformaPaymentModal = ({ isOpen, onClose, lead, proformaId, onUpdated }) 
       }}
     >
       <div
+        className="pm-modal-card"
         style={{
           width: '100%',
           maxWidth: 620,
@@ -239,6 +241,7 @@ const ProformaPaymentModal = ({ isOpen, onClose, lead, proformaId, onUpdated }) 
         }}
       >
         <div
+          className="pm-modal-header"
           style={{
             display: 'flex',
             alignItems: 'flex-start',
@@ -354,7 +357,7 @@ const ProformaPaymentModal = ({ isOpen, onClose, lead, proformaId, onUpdated }) 
                     </div>
                   </div>
                 </div>
-                <div style={{ padding: '12px 14px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+                <div style={{ padding: '12px 14px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 170px), 1fr))', gap: 10 }}>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
                     <User size={15} style={{ color: '#64748b', marginTop: 2 }} />
                     <div>
@@ -402,7 +405,7 @@ const ProformaPaymentModal = ({ isOpen, onClose, lead, proformaId, onUpdated }) 
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8, marginBottom: 16 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 130px), 1fr))', gap: 8, marginBottom: 16 }}>
                 <StatusPill label="Payment" value={paymentStatusDisplay} />
                 <StatusPill label="Finance Verification" value={data.finance_verification_status} />
                 <StatusPill label="Support Conversion" value={data.support_conversion_status} />
@@ -424,7 +427,7 @@ const ProformaPaymentModal = ({ isOpen, onClose, lead, proformaId, onUpdated }) 
                   <div style={{ fontSize: '0.86rem', fontWeight: 800, color: '#0f172a', marginBottom: 8 }}>
                     How will the client make the payment?
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10, marginBottom: 14 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: 10, marginBottom: 14 }}>
                     {[
                       {
                         value: 'ONLINE_LINK',
@@ -527,7 +530,7 @@ const ProformaPaymentModal = ({ isOpen, onClose, lead, proformaId, onUpdated }) 
                         <ShieldCheck size={15} />
                         {isVerified ? 'Completed Payment Details' : 'Submitted Payment Details'}
                       </div>
-                      <div style={{ padding: '10px 12px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px 16px' }}>
+                      <div style={{ padding: '10px 12px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: '10px 16px' }}>
                         <div>
                           <div style={{ fontSize: '0.66rem', color: '#64748b', fontWeight: 700 }}>Payment Mode</div>
                           <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0f172a' }}>{data.payment_mode_label || 'Not Selected'}</div>

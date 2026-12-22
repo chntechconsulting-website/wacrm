@@ -269,16 +269,17 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
   const isTerminal = isTerminalStatus(currentStatus);
 
   return (
-    <div style={{
+    <div className="ivr-modal-overlay" style={{
       position: 'fixed',
       inset: 0,
+      minHeight: '100dvh',
       backgroundColor: 'rgba(15, 23, 42, 0.7)',
       backdropFilter: 'blur(6px)',
       zIndex: 1100,
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      padding: '20px'
+      padding: 'clamp(8px, 3vw, 20px)'
     }}>
       {/* Keyframe animations */}
       <style>{`
@@ -313,10 +314,10 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
         }
       `}</style>
 
-      <div style={{
+      <div className="ivr-modal-card" style={{
         width: '100%',
-        maxWidth: 'min(94vw, 480px)',
-        maxHeight: '92vh',
+        maxWidth: 'min(100%, 480px)',
+        maxHeight: '92dvh',
         overflowY: 'auto',
         borderRadius: '20px',
         boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)',
@@ -325,14 +326,16 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
         position: 'relative'
       }}>
         {/* Modal Header */}
-        <div style={{
+        <div className="ivr-modal-header" style={{
           display: 'flex',
-          justify: 'space-between',
+          justifyContent: 'space-between',
           alignItems: 'center',
+          gap: '10px',
+          flexWrap: 'wrap',
           paddingBottom: '16px',
           borderBottom: '1px solid #f1f5f9'
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
             <div style={{
               width: '42px',
               height: '42px',
@@ -345,7 +348,7 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
             }}>
               <PhoneCall size={22} />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <h3 style={{ fontSize: '1.15rem', fontWeight: 700, color: '#0f172a', margin: 0 }}>Click-to-Call IVR</h3>
               <span style={{ fontSize: '0.8rem', color: '#64748b' }}>Bridge employee phone & customer phone</span>
             </div>
@@ -388,7 +391,7 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
             <p style={{ fontSize: '0.88rem', color: '#64748b', lineHeight: 1.5, marginBottom: '24px' }}>
               IVR Telephony credentials are not configured in your system. Please set up CloudShope, Twilio, or Exotel in Settings → Integrations.
             </p>
-            <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
+            <div style={{ display: 'flex', gap: '12px', justifyContent: 'center', flexWrap: 'wrap' }}>
               <button onClick={onClose} className="btn btn-outline" style={{ padding: '8px 18px' }}>Close</button>
               <Link to="/settings/integrations" onClick={onClose} className="btn btn-primary" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '8px 18px' }}>
                 <Sliders size={16} />
@@ -450,7 +453,7 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
               padding: '14px 20px',
               marginBottom: '20px',
               display: 'inline-block',
-              minWidth: '220px'
+              minWidth: 'min(100%, 220px)'
             }}>
               {/* Status Badge */}
               <div style={{ marginBottom: '6px' }}>
@@ -504,21 +507,21 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
               marginBottom: '20px',
               fontSize: '0.84rem'
             }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
                 <span style={{ color: '#64748b' }}>Employee Registered Phone:</span>
                 <span style={{ fontWeight: 600, color: '#0f172a' }}>{activeCall.employee_phone || activeCall.from_number || 'Agent Line'}</span>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
                 <span style={{ color: '#64748b' }}>Customer Phone:</span>
                 <span style={{ fontWeight: 600, color: '#0f172a' }}>{activeCall.customer_phone || activeCall.to_number}</span>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
                 <span style={{ color: '#64748b' }}>Provider & Call ID:</span>
                 <span style={{ fontWeight: 600, color: '#0f172a', fontFamily: 'monospace' }}>
                   {activeCall.provider || 'IVR'} ({activeCall.provider_call_id || 'ID'})
                 </span>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span style={{ color: '#64748b' }}>Webhook Live Status:</span>
                 <span style={{
                   padding: '3px 10px',
@@ -648,7 +651,7 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
               padding: '14px 20px',
               marginBottom: '18px',
               display: 'inline-block',
-              minWidth: '220px'
+              minWidth: 'min(100%, 220px)'
             }}>
               <span style={{ fontSize: '0.75rem', color: '#64748b', display: 'block', marginBottom: '4px' }}>
                 Conversation Talk Duration
@@ -684,7 +687,7 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
               <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#334155', display: 'block', marginBottom: '8px' }}>
                 Select Call Outcome:
               </label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
+              <div className="ivr-outcome-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px' }}>
                 {[
                   { id: 'COMPLETED', label: '🟢 Answered & Connected', color: '#10b981' },
                   { id: 'NO_ANSWER', label: '📵 No Answer / Unanswered', color: '#f59e0b' },
@@ -735,7 +738,7 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
             </div>
 
             {/* Save Action */}
-            <div style={{ display: 'flex', gap: '10px' }}>
+            <div className="ivr-action-row" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 onClick={() => {
@@ -802,11 +805,11 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
               marginBottom: '16px',
               fontSize: '0.84rem'
             }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
                 <span style={{ color: '#64748b' }}>Target Lead:</span>
                 <span style={{ fontWeight: 700, color: '#0f172a' }}>{leadName}</span>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
                 <span style={{ color: '#64748b' }}>Phone:</span>
                 <span style={{ fontWeight: 700, color: '#2563eb' }}>{targetPhone}</span>
               </div>
@@ -817,7 +820,7 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
               <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#334155', display: 'block', marginBottom: '6px' }}>
                 Call Outcome:
               </label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
+              <div className="ivr-outcome-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px' }}>
                 {[
                   { id: 'COMPLETED', label: '🟢 Answered / Connected' },
                   { id: 'NO_ANSWER', label: '📵 No Answer' },
@@ -895,7 +898,7 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
               />
             </div>
 
-            <div style={{ display: 'flex', gap: '10px' }}>
+            <div className="ivr-action-row" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 onClick={() => setDirectCallMode('none')}
@@ -1078,7 +1081,7 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
               />
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="ivr-footer-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
               {!error && (
                 <button
                   type="button"
@@ -1100,7 +1103,7 @@ const IVRCallModal = ({ lead, customerPhone, isOpen, onClose, onCallStarted, onC
                 </button>
               )}
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginLeft: 'auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginLeft: 'auto', flexWrap: 'wrap' }}>
                 <button 
                   type="button" 
                   onClick={onClose} 

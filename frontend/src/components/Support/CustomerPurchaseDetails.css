@@ -44,7 +44,7 @@
 
 .cpd-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
   gap: 12px;
 }
 
@@ -296,4 +296,16 @@
     width: 100%;
     justify-content: center;
   }
+}
+
+/* Responsive extras */
+@media (max-width: 640px) {
+  .cpd-root { padding: 0; }
+  .cpd-grid { grid-template-columns: 1fr; }
+  .cpd-section-head { flex-wrap: wrap; gap: 8px; }
+  .cpd-table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .cpd-table { min-width: 460px; }
+  .cpd-handover { flex-wrap: wrap; gap: 8px; }
+  .cpd-doc-main { width: 100%; }
+  .cpd-badge { white-space: nowrap; }
 }

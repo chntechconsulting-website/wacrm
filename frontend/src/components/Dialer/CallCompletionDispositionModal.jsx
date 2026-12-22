@@ -403,26 +403,27 @@ const CallCompletionDispositionModal = ({
   if (!isOpen) return null;
 
   return (
-    <div style={{
+    <div className="ccd-modal-overlay" style={{
       position: 'fixed',
       top: 0,
       left: 0,
       right: 0,
       bottom: 0,
+      minHeight: '100dvh',
       backgroundColor: 'rgba(15, 23, 42, 0.65)',
       backdropFilter: 'blur(4px)',
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
       zIndex: 99999,
-      padding: '16px'
+      padding: 'clamp(8px, 2vw, 16px)'
     }}>
-      <div style={{
+      <div className="ccd-modal-card" style={{
         backgroundColor: '#ffffff',
         borderRadius: '16px',
         width: '100%',
         maxWidth: '720px',
-        maxHeight: '90vh',
+        maxHeight: '90dvh',
         boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.28)',
         display: 'flex',
         flexDirection: 'column',
@@ -430,16 +431,18 @@ const CallCompletionDispositionModal = ({
         animation: 'fadeIn 0.2s ease-out'
       }}>
         {/* Modal Header */}
-        <div style={{
+        <div className="ccd-modal-header" style={{
           padding: '16px 22px',
           background: 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)',
           color: '#ffffff',
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
+          gap: '10px',
+          flexWrap: 'wrap',
           flexShrink: 0
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
             <div style={{
               width: '38px',
               height: '38px',
@@ -452,8 +455,8 @@ const CallCompletionDispositionModal = ({
             }}>
               {callDirection === 'INBOUND' ? <PhoneIncoming size={20} /> : <PhoneOutgoing size={20} />}
             </div>
-            <div>
-              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, letterSpacing: '-0.01em' }}>
+            <div style={{ minWidth: 0 }}>
+              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, letterSpacing: '-0.01em', overflowWrap: 'anywhere' }}>
                 {isExistingLead ? 'Call Completed – Update Lead' : 'New Call Completed – Create Lead'}
               </h3>
               <p style={{ margin: 0, fontSize: '0.75rem', color: '#94a3b8' }}>
@@ -482,7 +485,7 @@ const CallCompletionDispositionModal = ({
         </div>
 
         {/* Call Summary Banner */}
-        <div style={{
+        <div className="ccd-modal-summary" style={{
           padding: '12px 22px',
           backgroundColor: '#f8fafc',
           borderBottom: '1px solid #e2e8f0',
@@ -549,7 +552,7 @@ const CallCompletionDispositionModal = ({
         </div>
 
         {/* Scrollable Form Body */}
-        <form onSubmit={handleSave} style={{ overflowY: 'auto', padding: '18px 22px', flexGrow: 1 }}>
+        <form className="ccd-modal-body" onSubmit={handleSave} style={{ overflowY: 'auto', padding: '18px 22px', flexGrow: 1 }}>
           {/* 1. Mandatory Product Classification */}
           <div style={{ marginBottom: '18px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
@@ -929,13 +932,15 @@ const CallCompletionDispositionModal = ({
             marginBottom: '16px',
             transition: 'all 0.15s ease'
           }}>
-            <div style={{
+            <div className="ccd-followup-head" style={{
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '8px',
               marginBottom: followupRequired ? '12px' : 0
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: '1 1 180px' }}>
                 <CalendarClock size={18} color="#2563eb" />
                 <div>
                   <h4 style={{ margin: 0, fontSize: '0.86rem', fontWeight: 800, color: '#1e293b' }}>
@@ -1158,9 +1163,10 @@ const CallCompletionDispositionModal = ({
           )}
 
           {/* Action Buttons */}
-          <div style={{
+          <div className="ccd-modal-actions" style={{
             display: 'flex',
             justifyContent: 'flex-end',
+            flexWrap: 'wrap',
             gap: '10px',
             paddingTop: '6px'
           }}>

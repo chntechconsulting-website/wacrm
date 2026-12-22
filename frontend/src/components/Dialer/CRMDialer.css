@@ -1105,3 +1105,60 @@
   color: #ffffff;
   transform: scale(1.08);
 }
+/* Responsive dialog constraints & stacking for floating dialers */
+.crm-dialer-launcher {
+  bottom: 24px;
+  right: 24px;
+  z-index: 900;
+}
+
+.crm-dialer-minimized {
+  bottom: 24px;
+  right: 24px;
+  z-index: 905;
+}
+
+.crm-dialer-container {
+  bottom: 24px;
+  right: 24px;
+  width: min(336px, calc(100vw - 24px));
+  max-height: min(540px, calc(100dvh - 24px));
+  z-index: 920;
+  overflow-y: auto;
+}
+
+@media (max-width: 767px) {
+  .crm-dialer-launcher,
+  .crm-dialer-minimized {
+    bottom: 12px;
+    right: 12px;
+  }
+
+  .dialer-launcher-btn {
+    min-height: 44px;
+  }
+
+  .crm-dialer-container {
+    bottom: 12px;
+    right: 12px;
+    width: min(336px, calc(100vw - 24px));
+    max-height: calc(100dvh - 24px);
+    border-radius: 16px;
+  }
+
+  .dialer-tab-btn,
+  .dialer-btn-icon,
+  .btn-call-device {
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 360px) {
+  .dialer-launcher-btn {
+    padding: 10px 12px;
+  }
+
+  .launcher-label {
+    display: none;
+  }
+}

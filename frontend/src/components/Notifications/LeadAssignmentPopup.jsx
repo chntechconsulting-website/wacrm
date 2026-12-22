@@ -239,14 +239,16 @@ const LeadAssignmentPopup = () => {
 
   return (
     <div
+      className="lead-assignment-overlay"
       style={{
         position: 'fixed',
         inset: 0,
+        minHeight: '100dvh',
         zIndex: 10045,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '16px',
+        padding: 'clamp(8px, 2vw, 16px)',
         backgroundColor: 'rgba(15, 23, 42, 0.62)',
         backdropFilter: 'blur(4px)'
       }}
@@ -255,16 +257,20 @@ const LeadAssignmentPopup = () => {
       aria-labelledby="lead-assignment-popup-title"
     >
       <div
+        className="lead-assignment-card"
         style={{
           width: '100%',
           maxWidth: '640px',
+          maxHeight: '90dvh',
+          overflowY: 'auto',
           backgroundColor: '#ffffff',
           borderRadius: '20px',
-          overflow: 'hidden',
+          overflowX: 'hidden',
           boxShadow: '0 28px 60px -18px rgba(15, 23, 42, 0.55)'
         }}
       >
         <div
+          className="lead-assignment-header"
           style={{
             padding: '20px 24px',
             background:
@@ -276,7 +282,7 @@ const LeadAssignmentPopup = () => {
             gap: '14px'
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', minWidth: 0, flex: 1 }}>
             <div
               style={{
                 width: '46px',
@@ -291,7 +297,7 @@ const LeadAssignmentPopup = () => {
             >
               <UserPlus size={24} />
             </div>
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div
                 style={{
                   display: 'flex',
@@ -364,11 +370,11 @@ const LeadAssignmentPopup = () => {
           </button>
         </div>
 
-        <div style={{ padding: '20px 24px' }}>
+        <div className="lead-assignment-body" style={{ padding: '20px 24px' }}>
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))',
               gap: '10px'
             }}
           >
@@ -407,6 +413,7 @@ const LeadAssignmentPopup = () => {
         </div>
 
         <div
+          className="lead-assignment-footer"
           style={{
             padding: '15px 24px',
             borderTop: '1px solid #e2e8f0',

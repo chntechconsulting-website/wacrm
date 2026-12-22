@@ -2816,7 +2816,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
           </span>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px 18px', fontSize: '0.83rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))', gap: '10px 18px', fontSize: '0.83rem' }}>
           <div><strong>Client:</strong> {card.client_name || '—'}</div>
           <div><Building size={13} style={{ display: 'inline', marginRight: '5px', color: '#7c3aed' }} /><strong>Company:</strong> {card.company_name || '—'}</div>
           <div><strong>Lead ID:</strong> #{card.lead_id}</div>
@@ -4274,7 +4274,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
 
                         <div style={{
                           display: 'grid',
-                          gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))',
+                          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 115px), 1fr))',
                           gap: '8px',
                           fontSize: '0.78rem'
                         }}>
@@ -4518,7 +4518,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                     {/* Row 3: Conversion & Delete Actions */}
                     <div style={{
                       display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 130px), 1fr))',
                       gap: '8px',
                       marginTop: '8px'
                     }}>
@@ -5070,7 +5070,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
                           </div>
                         ) : (
                           <div>
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', fontSize: '0.82rem', marginBottom: '12px' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: '10px', fontSize: '0.82rem', marginBottom: '12px' }}>
                               <div>Doc: <strong>#{selectedLead.quotetask_quotation_number || selectedLead.quotetask_quotation_id}</strong></div>
                               <div>
                                 Status: {' '}
@@ -6061,7 +6061,7 @@ const Leads = ({ defaultSource = '', defaultFilter = '', pageTitle = '', pageSub
 
             <div style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
               gap: '10px',
               backgroundColor: '#f8fafc',
               border: '1px solid #e2e8f0',

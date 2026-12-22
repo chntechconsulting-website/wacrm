@@ -128,7 +128,7 @@ const DeleteRequestsPage = () => {
       )}
 
       {/* Metrics Banner */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '24px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '16px', marginBottom: '24px' }}>
         <div className="content-card" style={{ padding: '16px 20px', background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
           <span style={{ fontSize: '0.78rem', color: '#64748b', textTransform: 'uppercase', fontWeight: 600 }}>Pending Approval</span>
           <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#d97706', marginTop: '4px' }}>🟡 {pendingCount}</div>
@@ -156,7 +156,7 @@ const DeleteRequestsPage = () => {
         border: '1px solid #e2e8f0',
         boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)'
       }}>
-        <div style={{ flex: '1 1 280px', minWidth: '220px', position: 'relative' }}>
+        <div style={{ flex: '1 1 280px', minWidth: 'min(100%, 220px)', position: 'relative' }}>
           <Search size={17} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
           <input 
             type="text" 
@@ -182,7 +182,7 @@ const DeleteRequestsPage = () => {
             onChange={(e) => setStatusFilter(e.target.value)}
             style={{ 
               width: 'auto', 
-              minWidth: '210px', 
+              minWidth: 'min(100%, 210px)', 
               padding: '9px 12px', 
               borderRadius: '8px', 
               border: '1px solid #cbd5e1', 

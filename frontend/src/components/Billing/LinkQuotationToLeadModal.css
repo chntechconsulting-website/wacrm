@@ -311,7 +311,7 @@
 
 .link-lead-details {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
   gap: 5px 12px;
   color: #475569;
   font-size: 0.78rem;
@@ -435,7 +435,7 @@
 
 .link-lead-confirm-quote {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
   gap: 10px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;

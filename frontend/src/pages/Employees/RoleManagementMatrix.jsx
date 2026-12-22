@@ -520,7 +520,7 @@ const RoleManagementMatrix = ({ onRoleCreatedOrUpdated }) => {
         </div>
         <div style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 210px), 1fr))',
           gap: '12px'
         }}>
           {roles.map(r => {
@@ -875,7 +875,7 @@ const RoleManagementMatrix = ({ onRoleCreatedOrUpdated }) => {
             {/* Modal Scrollable Body */}
             <div style={{ padding: '24px', overflowY: 'auto', flex: 1 }}>
               {/* Role Identifiers */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '16px', marginBottom: '20px' }}>
                 <div>
                   <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '0.88rem' }}>
                     Role Identifier Code *

@@ -236,7 +236,7 @@
 
 .customer-poc-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 12px;
 }
 
@@ -672,4 +672,19 @@
   .customer-poc-list {
     grid-template-columns: 1fr;
   }
+}
+
+/* Responsive extras */
+@media (max-width: 720px) {
+  .customer-poc-header { flex-wrap: wrap; gap: 10px; }
+  .customer-poc-header-actions { width: 100%; flex-wrap: wrap; }
+  .customer-poc-btn, .customer-poc-icon-btn { min-height: 40px; }
+  .customer-poc-card { padding: 12px; }
+  .customer-poc-card-head { flex-wrap: wrap; gap: 8px; }
+  .customer-poc-card-actions { flex-wrap: wrap; gap: 6px; }
+  .customer-poc-card-actions .customer-poc-btn { flex: 1 1 110px; justify-content: center; }
+  .customer-poc-form-head { flex-wrap: wrap; gap: 8px; }
+  .customer-poc-form-grid input, .customer-poc-form-grid select, .customer-poc-form-grid textarea { min-height: 42px; max-width: 100%; box-sizing: border-box; }
+  .customer-poc-toast { left: 12px; right: 12px; max-width: none; }
+  .customer-poc-meta { flex-wrap: wrap; }
 }

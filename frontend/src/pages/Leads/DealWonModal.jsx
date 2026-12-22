@@ -196,6 +196,7 @@ const DealWonModal = ({ isOpen, onClose, lead, onSuccess }) => {
 
   return (
     <div
+      className="dw-modal-overlay"
       style={{
         position: 'fixed',
         top: 0,
@@ -212,6 +213,7 @@ const DealWonModal = ({ isOpen, onClose, lead, onSuccess }) => {
       }}
     >
       <div
+        className="dw-modal-card"
         style={{
           background: '#ffffff',
           borderRadius: '16px',
@@ -226,6 +228,7 @@ const DealWonModal = ({ isOpen, onClose, lead, onSuccess }) => {
       >
         {/* Header */}
         <div
+          className="dw-modal-header"
           style={{
             padding: '18px 24px',
             borderBottom: '1px solid #e2e8f0',
@@ -347,7 +350,7 @@ const DealWonModal = ({ isOpen, onClose, lead, onSuccess }) => {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))',
                   gap: '12px',
                   fontSize: '0.82rem'
                 }}
@@ -861,7 +864,7 @@ const DealWonModal = ({ isOpen, onClose, lead, onSuccess }) => {
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
                     gap: '14px',
                     marginBottom: '12px'
                   }}
@@ -1013,6 +1016,7 @@ const DealWonModal = ({ isOpen, onClose, lead, onSuccess }) => {
 
           {/* Footer Actions */}
           <div
+            className="dw-modal-footer"
             style={{
               padding: '16px 24px',
               borderTop: '1px solid #e2e8f0',

@@ -816,7 +816,8 @@ const SalesOverviewReport = () => {
             <a href="#view-all" className="so-view-all-link">View All</a>
           </div>
           <div style={{ overflowX: 'auto' }}>
-            <table className="so-table">
+            <div className="so-table-wrap">
+              <table className="so-table">
               <thead>
                 <tr>
                   <th>#</th>
@@ -846,6 +847,7 @@ const SalesOverviewReport = () => {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
 
@@ -856,7 +858,8 @@ const SalesOverviewReport = () => {
             <a href="#view-all" className="so-view-all-link">View All</a>
           </div>
           <div style={{ overflowX: 'auto' }}>
-            <table className="so-table">
+            <div className="so-table-wrap">
+              <table className="so-table">
               <thead>
                 <tr>
                   <th>Customer</th>
@@ -883,6 +886,7 @@ const SalesOverviewReport = () => {
                 })}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
 
@@ -893,7 +897,8 @@ const SalesOverviewReport = () => {
             <a href="#view-all" className="so-view-all-link">View All</a>
           </div>
           <div style={{ overflowX: 'auto' }}>
-            <table className="so-table">
+            <div className="so-table-wrap">
+              <table className="so-table">
               <thead>
                 <tr>
                   <th>Time</th>
@@ -933,6 +938,7 @@ const SalesOverviewReport = () => {
                 })}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       </div>
@@ -941,3 +947,4 @@ const SalesOverviewReport = () => {
 };
 
 export default SalesOverviewReport;
+

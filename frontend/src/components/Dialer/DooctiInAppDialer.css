@@ -1460,3 +1460,76 @@
   box-shadow: 0 4px 12px rgba(239, 68, 68, 0.5);
 }
 
+/* Responsive layout, stacking and z-index hierarchy */
+.doocti-container {
+  bottom: 80px;
+  right: 24px;
+  z-index: 910;
+  max-width: calc(100vw - 16px);
+}
+
+.doocti-container:has(.native-dialer-window:not(.is-minimized)) {
+  bottom: 24px;
+  right: 24px;
+}
+
+.native-dialer-window {
+  width: min(350px, calc(100vw - 24px));
+  height: min(570px, calc(100dvh - 48px));
+  max-height: calc(100dvh - 48px);
+}
+
+.native-dialer-window.in-call {
+  height: min(640px, calc(100dvh - 48px));
+}
+
+@media (max-width: 767px) {
+  .doocti-container {
+    bottom: 68px;
+    right: 12px;
+  }
+
+  .doocti-container:has(.native-dialer-window:not(.is-minimized)) {
+    bottom: 12px;
+    right: 12px;
+  }
+
+  .doocti-minimized-pill {
+    min-height: 44px;
+  }
+
+  .native-dialer-window,
+  .native-dialer-window.in-call {
+    width: min(350px, calc(100vw - 24px));
+    height: min(570px, calc(100dvh - 24px));
+    max-height: calc(100dvh - 24px);
+  }
+
+  .native-dialer-window.in-call {
+    height: min(640px, calc(100dvh - 24px));
+  }
+
+  .btn-dialer-icon {
+    width: 38px;
+    height: 38px;
+  }
+}
+
+@media (max-width: 380px) {
+  .native-dialer-window {
+    border-radius: 16px;
+  }
+
+  .dialpad-screen {
+    padding: 6px 12px 10px;
+  }
+
+  .dialpad-grid {
+    gap: 6px 10px;
+  }
+
+  .dialpad-key {
+    width: 54px;
+    height: 54px;
+  }
+}

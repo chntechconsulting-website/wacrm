@@ -566,3 +566,40 @@
   margin: 0;
   line-height: 1.45;
 }
+
+/* Responsive */
+@media (max-width: 767px) {
+  .meta-page-wrapper { padding: 14px; }
+  .meta-page-header { margin-bottom: 16px; gap: 12px; }
+  .meta-page-title { font-size: 1.3rem; }
+  .meta-title-group { min-width: 0; }
+  .meta-header-icon { width: 44px; height: 44px; border-radius: 12px; }
+  .meta-header-actions { width: 100%; }
+  .meta-header-actions > button { flex: 1 1 150px; justify-content: center; min-height: 44px; }
+  .meta-metrics-grid { gap: 10px; }
+  .meta-pages-grid { grid-template-columns: 1fr; gap: 14px; }
+  .meta-page-card { padding: 14px; min-width: 0; }
+  .meta-bottom-grid { grid-template-columns: 1fr; gap: 14px; }
+  .meta-input-group input { min-width: 0; max-width: 100%; }
+  .meta-page-card-title { overflow-wrap: anywhere; }
+  .meta-breadcrumb { flex-wrap: wrap; }
+}
+@media (max-width: 420px) {
+  .meta-page-wrapper { padding: 10px; }
+  .meta-page-title { font-size: 1.15rem; }
+}
+
+/* Card overflow hardening */
+.meta-page-card { min-width: 0; }
+.meta-card-top { flex-wrap: wrap; }
+.meta-card-name-group { min-width: 0; flex: 1 1 180px; }
+.meta-page-id-badge { flex-wrap: wrap; overflow-wrap: anywhere; }
+.meta-token-preview { overflow-wrap: anywhere; word-break: break-all; }
+.meta-stat-item { min-width: 0; }
+.meta-stat-label, .meta-stat-val { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .meta-card-stats { grid-template-columns: 1fr; }
+  .meta-page-card-title { overflow-wrap: anywhere; }
+  .meta-card-top .status-badge { flex-shrink: 0; }
+  .meta-metric-card { min-width: 0; }
+}

@@ -70,9 +70,11 @@ const FollowupReminderCard = () => {
         position: 'fixed',
         bottom: '24px',
         right: '24px',
-        zIndex: 9999,
+        zIndex: 960,
         width: '375px',
         maxWidth: 'calc(100vw - 32px)',
+        maxHeight: 'calc(100dvh - 32px)',
+        overflowY: 'auto',
         backgroundColor: '#ffffff',
         borderRadius: '16px',
         boxShadow: '0 20px 50px -10px rgba(15, 23, 42, 0.35), 0 0 0 1px rgba(220, 38, 38, 0.25)',
@@ -96,15 +98,17 @@ const FollowupReminderCard = () => {
       />
 
       {/* Card Header */}
-      <div style={{
+      <div className="followup-reminder-header" style={{
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: '8px',
         padding: '12px 16px',
         backgroundColor: isMuted ? '#fffbeb' : '#fef2f2',
         borderBottom: `1px solid ${isMuted ? '#fef3c7' : '#fee2e2'}`
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
           <div style={{
             width: '30px',
             height: '30px',
@@ -120,7 +124,7 @@ const FollowupReminderCard = () => {
           </div>
 
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
               <span style={{ fontSize: '0.88rem', fontWeight: 800, color: isMuted ? '#92400e' : '#991b1b' }}>
                 Follow-up Alert
               </span>
@@ -156,7 +160,7 @@ const FollowupReminderCard = () => {
         </div>
 
         {/* Header Actions */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
           {activeReminders.length > 1 && (
             <>
               <button
@@ -420,7 +424,8 @@ const FollowupReminderCard = () => {
                     boxShadow: '0 10px 25px rgba(0,0,0,0.18), 0 0 0 1px #e2e8f0',
                     padding: '6px',
                     width: '145px',
-                    zIndex: 10000,
+                    maxWidth: 'calc(100vw - 48px)',
+                    zIndex: 961,
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '2px'
@@ -489,6 +494,14 @@ const FollowupReminderCard = () => {
             left: 12px !important;
             width: auto !important;
             max-width: none !important;
+            max-height: calc(100dvh - 32px);
+            overflow-y: auto;
+          }
+          .followup-reminder-floating-card button {
+            min-height: 40px;
+          }
+          .followup-reminder-header {
+            padding: 10px 12px !important;
           }
         }
       `}</style>

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import './ActivitiesPage.css';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { formatISTDateTime } from '../../utils/dateUtils';
@@ -144,25 +145,14 @@ const ActivitiesPage = () => {
               const formattedTime = formatISTDateTime(act.created_at, 'N/A');
 
               return (
-                <div key={act.activity_id || act.id} style={{ display: 'flex', gap: '16px', alignItems: 'flex-start' }}>
-                  <div style={{ 
-                    width: '42px', 
-                    height: '42px', 
-                    borderRadius: '50%', 
-                    backgroundColor: `${iconColor}15`, 
-                    color: iconColor, 
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    justifyContent: 'center',
-                    flexShrink: 0,
-                    border: `1px solid ${iconColor}30`
-                  }}>
+                <div key={act.activity_id || act.id} className="activity-stream-item">
+                  <div className="activity-stream-icon" style={{ backgroundColor: `${iconColor}15`, color: iconColor, border: `1px solid ${iconColor}30` }}>
                     <IconComp size={20} />
                   </div>
 
-                  <div style={{ flex: 1, backgroundColor: '#f8fafc', padding: '16px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                      <div>
+                  <div className="activity-stream-card">
+                    <div className="activity-stream-top">
+                      <div className="activity-stream-title">
                         {act.lead_name && (
                           <span style={{ fontWeight: 700, color: '#0f172a', marginRight: '8px' }}>
                             {act.lead_name} (Lead {act.lead_id})
@@ -172,16 +162,16 @@ const ActivitiesPage = () => {
                           {act.activity_type}
                         </span>
                       </div>
-                      <span style={{ fontSize: '0.78rem', color: '#64748b', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <span className="activity-stream-time">
                         <Clock size={13} /> {formattedTime}
                       </span>
                     </div>
 
-                    <p style={{ fontSize: '0.88rem', color: '#334155', marginBottom: '8px', lineHeight: 1.5 }}>
+                    <p className="activity-stream-desc">
                       {act.description}
                     </p>
 
-                    <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                    <div className="activity-stream-meta">
                       Logged by: <span style={{ fontWeight: 600, color: '#0f172a' }}>{act.created_by_name || 'System / Auto'}</span>
                       {act.related_entity_type && (
                         <span style={{ marginLeft: '12px', color: '#94a3b8' }}>

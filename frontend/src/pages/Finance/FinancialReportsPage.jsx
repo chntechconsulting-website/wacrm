@@ -82,7 +82,7 @@ const FinancialReportsPage = () => {
   const rows = reportData?.rows || [];
 
   return (
-    <div className="page-container" style={{ padding: '24px 32px 60px' }}>
+    <div className="page-container" style={{ padding: 'clamp(14px, 2.5vw, 24px) clamp(12px, 2.5vw, 32px) 60px' }}>
       
       {/* 1. HEADER */}
       <div style={{
@@ -164,7 +164,7 @@ const FinancialReportsPage = () => {
       {/* 2. REPORT TYPE TABS */}
       <div style={{
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))',
         gap: '10px',
         marginBottom: '20px'
       }}>

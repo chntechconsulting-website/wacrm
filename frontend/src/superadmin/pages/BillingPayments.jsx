@@ -838,6 +838,7 @@ const BillingPayments = () => {
               </div>
             </div>
 
+            <div style={{ overflowX: 'auto' }}>
             <table className="sa-table sa-inv-table">
               <thead>
                 <tr>
@@ -888,6 +889,7 @@ const BillingPayments = () => {
                 </tr>
               </tbody>
             </table>
+            </div>
 
             {previewInvoice.notes ? (
               <div className="sa-audit-desc-box">
@@ -1365,3 +1367,4 @@ const BillingPayments = () => {
 };
 
 export default BillingPayments;
+

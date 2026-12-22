@@ -1384,7 +1384,7 @@ const WAQuotesPage = () => {
                       {selectedDoc.destinationSyncStatus === 'SYNCED' ? 'Force Re-sync to ERP' : 'Retry ERP Sync'}
                     </button>
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px', fontSize: '0.78rem', color: '#475569' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '10px', fontSize: '0.78rem', color: '#475569' }}>
                     <div>
                       <span style={{ color: '#64748b', display: 'block', fontSize: '0.72rem' }}>External Client ID</span>
                       <strong style={{ color: '#0f172a' }}>{selectedDoc.externalClientId || 'Not mapped yet'}</strong>

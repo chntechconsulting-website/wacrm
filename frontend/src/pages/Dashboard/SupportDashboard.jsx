@@ -862,7 +862,7 @@ const SupportDashboard = ({ data, onFollowupChanged }) => {
 
             {/* Quick Summary Card */}
             <div style={{ background: '#f8fafc', padding: '14px 16px', borderRadius: '12px', marginBottom: '18px', border: '1px solid #e2e8f0' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', fontSize: '0.85rem' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: '12px', fontSize: '0.85rem' }}>
                 <div>
                   <span style={{ fontSize: '0.72rem', color: '#64748b', textTransform: 'uppercase', fontWeight: 700, display: 'block' }}>Customer</span>
                   <strong style={{ color: '#0f172a' }}>{selectedCustomerTicket.customer_name || '—'}</strong>

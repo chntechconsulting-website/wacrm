@@ -29,7 +29,7 @@
   border-radius: 20px;
   width: 100%;
   max-width: 760px;
-  max-height: 92vh;
+  max-height: 92dvh;
   display: flex;
   flex-direction: column;
   box-shadow: 0 25px 60px -15px rgba(15, 23, 42, 0.35), 0 0 0 1px rgba(226, 232, 240, 0.8);
@@ -518,4 +518,126 @@
 @keyframes aiSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+
+/* Responsive fixes */
+@media (max-width: 640px) {
+  .ai-modal-overlay {
+    padding: 8px;
+    min-height: 100dvh;
+  }
+
+  .ai-modal-container {
+    max-height: 92dvh;
+    border-radius: 16px;
+  }
+
+  .ai-modal-header {
+    padding: 14px 16px;
+    gap: 10px;
+    align-items: flex-start;
+  }
+
+  .ai-modal-title-wrap {
+    gap: 10px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .ai-modal-title {
+    font-size: 1rem;
+    line-height: 1.3;
+  }
+
+  .ai-modal-subtitle {
+    flex-wrap: wrap;
+    font-size: 0.74rem;
+  }
+
+  .ai-modal-close-btn {
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+  }
+
+  .ai-modal-meta-strip {
+    padding: 12px 16px;
+    gap: 10px;
+  }
+
+  .ai-audio-box {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+
+  .ai-modal-tabs {
+    padding: 0 8px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ai-tab-btn {
+    padding: 12px 10px;
+    font-size: 0.8rem;
+    white-space: nowrap;
+    flex-shrink: 0;
+    min-height: 44px;
+  }
+
+  .ai-modal-body {
+    padding: 16px;
+    min-height: 0;
+    max-height: none;
+    flex: 1 1 auto;
+  }
+
+  .ai-insight-card {
+    padding: 12px 14px;
+  }
+
+  .ai-modal-footer {
+    padding: 12px 16px;
+    gap: 8px;
+  }
+
+  .ai-modal-footer > div {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .btn-reanalyze,
+  .btn-done-reviewing {
+    min-height: 40px;
+  }
+
+  .ai-modal-footer .btn-done-reviewing {
+    width: 100%;
+  }
+}
+
+@media (max-width: 380px) {
+  .ai-modal-header {
+    padding: 12px;
+  }
+
+  .ai-brain-badge {
+    width: 34px;
+    height: 34px;
+  }
+
+  .ai-modal-meta-strip,
+  .ai-modal-body,
+  .ai-modal-footer {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .ai-audio-box {
+    flex-wrap: wrap;
+  }
+
+  .ai-transcript-bubble {
+    padding: 10px 12px;
+  }
 }

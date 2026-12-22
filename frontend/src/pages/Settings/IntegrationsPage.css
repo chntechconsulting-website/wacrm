@@ -403,7 +403,7 @@
 .log-status-badge.WARNING { background: rgba(245, 158, 11, 0.15); color: #d97706; }
 
 /* Modal Styles */
-.modal-overlay {
+.integrations-page .modal-overlay {
   position: fixed;
   top: 0;
   left: 0;
@@ -418,7 +418,7 @@
   padding: 16px;
 }
 
-.modal-content {
+.integrations-page .modal-content {
   background: #ffffff;
   border-radius: 14px;
   width: 100%;
@@ -428,11 +428,11 @@
   box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
 }
 
-.modal-content.modal-content-wide {
+.integrations-page .modal-content.modal-content-wide {
   max-width: 880px;
 }
 
-.modal-header {
+.integrations-page .modal-header {
   padding: 20px 24px;
   border-bottom: 1px solid #e2e8f0;
   display: flex;
@@ -440,13 +440,13 @@
   align-items: center;
 }
 
-.modal-header h3 {
+.integrations-page .modal-header h3 {
   font-size: 1.2rem;
   font-weight: 700;
   color: #0f172a;
 }
 
-.modal-close-btn {
+.integrations-page .modal-close-btn {
   background: none;
   border: none;
   color: #94a3b8;
@@ -456,18 +456,18 @@
   transition: color 0.15s ease;
 }
 
-.modal-close-btn:hover {
+.integrations-page .modal-close-btn:hover {
   color: #0f172a;
 }
 
-.modal-body {
+.integrations-page .modal-body {
   padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
 
-.modal-footer {
+.integrations-page .modal-footer {
   padding: 16px 24px;
   border-top: 1px solid #e2e8f0;
   display: flex;
@@ -685,3 +685,44 @@
   background: #fee2e2;
 }
 
+
+/* Responsive */
+.integrations-page .modal-overlay { z-index: 99999; min-height: 100dvh; padding: clamp(8px, 3vw, 16px); box-sizing: border-box; }
+.integrations-page .modal-content { max-height: 92dvh; max-width: min(650px, 100%); }
+.integrations-page .modal-content.modal-content-wide { max-width: min(880px, 100%); }
+@media (max-width: 767px) {
+  .integrations-page { padding: 14px; }
+  .integrations-header { flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+  .integrations-title { font-size: 1.3rem; }
+  .integrations-summary-banner { gap: 10px; margin-bottom: 16px; }
+  .summary-card { padding: 12px 14px; min-width: 0; }
+  .integrations-grid { gap: 14px; margin-bottom: 20px; }
+  .integration-card { padding: 16px; min-width: 0; }
+  .card-header-top { flex-wrap: wrap; gap: 8px; }
+  .card-endpoint-box { flex-wrap: wrap; gap: 8px; }
+  .endpoint-url { min-width: 0; overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
+  .card-meta-info { flex-wrap: wrap; gap: 8px; }
+  .card-actions { flex-wrap: wrap; gap: 8px; }
+  .btn-hub { flex: 1 1 140px; justify-content: center; min-height: 44px; }
+  .logs-section { padding: 14px; }
+  .logs-header { flex-wrap: wrap; gap: 10px; }
+  .logs-filters { flex-wrap: wrap; width: 100%; }
+  .logs-select { flex: 1 1 130px; min-height: 44px; min-width: 0; }
+  .logs-table { min-width: 620px; }
+  .integrations-page .modal-header { padding: 14px 16px; gap: 10px; }
+  .integrations-page .modal-close-btn { min-width: 40px; min-height: 40px; justify-content: center; }
+  .integrations-page .modal-body { padding: 16px; gap: 14px; }
+  .integrations-page .modal-footer { padding: 12px 16px; flex-wrap: wrap; }
+  .integrations-page .modal-footer .btn-hub { flex: 1 1 130px; }
+  .meta-pages-container { padding: 14px; }
+  .meta-pages-header { flex-wrap: wrap; gap: 10px; }
+  .meta-page-top { flex-wrap: wrap; gap: 8px; }
+  .meta-page-details-row { flex-wrap: wrap; gap: 6px 12px; }
+  .meta-page-actions { flex-wrap: wrap; gap: 8px; }
+  .btn-page-action { min-height: 40px; }
+}
+@media (max-width: 420px) {
+  .integrations-page { padding: 10px; }
+  .integrations-title { font-size: 1.15rem; }
+  .summary-details p { font-size: 1rem; }
+}

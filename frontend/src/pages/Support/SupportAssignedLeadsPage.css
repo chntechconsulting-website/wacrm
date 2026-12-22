@@ -77,7 +77,7 @@
 /* KPI Summary Cards */
 .support-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: 16px;
   margin-bottom: 24px;
 }
@@ -663,7 +663,7 @@
   max-width: 780px;
 }
 
-.modal-header {
+.support-leads-container .modal-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -671,7 +671,7 @@
   border-bottom: 1px solid #e2e8f0;
 }
 
-.modal-header h2 {
+.support-leads-container .modal-header h2 {
   font-size: 18px;
   font-weight: 700;
   color: #0f172a;
@@ -681,7 +681,7 @@
   gap: 8px;
 }
 
-.modal-close-btn {
+.support-leads-container .modal-close-btn {
   background: transparent;
   border: none;
   color: #94a3b8;
@@ -691,17 +691,17 @@
   transition: all 0.15s ease;
 }
 
-.modal-close-btn:hover {
+.support-leads-container .modal-close-btn:hover {
   color: #0f172a;
   background: #f1f5f9;
 }
 
-.modal-body {
+.support-leads-container .modal-body {
   padding: 22px;
   flex: 1;
 }
 
-.modal-footer {
+.support-leads-container .modal-footer {
   display: flex;
   justify-content: flex-end;
   gap: 12px;
@@ -710,7 +710,7 @@
   background: #f8fafc;
 }
 
-.modal-btn-cancel {
+.support-leads-container .modal-btn-cancel {
   padding: 8px 16px;
   border: 1px solid #e2e8f0;
   background: #ffffff;
@@ -721,7 +721,7 @@
   cursor: pointer;
 }
 
-.modal-btn-primary {
+.support-leads-container .modal-btn-primary {
   padding: 8px 18px;
   background: #2563eb;
   color: #ffffff;
@@ -733,21 +733,21 @@
   transition: background 0.15s ease;
 }
 
-.modal-btn-primary:hover:not(:disabled) {
+.support-leads-container .modal-btn-primary:hover:not(:disabled) {
   background: #1d4ed8;
 }
 
-.modal-btn-primary:disabled {
+.support-leads-container .modal-btn-primary:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
 
 /* Modal Form Groups */
-.form-group {
+.support-leads-container .form-group {
   margin-bottom: 16px;
 }
 
-.form-group label {
+.support-leads-container .form-group label {
   display: block;
   font-size: 13px;
   font-weight: 600;
@@ -755,7 +755,7 @@
   margin-bottom: 6px;
 }
 
-.form-input, .form-textarea, .form-select {
+.support-leads-container .form-input, .form-textarea, .form-select {
   width: 100%;
   padding: 9px 12px;
   border: 1px solid #e2e8f0;
@@ -768,25 +768,25 @@
   box-sizing: border-box;
 }
 
-.form-input:focus, .form-textarea:focus, .form-select:focus {
+.support-leads-container .form-input:focus, .form-textarea:focus, .form-select:focus {
   border-color: #3b82f6;
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.15);
 }
 
-.form-textarea {
+.support-leads-container .form-textarea {
   resize: vertical;
   min-height: 80px;
 }
 
 /* Detail Drawer Tabs */
-.modal-tabs {
+.support-leads-container .modal-tabs {
   display: flex;
   gap: 8px;
   border-bottom: 1px solid #e2e8f0;
   margin-bottom: 18px;
 }
 
-.modal-tab-btn {
+.support-leads-container .modal-tab-btn {
   padding: 8px 16px;
   border: none;
   background: transparent;
@@ -798,14 +798,14 @@
   transition: all 0.15s ease;
 }
 
-.modal-tab-btn.active {
+.support-leads-container .modal-tab-btn.active {
   color: #2563eb;
   border-bottom-color: #2563eb;
   font-weight: 600;
 }
 
 /* Detail Fields Grid */
-.detail-grid {
+.support-leads-container .detail-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 16px;
@@ -901,11 +901,67 @@
     padding: 16px;
   }
   
-  .detail-grid {
+  .support-leads-container .detail-grid {
     grid-template-columns: 1fr;
   }
   
   .detail-item.full-width {
     grid-column: span 1;
   }
+}
+
+/* Responsive */
+.support-leads-container .modal-backdrop,
+.support-leads-container .support-modal-backdrop {
+  padding: clamp(8px, 3vw, 20px);
+  min-height: 100dvh;
+  box-sizing: border-box;
+  z-index: 99999;
+}
+.support-leads-container .support-modal-card {
+  max-width: min(580px, 100%);
+  max-height: 92dvh;
+}
+.support-leads-container .support-modal-card.drawer-mode { max-width: min(780px, 100%); }
+@media (max-width: 767px) {
+  .support-leads-container { padding: 14px; }
+  .support-leads-header { margin-bottom: 16px; gap: 10px; }
+  .support-header-title-area h1 { font-size: 1.2rem; flex-wrap: wrap; }
+  .support-header-actions { width: 100%; flex-wrap: wrap; gap: 8px; }
+  .support-header-actions > button { flex: 1 1 140px; justify-content: center; min-height: 44px; }
+  .support-kpi-grid { gap: 10px; margin-bottom: 16px; }
+  .support-kpi-card { padding: 14px; min-width: 0; }
+  .support-toolbar-card { padding: 12px; margin-bottom: 14px; }
+  .support-toolbar-row { gap: 10px; }
+  .support-search-wrap { flex: 1 1 100%; min-width: 0; }
+  .support-search-input { min-height: 44px; }
+  .support-select-wrap { flex: 1 1 140px; min-width: 0; }
+  .support-select { width: 100%; min-height: 44px; min-width: 0; }
+  .support-export-wrap { flex: 1 1 140px; }
+  .support-btn-export { width: 100%; min-height: 44px; justify-content: center; }
+  .support-export-menu { max-width: calc(100vw - 32px); }
+  .support-table-card { padding: 12px; }
+  .support-table-responsive { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .support-leads-table { min-width: 980px; }
+  .support-pagination { flex-wrap: wrap; gap: 10px; }
+  .pagination-controls { flex-wrap: wrap; }
+  .pagination-btn { min-width: 40px; min-height: 40px; }
+  .support-modal-backdrop { padding: 8px; }
+  .support-modal-card { max-height: 92dvh; }
+  .support-leads-container .modal-header { padding: 14px 16px; gap: 10px; }
+  .support-leads-container .modal-header h2 { font-size: 1rem; overflow-wrap: anywhere; }
+  .support-leads-container .modal-close-btn { min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }
+  .support-leads-container .modal-body { padding: 14px; }
+  .support-leads-container .modal-footer { padding: 12px 14px; flex-wrap: wrap; }
+  .support-leads-container .modal-footer > button { flex: 1 1 130px; min-height: 44px; justify-content: center; }
+  .support-leads-container .modal-tabs { flex-wrap: wrap; gap: 6px; overflow-x: auto; }
+  .support-leads-container .modal-tab-btn { white-space: nowrap; min-height: 40px; }
+  .support-leads-container .form-input,
+  .support-leads-container .form-textarea,
+  .support-leads-container .form-select { min-height: 44px; font-size: 16px; box-sizing: border-box; }
+  .support-leads-container .detail-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 420px) {
+  .support-leads-container { padding: 10px; }
+  .support-kpi-card { padding: 12px; }
 }

@@ -1,0 +1,20 @@
+
+/* Responsive activity stream */
+.activity-stream-item { display: flex; gap: 16px; align-items: flex-start; min-width: 0; }
+.activity-stream-icon { width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.activity-stream-card { flex: 1; min-width: 0; background: #f8fafc; padding: 16px; border-radius: 10px; border: 1px solid #e2e8f0; }
+.activity-stream-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.activity-stream-title { min-width: 0; overflow-wrap: anywhere; }
+.activity-stream-time { font-size: 0.78rem; color: #64748b; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.activity-stream-desc { font-size: 0.88rem; color: #334155; margin-bottom: 8px; line-height: 1.5; overflow-wrap: anywhere; }
+.activity-stream-meta { font-size: 0.78rem; color: #64748b; overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .table-toolbar > div { flex-wrap: wrap; }
+  .activity-stream-item { gap: 10px; }
+  .activity-stream-icon { width: 36px; height: 36px; }
+  .activity-stream-card { padding: 12px; }
+}
+@media (max-width: 420px) {
+  .activity-stream-item { flex-direction: column; }
+  .activity-stream-card { width: 100%; box-sizing: border-box; }
+}

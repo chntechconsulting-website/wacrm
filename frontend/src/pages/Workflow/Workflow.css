@@ -30,7 +30,7 @@
 
 .workflow-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
   gap: 16px;
   margin-bottom: 24px;
 }
@@ -302,4 +302,130 @@
   margin-bottom: 20px;
   font-size: 0.84rem;
   color: #334155;
+}
+
+
+/* Responsive fixes */
+.workflow-page {
+  min-height: calc(100dvh - 64px);
+}
+
+.wf-modal-overlay {
+  min-height: 100dvh;
+}
+
+@media (max-width: 1024px) {
+  .workflow-page {
+    padding: 20px 20px 44px;
+  }
+}
+
+@media (max-width: 767px) {
+  .workflow-page {
+    padding: 14px 12px 36px;
+  }
+
+  .workflow-header {
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .workflow-header-title {
+    font-size: 1.3rem;
+    line-height: 1.25;
+  }
+
+  .workflow-header > * {
+    max-width: 100%;
+  }
+
+  .workflow-kpi-grid {
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+
+  .workflow-kpi-card {
+    padding: 14px;
+    gap: 10px;
+  }
+
+  .workflow-kpi-value {
+    font-size: 1.25rem;
+  }
+
+  .workflow-main-card {
+    border-radius: 12px;
+  }
+
+  .workflow-toolbar {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .workflow-tabs {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .workflow-tab-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    min-height: 38px;
+  }
+
+  .workflow-search-box {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .workflow-main-card > div[style*="overflow"] {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .workflow-table {
+    min-width: 680px;
+  }
+
+  .wf-modal-overlay {
+    padding: 8px;
+  }
+
+  .wf-modal {
+    max-height: 92dvh;
+    border-radius: 14px;
+  }
+
+  .wf-modal-header {
+    padding: 14px;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .wf-modal-body {
+    padding: 14px;
+  }
+
+  .wf-modal-footer {
+    padding: 12px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .wf-modal-footer .btn,
+  .wf-modal-footer button {
+    flex: 1 1 130px;
+    justify-content: center;
+    min-height: 42px;
+  }
+
+  .wf-form-group input,
+  .wf-form-group select,
+  .wf-form-group textarea {
+    font-size: 16px;
+    min-height: 42px;
+  }
 }

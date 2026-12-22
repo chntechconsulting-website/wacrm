@@ -177,6 +177,7 @@ export default function DocumentPdfPreviewModal({
 
   return (
     <div 
+      className="pdf-preview-overlay"
       style={{
         position: 'fixed',
         top: 0,
@@ -184,28 +185,29 @@ export default function DocumentPdfPreviewModal({
         right: 0,
         bottom: 0,
         width: '100vw',
-        height: '100vh',
+        height: '100dvh',
         backgroundColor: 'rgba(15, 23, 42, 0.75)',
         backdropFilter: 'blur(4px)',
         zIndex: 100000,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '16px'
+        padding: 'clamp(8px, 2vw, 16px)'
       }}
       onClick={onClose}
     >
       <div 
+        className="pdf-preview-card"
         style={{
           backgroundColor: '#ffffff',
           borderRadius: '16px',
           boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
           display: 'flex',
           flexDirection: 'column',
-          width: '94vw',
+          width: 'min(94vw, 1080px)',
           maxWidth: '1080px',
-          height: '92vh',
-          maxHeight: '92vh',
+          height: '92dvh',
+          maxHeight: '92dvh',
           overflow: 'hidden',
           border: '1px solid #cbd5e1'
         }}
@@ -213,10 +215,13 @@ export default function DocumentPdfPreviewModal({
       >
         {/* Header Bar */}
         <div 
+          className="pdf-preview-header"
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
             padding: '14px 20px',
             background: isInvoice 
               ? 'linear-gradient(135deg, #1e3a8a 0%, #1e40af 100%)' 
@@ -225,7 +230,7 @@ export default function DocumentPdfPreviewModal({
             flexShrink: 0
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: '1 1 220px' }}>
             <div 
               style={{
                 padding: '8px',
@@ -238,8 +243,8 @@ export default function DocumentPdfPreviewModal({
             >
               <FileText size={20} color="#ffffff" />
             </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: '1.05rem', fontWeight: 700, color: '#ffffff', letterSpacing: '0.01em' }}>
                   {docLabel} Preview
                 </span>
@@ -263,7 +268,7 @@ export default function DocumentPdfPreviewModal({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             {blobUrl && (
               <button
                 type="button"
@@ -360,10 +365,13 @@ export default function DocumentPdfPreviewModal({
 
         {/* Footer Actions */}
         <div 
+          className="pdf-preview-footer"
           style={{
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
             padding: '12px 20px',
             backgroundColor: '#ffffff',
             borderTop: '1px solid #e2e8f0',
@@ -375,7 +383,7 @@ export default function DocumentPdfPreviewModal({
             <span>Format: Official High-Resolution Vector PDF</span>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div className="pdf-preview-footer-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <button
               type="button"
               onClick={onClose}

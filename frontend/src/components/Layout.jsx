@@ -284,25 +284,10 @@ const Layout = () => {
     <div className="app-container">
       {/* Global Interactive Incoming Call Alert Banner */}
       {incomingAlert && (
-        <div style={{
-          position: 'fixed',
-          top: '24px',
-          right: '24px',
-          zIndex: 99999,
-          backgroundColor: '#ffffff',
-          borderRadius: '18px',
-          boxShadow: '0 24px 48px -12px rgba(15, 23, 42, 0.35), 0 0 0 1px rgba(16, 185, 129, 0.3)',
-          padding: '16px 20px',
-          maxWidth: '430px',
-          width: '100%',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '12px',
-          animation: 'slideInRight 0.3s cubic-bezier(0.16, 1, 0.3, 1)'
-        }}>
+        <div className="incoming-call-alert" role="alertdialog" aria-label="Incoming call">
           {/* Header Row */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div className="incoming-call-alert-header">
+            <div className="incoming-call-alert-identity">
               <div style={{
                 width: '42px',
                 height: '42px',
@@ -316,8 +301,8 @@ const Layout = () => {
               }}>
                 <PhoneIncoming size={22} className="animate-pulse" />
               </div>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ minWidth: 0 }}>
+                <div className="incoming-call-alert-title-row">
                   <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0f172a', textTransform: 'uppercase', letterSpacing: '0.6px' }}>
                     Incoming Call
                   </span>
@@ -328,48 +313,33 @@ const Layout = () => {
                     backgroundColor: incomingAlert.call_status === 'CONNECTED' ? '#ecfdf5' : '#fef3c7',
                     color: incomingAlert.call_status === 'CONNECTED' ? '#047857' : '#b45309',
                     fontWeight: 700,
-                    border: incomingAlert.call_status === 'CONNECTED' ? '1px solid #a7f3d0' : '1px solid #fde68a'
+                    border: incomingAlert.call_status === 'CONNECTED' ? '1px solid #a7f3d0' : '1px solid #fde68a',
+                    whiteSpace: 'nowrap'
                   }}>
                     {incomingAlert.call_status === 'CONNECTED' ? 'CONNECTED' : 'RINGING...'}
                   </span>
                 </div>
-                <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a', lineHeight: '1.3', marginTop: '2px' }}>
+                <div className="incoming-call-alert-name">
                   {incomingAlert.lead_name || 'Incoming Caller'}
                 </div>
               </div>
             </div>
 
             <button
+              type="button"
               onClick={() => setIncomingAlert(null)}
-              style={{
-                background: 'none',
-                border: 'none',
-                color: '#94a3b8',
-                cursor: 'pointer',
-                padding: '4px',
-                borderRadius: '50%',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center'
-              }}
+              className="incoming-call-alert-dismiss"
               title="Dismiss Alert"
+              aria-label="Dismiss Alert"
             >
               <X size={18} />
             </button>
           </div>
 
           {/* Caller Details Card */}
-          <div style={{
-            backgroundColor: '#f8fafc',
-            borderRadius: '12px',
-            padding: '10px 14px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            border: '1px solid #f1f5f9'
-          }}>
-            <div>
-              <div style={{ fontSize: '0.86rem', color: '#1e40af', fontWeight: 700 }}>
+          <div className="incoming-call-alert-details">
+            <div style={{ minWidth: 0 }}>
+              <div className="incoming-call-alert-phone">
                 {incomingAlert.customer_phone || incomingAlert.from_number}
               </div>
               {incomingAlert.company && (
@@ -379,7 +349,7 @@ const Layout = () => {
               )}
             </div>
             {incomingAlert.employee_name && (
-              <div style={{ textAlign: 'right' }}>
+              <div className="incoming-call-alert-agent">
                 <span style={{ fontSize: '0.68rem', color: '#94a3b8', fontWeight: 600, display: 'block', textTransform: 'uppercase' }}>
                   Agent
                 </span>
@@ -396,33 +366,31 @@ const Layout = () => {
 
           {/* Call Controls: the DooCTI phone panel owns Answer / Hang up / Decline.
               The CRM only surfaces it, because the provider iframe accepts no call commands. */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px' }}>
+          <div className="incoming-call-alert-actions">
             {incomingAlert.call_status === 'CONNECTED' ? (
-              <>
-                <button
-                  type="button"
-                  onClick={handleOpenSoftphone}
-                  style={{
-                    flex: 1,
-                    backgroundColor: '#1e293b',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '10px',
-                    padding: '10px 14px',
-                    fontSize: '0.84rem',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '6px'
-                  }}
-                  title="Open the DooCTI phone panel to hang up"
-                >
-                  <PhoneIncoming size={16} />
-                  <span>Open Phone to Hang Up</span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={handleOpenSoftphone}
+                style={{
+                  flex: 1,
+                  backgroundColor: '#1e293b',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  fontSize: '0.84rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px'
+                }}
+                title="Open the DooCTI phone panel to hang up"
+              >
+                <PhoneIncoming size={16} />
+                <span>Open Phone to Hang Up</span>
+              </button>
             ) : (
               <>
                 <button
@@ -480,13 +448,14 @@ const Layout = () => {
 
       {/* Main Right Wrapper */}
       <div className="main-wrapper">
-        {/* Mobile Top Header (Visible on screens < 768px) */}
+        {/* Mobile Top Header (Visible on screens <= 1024px) */}
         <header className="mobile-topbar">
           <button 
             type="button"
             className="mobile-hamburger-btn"
             onClick={() => setIsMobileOpen(true)}
             aria-label="Open Navigation Menu"
+            aria-expanded={isMobileOpen}
           >
             <Menu size={22} />
           </button>
@@ -512,13 +481,15 @@ const Layout = () => {
                 background: '#ffffff',
                 border: '1px solid #e2e8f0',
                 color: '#475569',
-                width: '38px',
-                height: '38px',
+                width: '44px',
+                height: '44px',
+                minWidth: '44px',
                 borderRadius: '8px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                cursor: 'pointer'
+                cursor: 'pointer',
+                flexShrink: 0
               }}
               aria-label="Notifications"
               title={unreadNotifCount ? `${unreadNotifCount} unread notifications` : 'Notifications'}

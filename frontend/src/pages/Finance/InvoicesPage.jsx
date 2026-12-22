@@ -286,7 +286,7 @@ const InvoicesPage = () => {
   };
 
   return (
-    <div className="page-container" style={{ padding: '24px 32px 60px' }}>
+    <div className="page-container" style={{ padding: 'clamp(14px, 2.5vw, 24px) clamp(12px, 2.5vw, 32px) 60px' }}>
       
       {/* 1. HEADER SECTION */}
       <div style={{
@@ -389,7 +389,7 @@ const InvoicesPage = () => {
         </div>
 
         {/* Search Input */}
-        <div style={{ position: 'relative', minWidth: '280px' }}>
+        <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 0, maxWidth: '100%' }}>
           <Search size={16} color="#94a3b8" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
           <input
             type="text"
@@ -601,7 +601,7 @@ const InvoicesPage = () => {
 
       {/* 4. CREATE INVOICE MODAL */}
       {showCreateModal && (
-        <div style={{
+        <div className="finance-modal-overlay" style={{
           position: 'fixed',
           top: 0,
           left: 0,
@@ -620,7 +620,7 @@ const InvoicesPage = () => {
             borderRadius: '16px',
             maxWidth: '750px',
             width: '100%',
-            maxHeight: '90vh',
+            maxHeight: '92dvh',
             overflowY: 'auto',
             padding: '24px',
             boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)'
@@ -872,7 +872,7 @@ const InvoicesPage = () => {
 
       {/* 5. INVOICE DETAIL MODAL */}
       {showDetailModal && invoiceDetail && (
-        <div style={{
+        <div className="finance-modal-overlay" style={{
           position: 'fixed',
           top: 0,
           left: 0,
@@ -891,7 +891,7 @@ const InvoicesPage = () => {
             borderRadius: '16px',
             maxWidth: '700px',
             width: '100%',
-            maxHeight: '90vh',
+            maxHeight: '92dvh',
             overflowY: 'auto',
             padding: '24px',
             boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)'
@@ -1021,7 +1021,7 @@ const InvoicesPage = () => {
 
       {/* 6. RECORD PAYMENT MODAL */}
       {showPaymentModal && selectedInvoice && (
-        <div style={{
+        <div className="finance-modal-overlay" style={{
           position: 'fixed',
           top: 0,
           left: 0,

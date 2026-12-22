@@ -429,7 +429,8 @@ const SalesTargetsPage = () => {
           </div>
 
           <div style={{ overflowX: 'auto' }}>
-            <table className="st-table">
+            <div className="st-table-wrap">
+              <table className="st-table">
               <thead>
                 <tr>
                   <th>Employee</th>
@@ -526,6 +527,7 @@ const SalesTargetsPage = () => {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -551,7 +553,8 @@ const SalesTargetsPage = () => {
           </div>
 
           <div style={{ overflowX: 'auto' }}>
-            <table className="st-table">
+            <div className="st-table-wrap">
+              <table className="st-table">
               <thead>
                 <tr>
                   <th>#</th>
@@ -620,6 +623,7 @@ const SalesTargetsPage = () => {
                 )}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       )}
@@ -760,3 +764,4 @@ const SalesTargetsPage = () => {
 };
 
 export default SalesTargetsPage;
+

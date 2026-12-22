@@ -159,7 +159,7 @@ const PaymentsPage = () => {
   };
 
   return (
-    <div className="page-container" style={{ padding: '24px 32px 60px' }}>
+    <div className="page-container" style={{ padding: 'clamp(14px, 2.5vw, 24px) clamp(12px, 2.5vw, 32px) 60px' }}>
       
       {/* 1. HEADER */}
       <div style={{
@@ -306,7 +306,7 @@ const PaymentsPage = () => {
             <option value="CASH">Cash</option>
           </select>
 
-          <div style={{ position: 'relative', minWidth: '240px' }}>
+          <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 0, maxWidth: '100%' }}>
             <Search size={16} color="#94a3b8" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
             <input
               type="text"
@@ -443,7 +443,7 @@ const PaymentsPage = () => {
 
       {/* 4. MANUAL PAYMENT MODAL */}
       {showManualModal && (
-        <div style={{
+        <div className="finance-modal-overlay" style={{
           position: 'fixed',
           top: 0,
           left: 0,
@@ -622,7 +622,7 @@ const PaymentsPage = () => {
 
       {/* 5. RAZORPAY ONLINE PAYMENT MODAL */}
       {showRazorpayModal && (
-        <div style={{
+        <div className="finance-modal-overlay" style={{
           position: 'fixed',
           top: 0,
           left: 0,
@@ -740,7 +740,7 @@ const PaymentsPage = () => {
 
       {/* 6. DETAIL DRAWER / MODAL */}
       {showDetailModal && selectedPayment && (
-        <div style={{
+        <div className="finance-modal-overlay" style={{
           position: 'fixed',
           top: 0,
           left: 0,

@@ -501,3 +501,17 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Responsive extras */
+@media (max-width: 720px) {
+  .support-history { padding: 12px; }
+  .support-history-profile, .support-history-assignment, .support-history-toolbar,
+  .support-history-poc, .support-interaction-head, .support-interaction-foot,
+  .support-interaction-form-actions { flex-wrap: wrap; gap: 8px; }
+  .support-history-primary-btn, .support-history-secondary-btn { min-height: 42px; justify-content: center; }
+  .support-interaction-form-actions > button { flex: 1 1 140px; }
+  .support-interaction-card { padding: 12px; }
+  .support-interaction-form-grid input, .support-interaction-form-grid select, .support-interaction-form-grid textarea { min-height: 42px; max-width: 100%; box-sizing: border-box; }
+  .support-history-toast { left: 12px; right: 12px; max-width: none; }
+  .support-history-name, .support-history-company { overflow-wrap: anywhere; }
+}

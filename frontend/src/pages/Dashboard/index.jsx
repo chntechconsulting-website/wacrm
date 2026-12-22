@@ -736,7 +736,7 @@ const Dashboard = () => {
           </div>
 
           {/* Month & Year Selectors */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div className="dashboard-target-selectors" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <select
               value={targetMonth}
               onChange={(e) => setTargetMonth(Number(e.target.value))}
@@ -797,7 +797,7 @@ const Dashboard = () => {
         ) : (
           <div>
             {/* 4 Cards Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', marginBottom: '18px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '14px', marginBottom: '18px' }}>
               {/* Monthly Target */}
               <div style={{ padding: '14px 18px', background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.02)' }}>
                 <div style={{ fontSize: '0.75rem', fontWeight: '700', color: '#64748b', textTransform: 'uppercase' }}>Monthly Target</div>
@@ -1062,12 +1062,13 @@ const Dashboard = () => {
       <div className="dashboard-charts-grid">
         {/* CARD 1: LEADS OVERVIEW CHART */}
         <div className="content-card" style={{ borderRadius: '18px', padding: '24px', display: 'flex', flexDirection: 'column', height: '100%', boxSizing: 'border-box', overflow: 'hidden' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', gap: '8px' }}>
-            <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap', flexShrink: 0 }}>
+          <div className="dashboard-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', gap: '8px' }}>
+            <h3 className="dashboard-card-title" style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap', flexShrink: 0 }}>
               <TrendingUp size={20} style={{ color: '#2563eb', flexShrink: 0 }} />
               <span>Leads Overview</span>
             </h3>
             <select 
+              className="dashboard-card-select"
               value={overviewFilter} 
               onChange={(e) => setOverviewFilter(e.target.value)}
               style={{
@@ -1161,12 +1162,13 @@ const Dashboard = () => {
 
         {/* CARD 2: LEAD SOURCE DONUT CHART */}
         <div className="content-card" style={{ borderRadius: '18px', padding: '24px', display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', boxSizing: 'border-box', overflow: 'hidden' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', gap: '8px' }}>
-            <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap', flexShrink: 0 }}>
+          <div className="dashboard-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', gap: '8px' }}>
+            <h3 className="dashboard-card-title" style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap', flexShrink: 0 }}>
               <Layers size={20} style={{ color: '#10b981', flexShrink: 0 }} />
               <span>Lead Source</span>
             </h3>
             <select 
+              className="dashboard-card-select"
               value={sourceFilter} 
               onChange={(e) => setSourceFilter(e.target.value)}
               style={{
@@ -1276,12 +1278,13 @@ const Dashboard = () => {
 
         {/* CARD 3: LEAD STATUS FUNNEL */}
         <div className="content-card" style={{ borderRadius: '18px', padding: '24px', display: 'flex', flexDirection: 'column', height: '100%', justifyContent: 'space-between', boxSizing: 'border-box', overflow: 'hidden' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', gap: '8px' }}>
-            <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap', flexShrink: 0 }}>
+          <div className="dashboard-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', gap: '8px' }}>
+            <h3 className="dashboard-card-title" style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap', flexShrink: 0 }}>
               <Filter size={20} style={{ color: '#7c3aed', flexShrink: 0 }} />
               <span>Lead Status Funnel</span>
             </h3>
             <select 
+              className="dashboard-card-select"
               value={funnelFilter} 
               onChange={(e) => setFunnelFilter(e.target.value)}
               style={{
@@ -1725,11 +1728,12 @@ const Dashboard = () => {
       {user?.role?.toUpperCase() !== 'EMPLOYEE' && (
         <div className="dashboard-bottom-grid">
           <div className="content-card" style={{ borderRadius: '18px', padding: '24px', display: 'flex', flexDirection: 'column', height: '100%' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div className="dashboard-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+              <h3 className="dashboard-card-title" style={{ fontSize: '1.05rem', fontWeight: '800', color: '#0f172a', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Award size={20} style={{ color: '#f59e0b' }} /> Top Performing Team
               </h3>
               <select 
+                className="dashboard-card-select"
                 value={teamFilter} 
                 onChange={(e) => setTeamFilter(e.target.value)}
                 style={{

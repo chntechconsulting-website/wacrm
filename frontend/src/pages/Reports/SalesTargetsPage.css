@@ -566,3 +566,35 @@
   gap: 10px;
   margin-top: 10px;
 }
+
+/* Responsive */
+.st-table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+@media (max-width: 767px) {
+  .sales-targets-container { padding: 14px; min-height: 100dvh; }
+  .st-header { flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+  .st-title-area { min-width: 0; }
+  .st-title-text h1 { font-size: 1.2rem; }
+  .st-filter-card { padding: 12px; }
+  .st-filters-row { gap: 10px; }
+  .st-filter-group { flex: 1 1 140px; min-width: 0; }
+  .st-select { width: 100%; min-height: 44px; box-sizing: border-box; }
+  .st-subtab-bar { overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+  .st-subtab-btn { white-space: nowrap; flex-shrink: 0; min-height: 40px; }
+  .st-card { padding: 14px; }
+  .st-card-header { flex-wrap: wrap; gap: 8px; }
+  .st-table { min-width: 720px; }
+  .st-btn-primary, .st-btn-secondary { min-height: 44px; }
+  .st-btn-edit, .st-action-icon { min-height: 36px; min-width: 36px; justify-content: center; }
+  .st-modal-overlay { padding: clamp(8px, 3vw, 16px); min-height: 100dvh; box-sizing: border-box; }
+  .st-modal-content { max-height: 92dvh; overflow-y: auto; }
+  .st-modal-header { gap: 10px; padding: 14px 16px; }
+  .st-modal-header h3 { overflow-wrap: anywhere; }
+  .st-modal-close { min-width: 40px; min-height: 40px; justify-content: center; }
+  .st-modal-form { padding: 16px; }
+  .st-modal-actions { flex-wrap: wrap; }
+  .st-modal-actions > button { flex: 1 1 130px; min-height: 44px; justify-content: center; }
+}
+@media (max-width: 420px) {
+  .sales-targets-container { padding: 10px; }
+  .st-kpi-val { font-size: 1.35rem; }
+}

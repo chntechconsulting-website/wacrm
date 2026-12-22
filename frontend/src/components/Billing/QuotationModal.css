@@ -15,7 +15,7 @@
   border-radius: 18px;
   width: 95vw;
   max-width: 1050px;
-  max-height: 94vh;
+  max-height: 94dvh;
   display: flex;
   flex-direction: column;
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
@@ -107,7 +107,7 @@
 
 .quote-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   gap: 14px;
 }
 
@@ -180,7 +180,7 @@
 /* TOTALS SUMMARY */
 .quote-totals-container {
   display: grid;
-  grid-template-columns: 1fr 340px;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
   gap: 20px;
   margin-top: 10px;
 }
@@ -1039,3 +1039,111 @@
 }
 
 
+
+
+/* Responsive fixes */
+.quote-modal-overlay {
+  min-height: 100dvh;
+}
+
+.quote-items-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 860px) {
+  .quote-totals-container {
+    grid-template-columns: 1fr;
+  }
+
+  .quote-items-table {
+    min-width: 620px;
+  }
+
+  .quote-modal-container {
+    width: min(96vw, 1050px);
+  }
+}
+
+@media (max-width: 640px) {
+  .quote-modal-overlay {
+    padding: 8px;
+  }
+
+  .quote-modal-container {
+    width: 100%;
+    max-height: 94dvh;
+    border-radius: 14px;
+  }
+
+  .quote-modal-header-left {
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .quote-modal-header h3 {
+    font-size: 1rem;
+    overflow-wrap: anywhere;
+  }
+
+  .quote-type-toggle {
+    max-width: 100%;
+  }
+
+  .quote-modal-body {
+    padding: 12px;
+  }
+
+  .quote-section,
+  .wahrms-bundle-section {
+    padding: 12px;
+  }
+
+  .quote-field input,
+  .quote-field select,
+  .quote-field textarea {
+    font-size: 16px;
+    min-height: 42px;
+  }
+
+  .product-category-tabs {
+    width: 100%;
+    overflow-x: auto;
+  }
+
+  .product-category-tab {
+    flex: 0 0 auto;
+    padding: 8px 12px;
+  }
+
+  .bundle-detail-editor {
+    min-width: 200px;
+  }
+
+  .quote-footer-actions .btn {
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 420px) {
+  .quote-items-table {
+    min-width: 540px;
+  }
+
+  .quote-modal-header,
+  .quote-modal-footer {
+    padding: 12px;
+  }
+}
+
+
+.quote-field-wide {
+  grid-column: span 2;
+}
+
+@media (max-width: 860px) {
+  .quote-field-wide {
+    grid-column: span 1;
+  }
+}

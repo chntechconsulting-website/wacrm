@@ -163,3 +163,12 @@
   color: #94a3b8;
   line-height: 1.35;
 }
+
+/* Responsive extras */
+@media (max-width: 640px) {
+  .incoming-support-panel { padding: 12px; }
+  .incoming-support-head, .incoming-support-owner, .incoming-support-poc-head { flex-wrap: wrap; gap: 6px; }
+  .incoming-support-footer { flex-wrap: wrap; gap: 8px; }
+  .incoming-support-footer button { flex: 1 1 130px; min-height: 40px; justify-content: center; }
+  .incoming-support-poc-caller { overflow-wrap: anywhere; }
+}
