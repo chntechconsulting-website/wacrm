@@ -177,6 +177,53 @@
   box-sizing: border-box;
 }
 
+/* Delete action column stays visible even when the table scrolls horizontally */
+.quote-items-table th.quote-items-action-col,
+.quote-items-table td.quote-items-action-col {
+  width: 52px;
+  min-width: 52px;
+  text-align: center;
+  position: sticky;
+  right: 0;
+  box-shadow: -6px 0 8px -8px rgba(15, 23, 42, 0.25);
+}
+
+.quote-items-table th.quote-items-action-col {
+  background: #f1f5f9;
+}
+
+.quote-items-table td.quote-items-action-col {
+  background: #ffffff;
+  padding: 8px 4px;
+}
+
+.quote-items-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #dc2626;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.quote-items-delete-btn:hover,
+.quote-items-delete-btn:focus-visible {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+  outline: none;
+}
+
+.quote-items-delete-btn:focus-visible {
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.15);
+}
+
 /* TOTALS SUMMARY */
 .quote-totals-container {
   display: grid;

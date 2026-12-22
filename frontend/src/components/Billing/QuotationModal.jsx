@@ -1041,7 +1041,6 @@ export default function QuotationModal({
   };
 
   const handleRemoveLine = (idx) => {
-    if (lineItems.length <= 1) return;
     const removingItem = lineItems[idx];
     const removingBundleId = normalizeBundleCodeValue(removingItem?.bundleId || removingItem?.bundle_id);
     const remainingItems = lineItems.filter((_, i) => i !== idx);
@@ -2137,20 +2136,27 @@ export default function QuotationModal({
               </div>
             )}
 
-            <div style={{ overflowX: 'auto' }}>
+            <div className="quote-items-table-wrap">
               <table className="quote-items-table">
                 <thead>
                   <tr>
-                    <th style={{ width: '42%' }}>Item Description</th>
-                    <th style={{ width: '12%' }}>HSN/SAC</th>
-                    <th style={{ width: '10%' }}>Qty</th>
-                    <th style={{ width: '14%' }}>Unit Rate (₹)</th>
-                    <th style={{ width: '12%' }}>GST %</th>
-                    <th style={{ width: '12%' }}>Total (₹)</th>
-                    <th style={{ width: '38px' }}></th>
+                    <th style={{ width: '34%' }}>Item Description</th>
+                    <th style={{ width: '11%' }}>HSN/SAC</th>
+                    <th style={{ width: '9%' }}>Qty</th>
+                    <th style={{ width: '12%' }}>Unit Rate (₹)</th>
+                    <th style={{ width: '10%' }}>GST %</th>
+                    <th style={{ width: '12%', textAlign: 'right' }}>Total (₹)</th>
+                    <th className="quote-items-action-col" aria-label="Actions"></th>
                   </tr>
                 </thead>
                 <tbody>
+                  {lineItems.length === 0 && (
+                    <tr>
+                      <td colSpan={7} style={{ textAlign: 'center', color: '#64748b', padding: '18px 12px', fontSize: '0.82rem' }}>
+                        No line items yet. Click &ldquo;Add Line Item&rdquo; to add one.
+                      </td>
+                    </tr>
+                  )}
                   {lineItems.map((item, idx) => {
                     const lineTot = Math.max(0, (Number(item.qty ?? 0) * Number(item.rate || 0) - Number(item.discount || 0)) * (1 + Number(item.gstRate || 0.18)));
                     const isBundleDetail = Boolean(item.isBundleDetail);
@@ -2340,12 +2346,13 @@ export default function QuotationModal({
                         <td style={{ fontWeight: 700, textAlign: 'right', paddingRight: '8px', fontSize: '0.86rem', color: '#0f766e' }}>
                           ₹{lineTot.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
                         </td>
-                        <td>
+                        <td className="quote-items-action-col">
                           <button 
                             type="button" 
                             onClick={() => handleRemoveLine(idx)}
-                            style={{ background: 'none', border: 'none', color: '#dc2626', cursor: 'pointer', padding: '4px' }}
+                            className="quote-items-delete-btn"
                             title={item.isAddon ? `Remove ${item.name || 'add-on'}` : 'Remove row'}
+                            aria-label={item.isAddon ? `Remove ${item.name || 'add-on'}` : 'Remove row'}
                           >
                             <Trash2 size={15} />
                           </button>
