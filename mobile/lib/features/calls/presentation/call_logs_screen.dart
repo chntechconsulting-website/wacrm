@@ -36,6 +36,10 @@ class _CallLogsScreenState extends State<CallLogsScreen>
     with WidgetsBindingObserver {
   bool _handlingSharedRecording = false;
   bool _processingRecordings = false;
+  bool _recordingSetupBusy = false;
+  bool _recordingSetupPrompted = false;
+  bool _refreshingRecordingCapability = false;
+  RecordingCapability? _recordingCapability;
   MobileSimPermissionStatus? _permissionStatus;
   bool _permissionBusy = false;
 
@@ -51,6 +55,8 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       await context.read<CallsProvider>().fetchCalls();
       if (!mounted) return;
       await _processPendingRecordings();
+      if (!mounted) return;
+      await _refreshRecordingSetup(offerSetup: true);
       if (mounted) _maybeHandleSharedRecording();
     });
   }
@@ -124,9 +130,15 @@ class _CallLogsScreenState extends State<CallLogsScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _refreshCallLogPermission();
-      _processPendingRecordings();
+      _handleRecordingResume();
       _maybeHandleSharedRecording();
     }
+  }
+
+  Future<void> _handleRecordingResume() async {
+    await _processPendingRecordings();
+    if (!mounted) return;
+    await _refreshRecordingSetup(offerSetup: true);
   }
 
   /// Re-queues recent PENDING_SYNC/UPLOAD_FAILED calls (including rows synced
@@ -158,6 +170,91 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       // The durable queue keeps the task for the next pass.
     } finally {
       _processingRecordings = false;
+    }
+  }
+
+  int _pendingMobileRecordingCount(List<CallLogModel> calls) {
+    return calls.where((call) {
+      if (!call.isMobile) return false;
+      return call.recordingSyncStatus == RecordingSyncStatus.pendingSync ||
+          call.recordingSyncStatus == RecordingSyncStatus.uploadFailed;
+    }).length;
+  }
+
+  bool _needsRecordingFolderSetup(RecordingCapability capability) {
+    if (capability.googlePhoneStorageRestricted) return false;
+    if (capability.recordingsFolderNeedsReselection) return true;
+    return !capability.recordingsFolderConfigured &&
+        (!capability.audioPermission ||
+            capability.mediaStoreRecordingCount == 0);
+  }
+
+  Future<void> _refreshRecordingSetup({bool offerSetup = false}) async {
+    if (_refreshingRecordingCapability || !mounted) return;
+    _refreshingRecordingCapability = true;
+    try {
+      final capability = await MobileCallRecordingManager.capability();
+      if (!mounted) return;
+      setState(() => _recordingCapability = capability);
+      if (offerSetup) await _maybeOfferRecordingSetup(capability);
+    } catch (_) {
+      // The normal recording controls remain available if diagnostics fail.
+    } finally {
+      _refreshingRecordingCapability = false;
+    }
+  }
+
+  Future<void> _maybeOfferRecordingSetup(RecordingCapability capability) async {
+    if (_recordingSetupPrompted || !mounted) return;
+    final calls = context.read<CallsProvider>().calls;
+    final pending = _pendingMobileRecordingCount(calls);
+    if (pending == 0 || !_needsRecordingFolderSetup(capability)) return;
+
+    _recordingSetupPrompted = true;
+    final chooseFolder = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text(
+          'Enable automatic call recordings',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        content: Text(
+          capability.recordingsFolderNeedsReselection
+              ? 'Android revoked access to the recordings folder. Choose the '
+                    'folder again once to sync $pending pending call'
+                    '${pending == 1 ? '' : 's'} automatically. WACRM never '
+                    'records calls itself.'
+              : 'WACRM uploads call recordings created by this phone\'s '
+                    'dialer. Android requires one-time access to the folder '
+                    'where recordings are saved. Choose that folder once to '
+                    'sync $pending pending call'
+                    '${pending == 1 ? '' : 's'} automatically. WACRM never '
+                    'records calls itself.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Later'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Choose folder'),
+          ),
+        ],
+      ),
+    );
+    if (chooseFolder == true && mounted) {
+      await _openRecordingFolderSetup();
+    }
+  }
+
+  Future<void> _openRecordingFolderSetup() async {
+    if (_recordingSetupBusy || !mounted) return;
+    setState(() => _recordingSetupBusy = true);
+    try {
+      await _chooseRecordingsFolder();
+    } finally {
+      if (mounted) setState(() => _recordingSetupBusy = false);
     }
   }
 
@@ -678,6 +775,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       // Re-authorizing the folder should immediately retry pending calls
       // instead of waiting for their previous backoff window.
       await _processPendingRecordings(forceRetry: true);
+      if (mounted) await _refreshRecordingSetup();
       return true;
     }
     if (!result.cancelled) {
@@ -1069,6 +1167,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
         ],
       ),
     );
+    if (mounted) await _refreshRecordingSetup();
   }
 
   Widget _compatibilityBanner(RecordingCompatibilityStatus status) {
@@ -1350,6 +1449,85 @@ class _CallLogsScreenState extends State<CallLogsScreen>
     );
   }
 
+  Widget _recordingSetupBanner(int pending) {
+    final capability = _recordingCapability;
+    if (capability == null ||
+        pending <= 0 ||
+        capability.googlePhoneStorageRestricted) {
+      return const SizedBox.shrink();
+    }
+    final needsFolder = _needsRecordingFolderSetup(capability);
+    final batteryRestricted = !capability.batteryOptimizationIgnored;
+    if (!needsFolder && !batteryRestricted) return const SizedBox.shrink();
+
+    final callsLabel = pending == 1
+        ? '1 pending call'
+        : '$pending pending calls';
+    final message = needsFolder
+        ? capability.recordingsFolderNeedsReselection
+              ? 'Recordings folder access expired. Re-authorize it once to '
+                    'sync $callsLabel automatically.'
+              : 'Automatic recording needs one-time folder access. Choose the '
+                    'folder where this phone saves call recordings to sync '
+                    '$callsLabel.'
+        : 'Battery optimization is on and may delay automatic uploads for '
+              '$callsLabel.';
+    final actionLabel = needsFolder
+        ? capability.recordingsFolderNeedsReselection
+              ? 'Re-authorize'
+              : 'Choose folder'
+        : 'Battery settings';
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.warningLight,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            needsFolder
+                ? Icons.folder_special_rounded
+                : Icons.battery_alert_rounded,
+            color: AppColors.warning,
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                fontSize: 12,
+                height: 1.35,
+                color: AppColors.textMain,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _recordingSetupBusy && needsFolder
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : TextButton(
+                  onPressed: () async {
+                    if (needsFolder) {
+                      await _openRecordingFolderSetup();
+                    } else {
+                      await MobileSimCallService.openBatteryOptimizationSettings();
+                      if (mounted) await _refreshRecordingSetup();
+                    }
+                  },
+                  child: Text(actionLabel),
+                ),
+        ],
+      ),
+    );
+  }
+
   Widget _callLogPermissionBanner() {
     final status = _permissionStatus;
     if (status == null || status.readCallLog) return const SizedBox.shrink();
@@ -1396,6 +1574,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
   Widget build(BuildContext context) {
     final provider = context.watch<CallsProvider>();
     final calls = provider.calls;
+    final pendingRecordingCount = _pendingMobileRecordingCount(calls);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -1420,6 +1599,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
             onPressed: () {
               _refreshCallLogPermission();
               provider.fetchCalls();
+              _refreshRecordingSetup(offerSetup: true);
             },
           ),
         ],
@@ -1437,6 +1617,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       body: Column(
         children: [
           _callLogPermissionBanner(),
+          _recordingSetupBanner(pendingRecordingCount),
           Expanded(
             child: provider.isLoading && calls.isEmpty
                 ? const LoadingIndicator(message: 'Loading call records...')
