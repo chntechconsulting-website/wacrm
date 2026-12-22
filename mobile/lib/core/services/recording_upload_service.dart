@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import '../../features/calls/models/call_log_model.dart';
 import '../../features/calls/providers/calls_provider.dart';
 import 'mobile_call_recording_manager.dart';
@@ -154,12 +156,30 @@ class RecordingUploadService {
       }
 
       final capability = await MobileCallRecordingManager.capability();
+      final folderAccessBlocked =
+          capability.recordingsFolderConfigured &&
+          !capability.recordingsFolderAccessible;
+      final folderName =
+          (capability.recordingsFolderName ?? 'recordings folder').trim();
+      final folderRevokedReason =
+          'Access to the selected recordings folder "$folderName" was revoked '
+          'or is no longer valid. Open Import recording and choose the folder '
+          'again once to restore automatic uploads.';
       final canDiscover =
-          capability.audioPermission || capability.recordingsFolderConfigured;
+          capability.audioPermission || capability.recordingsFolderAccessible;
       final googlePhoneRestricted =
           capability.googlePhoneStorageRestricted ||
           capability.compatibilityStatus ==
               RecordingCompatibilityStatus.googlePhoneStorageRestricted;
+      debugPrint(
+        '[Recording] processQueue queue=${queue.count} '
+        'audioPermission=${capability.audioPermission} '
+        'folderConfigured=${capability.recordingsFolderConfigured} '
+        'folderAccessible=${capability.recordingsFolderAccessible} '
+        'folderState=${capability.recordingsFolderPermissionState} '
+        'batteryOptimized=${!capability.batteryOptimizationIgnored} '
+        'googlePhoneRestricted=$googlePhoneRestricted',
+      );
       final due = queue.dueEntries(forceRetry: forceRetry);
       var attempted = 0;
       for (final entry in due) {
@@ -174,9 +194,13 @@ class RecordingUploadService {
 
         if (!entry.hasFile) {
           if (!canDiscover) {
+            final permissionBlocked =
+                folderAccessBlocked && !googlePhoneRestricted;
             final reason = googlePhoneRestricted
                 ? 'Google Phone Storage Restricted. '
                       '$googlePhoneRecordingRestrictionMessage'
+                : folderAccessBlocked
+                ? folderRevokedReason
                 : 'Android audio media access is not granted and no recordings '
                       'folder is selected, so the OEM/dialer recording cannot be '
                       'read. Allow Music and audio access or choose the recorder '
@@ -186,9 +210,12 @@ class RecordingUploadService {
               entry,
               reason: reason,
               terminal: googlePhoneRestricted,
+              permissionBlocked: permissionBlocked,
             );
             lastError = googlePhoneRestricted
                 ? 'Google Phone Storage Restricted.'
+                : folderAccessBlocked
+                ? 'Recordings folder needs re-authorization.'
                 : 'No audio access or recordings folder.';
             continue;
           }
@@ -199,9 +226,14 @@ class RecordingUploadService {
             durationSeconds: entry.durationSeconds,
           );
           if (match == null) {
+            final permissionBlocked =
+                folderAccessBlocked && !googlePhoneRestricted;
             final reason = googlePhoneRestricted
                 ? 'Google Phone Storage Restricted. '
                       '$googlePhoneRecordingRestrictionMessage'
+                : folderAccessBlocked
+                ? 'No phone recording was found for this call yet. '
+                      '$folderRevokedReason'
                 : 'No phone recording was found for this call yet. Check that '
                       'call recording is enabled in the phone dialer, or tap '
                       'Import recording to choose the file yourself.';
@@ -210,9 +242,12 @@ class RecordingUploadService {
               entry,
               reason: reason,
               terminal: googlePhoneRestricted,
+              permissionBlocked: permissionBlocked,
             );
             lastError = googlePhoneRestricted
                 ? 'Google Phone Storage Restricted.'
+                : folderAccessBlocked
+                ? 'Recordings folder needs re-authorization.'
                 : 'No device recording found yet.';
             continue;
           }
@@ -415,6 +450,10 @@ class RecordingUploadService {
     final detail = (localStatus?['detail'] ?? '').toString().trim();
     final reason = detail.isEmpty ? _failureReason(outcome) : detail;
     final attempts = entry.attempts + 1;
+    debugPrint(
+      '[Recording] Upload failed callId=$callId outcome=${outcome.name} '
+      'attempts=$attempts reason=$reason',
+    );
 
     switch (outcome) {
       case RecordingUploadOutcome.consentRequired:
@@ -474,9 +513,10 @@ class RecordingUploadService {
     PendingRecordingUpload entry, {
     required String reason,
     bool terminal = false,
+    bool permissionBlocked = false,
   }) async {
     final callId = entry.callId;
-    final attempts = entry.attempts + 1;
+    final attempts = permissionBlocked ? entry.attempts : entry.attempts + 1;
     final started = entry.startedDateTime ?? entry.queuedAt;
     final age = DateTime.now().toUtc().difference(started);
     // A manual retry may re-attempt discovery after the automatic window even
@@ -486,10 +526,14 @@ class RecordingUploadService {
     // Google Phone's private storage can never be read by an ordinary app.
     // Stop immediately with the real reason instead of retrying for 24 hours
     // and showing a misleading "Pending Sync" state.
+    // A revoked/invalid folder grant is a recoverable permission problem: do
+    // not burn discovery attempts or mark the recording unavailable while the
+    // employee only needs to re-select the folder once.
     final exhausted =
-        terminal ||
-        age >= RecordingRetryPolicy.discoveryWindow ||
-        attempts >= RecordingRetryPolicy.maxDiscoveryAttempts;
+        !permissionBlocked &&
+        (terminal ||
+            age >= RecordingRetryPolicy.discoveryWindow ||
+            attempts >= RecordingRetryPolicy.maxDiscoveryAttempts);
     final retryable = !exhausted;
     await queue.markFailure(
       entry,
@@ -504,6 +548,13 @@ class RecordingUploadService {
               RecordingRetryPolicy.backoffFor(attempts),
             )
           : null,
+      countAttempt: !permissionBlocked,
+    );
+    debugPrint(
+      '[Recording] ${permissionBlocked ? "Discovery blocked by folder permission" : "No recording handled"} '
+      'callId=$callId attempts=$attempts retryable=$retryable '
+      'status=${exhausted ? "RECORDING_UNAVAILABLE" : "PENDING_SYNC"} '
+      'reason=$reason',
     );
     if (callId != null) {
       await MobileCallRecordingManager.reportStatus(

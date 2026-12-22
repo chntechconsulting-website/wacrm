@@ -1,6 +1,7 @@
 package com.wacrm.mobile
 
 import android.content.Context
+import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -51,9 +52,18 @@ object AutomaticCallSyncScheduler {
                 ExistingPeriodicWorkPolicy.UPDATE,
                 request,
             )
-        } catch (_: Exception) {
+            Log.d(
+                TAG,
+                "Periodic background sync ensured (${PERIOD_MINUTES}m, " +
+                    "network connected).",
+            )
+        } catch (error: Exception) {
             // WorkManager is unavailable only in unusual restricted builds;
             // the in-app manual Sync button remains functional.
+            Log.w(
+                TAG,
+                "Could not schedule periodic background sync: ${error.message}",
+            )
         }
     }
 
@@ -62,10 +72,11 @@ object AutomaticCallSyncScheduler {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
+            val delay = delaySeconds.coerceAtLeast(0L)
             val request = OneTimeWorkRequestBuilder<AutomaticCallSyncWorker>()
                 .setConstraints(constraints)
                 .setInitialDelay(
-                    delaySeconds.coerceAtLeast(0L),
+                    delay,
                     TimeUnit.SECONDS,
                 )
                 .setBackoffCriteria(
@@ -82,8 +93,13 @@ object AutomaticCallSyncScheduler {
                 ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request,
             )
-        } catch (_: Exception) {
+            Log.d(TAG, "Requested one-off background sync (delay=${delay}s).")
+        } catch (error: Exception) {
             // The periodic request will pick the call up later.
+            Log.w(
+                TAG,
+                "Could not request one-off background sync: ${error.message}",
+            )
         }
     }
 }

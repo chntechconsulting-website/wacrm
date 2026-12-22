@@ -164,6 +164,32 @@ void main() {
       expect(reloaded.count, 1);
       expect(reloaded.entries.single.hasFile, isFalse);
     });
+
+    test(
+      'permission-blocked failures stay retryable without burning attempts',
+      () async {
+        final queue = PendingRecordingUploadQueue('42');
+        await queue.reload();
+        final entry = await _enqueue(queue, employeeKey: '42');
+        await queue.markFailure(
+          entry,
+          'Recordings folder needs re-authorization.',
+          retryable: true,
+          status: 'PENDING_SYNC',
+          detail: 'Recordings folder needs re-authorization.',
+          nextAttemptAt: DateTime.now().toUtc().add(const Duration(minutes: 1)),
+          countAttempt: false,
+        );
+
+        final updated = queue.entries.single;
+        expect(updated.attempts, 0);
+        expect(updated.retryable, isTrue);
+        expect(updated.lastStatus, 'PENDING_SYNC');
+        expect(updated.lastError, contains('re-authorization'));
+        expect(queue.dueEntries(), isEmpty);
+        expect(queue.dueEntries(forceRetry: true), hasLength(1));
+      },
+    );
   });
 
   group('RecordingRetryPolicy', () {

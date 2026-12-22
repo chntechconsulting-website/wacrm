@@ -161,6 +161,21 @@ class RecordingCapability {
   final bool automaticSyncSupported;
   final bool recordingsFolderConfigured;
   final String? recordingsFolderName;
+  final bool recordingsFolderPersisted;
+  final bool recordingsFolderAccessible;
+  final bool recordingsFolderNeedsReselection;
+  final String recordingsFolderPermissionState;
+  final String? recordingsFolderError;
+  final int recordingsFolderSelectedAt;
+  final bool batteryOptimizationIgnored;
+  final String backgroundRestrictionGuidance;
+  final int lastBackgroundSyncAt;
+  final bool lastBackgroundSyncSuccess;
+  final bool lastBackgroundSyncRetry;
+  final String? lastBackgroundSyncError;
+  final int lastBackgroundSyncSynced;
+  final int lastBackgroundSyncRecordingsPending;
+  final String? lastBackgroundSyncFolderState;
   final bool manualImportSupported;
   final int mediaStoreRecordingCount;
   final int folderRecordingCount;
@@ -194,6 +209,21 @@ class RecordingCapability {
     this.automaticSyncSupported = false,
     this.recordingsFolderConfigured = false,
     this.recordingsFolderName,
+    this.recordingsFolderPersisted = false,
+    this.recordingsFolderAccessible = false,
+    this.recordingsFolderNeedsReselection = false,
+    this.recordingsFolderPermissionState = '',
+    this.recordingsFolderError,
+    this.recordingsFolderSelectedAt = 0,
+    this.batteryOptimizationIgnored = true,
+    this.backgroundRestrictionGuidance = '',
+    this.lastBackgroundSyncAt = 0,
+    this.lastBackgroundSyncSuccess = false,
+    this.lastBackgroundSyncRetry = false,
+    this.lastBackgroundSyncError,
+    this.lastBackgroundSyncSynced = 0,
+    this.lastBackgroundSyncRecordingsPending = 0,
+    this.lastBackgroundSyncFolderState,
     this.manualImportSupported = true,
     this.mediaStoreRecordingCount = 0,
     this.folderRecordingCount = 0,
@@ -223,6 +253,29 @@ class RecordingCapability {
             )
             .where((item) => item.path.isNotEmpty)
             .toList();
+    final folderConfigured = map['recordingsFolderConfigured'] == true;
+    final rawFolderState = (map['recordingsFolderPermissionState'] ?? '')
+        .toString()
+        .trim()
+        .toUpperCase();
+    final folderState = rawFolderState.isNotEmpty
+        ? rawFolderState
+        : (folderConfigured ? 'VALID' : 'NOT_SELECTED');
+    final folderAccessible = map.containsKey('recordingsFolderAccessible')
+        ? map['recordingsFolderAccessible'] == true
+        : folderConfigured &&
+              folderState != 'REVOKED' &&
+              folderState != 'INVALID';
+    final folderNeedsReselection =
+        map.containsKey('recordingsFolderNeedsReselection')
+        ? map['recordingsFolderNeedsReselection'] == true
+        : folderState == 'REVOKED' || folderState == 'INVALID';
+    final folderPersisted = map.containsKey('recordingsFolderPersisted')
+        ? map['recordingsFolderPersisted'] == true
+        : folderAccessible;
+    final batteryIgnored = map.containsKey('batteryOptimizationIgnored')
+        ? map['batteryOptimizationIgnored'] == true
+        : true;
     return RecordingCapability(
       manufacturer: (map['manufacturer'] ?? '').toString(),
       brand: (map['brand'] ?? '').toString(),
@@ -251,8 +304,28 @@ class RecordingCapability {
       recordingCapability: (map['recordingCapability'] ?? 'MANUAL_IMPORT_ONLY')
           .toString(),
       automaticSyncSupported: map['automaticSyncSupported'] == true,
-      recordingsFolderConfigured: map['recordingsFolderConfigured'] == true,
+      recordingsFolderConfigured: folderConfigured,
       recordingsFolderName: map['recordingsFolderName']?.toString(),
+      recordingsFolderPersisted: folderPersisted,
+      recordingsFolderAccessible: folderAccessible,
+      recordingsFolderNeedsReselection: folderNeedsReselection,
+      recordingsFolderPermissionState: folderState,
+      recordingsFolderError: map['recordingsFolderError']?.toString(),
+      recordingsFolderSelectedAt:
+          (map['recordingsFolderSelectedAt'] as num?)?.toInt() ?? 0,
+      batteryOptimizationIgnored: batteryIgnored,
+      backgroundRestrictionGuidance:
+          (map['backgroundRestrictionGuidance'] ?? '').toString(),
+      lastBackgroundSyncAt: (map['lastBackgroundSyncAt'] as num?)?.toInt() ?? 0,
+      lastBackgroundSyncSuccess: map['lastBackgroundSyncSuccess'] == true,
+      lastBackgroundSyncRetry: map['lastBackgroundSyncRetry'] == true,
+      lastBackgroundSyncError: map['lastBackgroundSyncError']?.toString(),
+      lastBackgroundSyncSynced:
+          (map['lastBackgroundSyncSynced'] as num?)?.toInt() ?? 0,
+      lastBackgroundSyncRecordingsPending:
+          (map['lastBackgroundSyncRecordingsPending'] as num?)?.toInt() ?? 0,
+      lastBackgroundSyncFolderState: map['lastBackgroundSyncFolderState']
+          ?.toString(),
       manualImportSupported: map['manualImportSupported'] != false,
       mediaStoreRecordingCount:
           (map['mediaStoreRecordingCount'] as num?)?.toInt() ?? 0,
@@ -303,8 +376,7 @@ class RecordingCapability {
       automaticSyncSupported &&
       !googlePhoneStorageRestricted &&
       (recordingCapability == 'AUTOMATIC_MEDIASTORE' ||
-          recordingCapability == 'AUTOMATIC_FOLDER' ||
-          recordingsFolderConfigured);
+          recordingsFolderAccessible);
 }
 
 /// A recording that passed native metadata/integrity checks.
@@ -381,11 +453,13 @@ class RecordingFolderPickResult {
   final String? folderName;
   final bool cancelled;
   final String? error;
+  final bool persisted;
 
   const RecordingFolderPickResult({
     this.folderName,
     this.cancelled = false,
     this.error,
+    this.persisted = true,
   });
 
   static const RecordingFolderPickResult empty = RecordingFolderPickResult();
@@ -452,19 +526,32 @@ class MobileCallRecordingManager {
       if (map == null) return RecordingFolderPickResult.empty;
       final decoded = Map<String, dynamic>.from(map);
       if (decoded['cancelled'] == true) {
+        debugPrint('[Recording] Folder picker cancelled.');
         return const RecordingFolderPickResult(cancelled: true);
       }
       final name = (decoded['folderName'] ?? '').toString().trim();
+      final persisted = decoded['persisted'] != false;
+      final state = (decoded['permissionState'] ?? '').toString().trim();
+      debugPrint(
+        '[Recording] Folder selected: name=${name.isEmpty ? "Selected folder" : name} '
+        'persisted=$persisted state=${state.isEmpty ? "UNKNOWN" : state}',
+      );
       return RecordingFolderPickResult(
         folderName: name.isEmpty ? 'Selected folder' : name,
+        persisted: persisted,
       );
     } on PlatformException catch (error) {
+      debugPrint(
+        '[Recording] Folder picker failed: code=${error.code} '
+        'message=${error.message}',
+      );
       return RecordingFolderPickResult(
         error: (error.message ?? '').trim().isEmpty
             ? 'Android did not grant access to that folder.'
             : error.message,
       );
     } on MissingPluginException {
+      debugPrint('[Recording] Folder picker unavailable: missing plugin.');
       return const RecordingFolderPickResult(
         error: 'Folder access is not available on this device.',
       );
@@ -502,9 +589,24 @@ class MobileCallRecordingManager {
           'durationSeconds': durationSeconds,
         },
       );
-      if (map == null || map.isEmpty) return null;
-      return ImportedCallRecording.fromMap(Map<String, dynamic>.from(map));
-    } on PlatformException {
+      if (map == null || map.isEmpty) {
+        debugPrint('[Recording] No device recording matched the call.');
+        return null;
+      }
+      final recording = ImportedCallRecording.fromMap(
+        Map<String, dynamic>.from(map),
+      );
+      debugPrint(
+        '[Recording] Matched recording: name=${recording.name} '
+        'source=${recording.source} matchedBy=${recording.matchedBy ?? "-"} '
+        'durationMs=${recording.durationMs}',
+      );
+      return recording;
+    } on PlatformException catch (error) {
+      debugPrint(
+        '[Recording] Recording lookup failed: code=${error.code} '
+        'message=${error.message}',
+      );
       return null;
     } on MissingPluginException {
       return null;
@@ -798,13 +900,94 @@ extension RecordingCapabilitySummary on RecordingCapability {
       return 'Google Phone Storage Restricted — automatic retrieval is not '
           'possible for Google Phone recordings';
     }
-    if (recordingCapability == 'AUTOMATIC_FOLDER') {
-      return 'Automatic scan of ${recordingsFolderName ?? 'selected folder'}';
+    final folderLabel = recordingsFolderName ?? 'selected folder';
+    if (recordingsFolderNeedsReselection) {
+      if (automaticSyncSupported && audioPermission) {
+        return 'Automatic MediaStore discovery available; recordings folder '
+            'needs re-authorization';
+      }
+      return 'Recordings folder access needs re-authorization — choose '
+          '$folderLabel again once';
+    }
+    if (recordingsFolderAccessible) {
+      if (audioPermission && recordingCapability != 'AUTOMATIC_FOLDER') {
+        return 'Automatic MediaStore discovery + folder scan of $folderLabel';
+      }
+      return 'Automatic scan of $folderLabel';
     }
     if (automaticSyncSupported) {
       return 'Automatic MediaStore discovery available';
     }
     return 'Manual import only (no audio access or folder selected)';
+  }
+
+  String get recordingsFolderPermissionLabel {
+    switch (recordingsFolderPermissionState) {
+      case 'VALID':
+        return recordingsFolderPersisted
+            ? 'Granted and persisted across restarts'
+            : 'Granted for this session only';
+      case 'VALID_TRANSIENT':
+        return 'Granted for this session only (not persisted by Android)';
+      case 'REVOKED':
+        return 'Revoked — choose the folder again once';
+      case 'INVALID':
+        return 'Invalid or unreadable — choose the folder again once';
+      case 'NOT_SELECTED':
+        return 'Not selected';
+      default:
+        if (recordingsFolderNeedsReselection) {
+          return 'Needs re-authorization — choose the folder again once';
+        }
+        return recordingsFolderAccessible ? 'Granted' : 'Not available';
+    }
+  }
+
+  String get recordingsFolderStatusLabel {
+    if (!recordingsFolderConfigured) return 'Not selected';
+    final name = (recordingsFolderName ?? 'Selected folder').trim();
+    switch (recordingsFolderPermissionState) {
+      case 'VALID':
+        return '$name — access granted (persisted)';
+      case 'VALID_TRANSIENT':
+        return '$name — access granted for this session only';
+      case 'REVOKED':
+        return '$name — access revoked';
+      case 'INVALID':
+        return '$name — folder unreadable';
+      default:
+        return recordingsFolderAccessible
+            ? '$name — access granted'
+            : '$name — access needs re-authorization';
+    }
+  }
+
+  String get batteryOptimizationStatusLabel {
+    if (batteryOptimizationIgnored) {
+      return 'Not restricted (battery optimization disabled)';
+    }
+    return 'Restricted — background sync may be delayed';
+  }
+
+  String get lastBackgroundSyncLabel {
+    if (lastBackgroundSyncAt <= 0) return 'Never run';
+    final local = DateTime.fromMillisecondsSinceEpoch(lastBackgroundSyncAt)
+        .toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    final timestamp =
+        '${local.year}-${two(local.month)}-${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}';
+    final parts = <String>[
+      timestamp,
+      lastBackgroundSyncSuccess ? 'success' : 'failed',
+      if (lastBackgroundSyncSynced > 0) 'synced $lastBackgroundSyncSynced',
+      if (lastBackgroundSyncRecordingsPending > 0)
+        'recordings pending $lastBackgroundSyncRecordingsPending',
+      if (lastBackgroundSyncRetry) 'retry scheduled',
+      if ((lastBackgroundSyncError ?? '').trim().isNotEmpty)
+        'error: ${lastBackgroundSyncError!.trim()}',
+    ];
+    return parts.join(' — ');
   }
 
   String get oemSupportLabel {

@@ -8,10 +8,12 @@ import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.telecom.TelecomManager
+import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -42,12 +44,33 @@ class MobileCallRecordingManager(
     messenger: BinaryMessenger,
 ) : MethodChannel.MethodCallHandler {
     companion object {
+        private const val TAG = "WACRM_Recording"
         private const val CHANNEL = "wacrm/mobile_call_recording"
         private const val PICK_REQUEST_CODE = 0x5243
         private const val PICK_FOLDER_REQUEST_CODE = 0x5244
         private const val PREFS = "wacrm_call_recording"
         private const val KEY_UPLOAD_STATUS_PREFIX = "upload_status_"
         private const val KEY_RECORDINGS_FOLDER_URI = "recordings_folder_uri"
+        private const val KEY_RECORDINGS_FOLDER_NAME = "recordings_folder_name"
+        private const val KEY_RECORDINGS_FOLDER_SELECTED_AT =
+            "recordings_folder_selected_at"
+        private const val KEY_RECORDINGS_FOLDER_LAST_STATE =
+            "recordings_folder_last_state"
+        private const val KEY_LAST_BG_AT = "last_bg_sync_at"
+        private const val KEY_LAST_BG_SUCCESS = "last_bg_sync_success"
+        private const val KEY_LAST_BG_RETRY = "last_bg_sync_retry"
+        private const val KEY_LAST_BG_ERROR = "last_bg_sync_error"
+        private const val KEY_LAST_BG_SYNCED = "last_bg_sync_synced"
+        private const val KEY_LAST_BG_RECORDINGS_PENDING =
+            "last_bg_sync_recordings_pending"
+        private const val KEY_LAST_BG_FOLDER_STATE = "last_bg_sync_folder_state"
+        private const val FOLDER_STATE_NOT_SELECTED = "NOT_SELECTED"
+        private const val FOLDER_STATE_VALID = "VALID"
+        private const val FOLDER_STATE_VALID_TRANSIENT = "VALID_TRANSIENT"
+        private const val FOLDER_STATE_REVOKED = "REVOKED"
+        private const val FOLDER_STATE_INVALID = "INVALID"
+        private const val MAX_FOLDER_SCAN_DEPTH = 4
+        private const val MAX_FOLDER_SCAN_NODES = 4000
         private const val MAX_RECORDING_BYTES = 25L * 1024 * 1024
         private const val MIN_RECORDING_BYTES = 1024L
         private const val RECENT_WINDOW_DAYS = 30
@@ -77,6 +100,410 @@ class MobileCallRecordingManager(
             "HONOR" to listOf("com.hihonor.soundrecorder"),
             "GOOGLE" to listOf("com.google.android.soundrecorder"),
         )
+
+        private fun sharedPrefs(context: Context) =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+        private fun safeDecode(value: String): String {
+            return try {
+                Uri.decode(value)
+            } catch (_: Exception) {
+                value
+            }
+        }
+
+        private fun normalizedTreePath(uri: Uri): String {
+            val raw = uri.encodedPath ?: uri.path ?: ""
+            return safeDecode(raw).trimEnd('/').lowercase()
+        }
+
+        /**
+         * Tolerant comparison of two SAF tree URIs. Providers differ in
+         * trailing slashes, percent-encoding and scheme/authority casing, so
+         * exact string equality can wrongly discard a still-valid persisted
+         * folder grant after a restart or OEM update.
+         */
+        private fun sameTreeUri(a: Uri, b: Uri): Boolean {
+            if (a.scheme?.lowercase() != b.scheme?.lowercase()) return false
+            if (a.authority?.lowercase() != b.authority?.lowercase()) return false
+            if (normalizedTreePath(a) != normalizedTreePath(b)) return false
+            val treeA = try {
+                DocumentsContract.getTreeDocumentId(a)
+            } catch (_: Exception) {
+                null
+            }
+            val treeB = try {
+                DocumentsContract.getTreeDocumentId(b)
+            } catch (_: Exception) {
+                null
+            }
+            if (treeA != null && treeB != null) {
+                return safeDecode(treeA).trimEnd('/').lowercase() ==
+                    safeDecode(treeB).trimEnd('/').lowercase()
+            }
+            return true
+        }
+
+        private fun hasPersistedReadPermission(context: Context, uri: Uri): Boolean {
+            return try {
+                context.contentResolver.persistedUriPermissions.any { permission ->
+                    permission.isReadPermission && sameTreeUri(permission.uri, uri)
+                }
+            } catch (error: Exception) {
+                Log.w(
+                    TAG,
+                    "Could not inspect persisted folder permissions: ${error.message}",
+                )
+                false
+            }
+        }
+
+        private fun releasePersistedGrant(context: Context, uri: Uri) {
+            try {
+                val resolver = context.contentResolver
+                val flags = resolver.persistedUriPermissions
+                    .filter { sameTreeUri(it.uri, uri) }
+                    .fold(0) { accumulated, permission ->
+                        var next = accumulated
+                        if (permission.isReadPermission) {
+                            next = next or Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        }
+                        if (permission.isWritePermission) {
+                            next = next or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        }
+                        next
+                    }
+                if (flags != 0) {
+                    resolver.releasePersistableUriPermission(uri, flags)
+                } else {
+                    try {
+                        resolver.releasePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    } catch (_: Exception) {
+                        // The provider may already have revoked access.
+                    }
+                }
+            } catch (error: Exception) {
+                Log.w(
+                    TAG,
+                    "Could not release previous folder permission: ${error.message}",
+                )
+            }
+        }
+
+        /**
+         * Directly queries the tree root to prove the grant actually still
+         * works, instead of trusting a URI string comparison alone.
+         */
+        private fun probeTreeAccess(context: Context, uri: Uri): Boolean {
+            return try {
+                val documentId = DocumentsContract.getTreeDocumentId(uri)
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    uri,
+                    documentId,
+                )
+                context.contentResolver.query(
+                    childrenUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                    null,
+                    null,
+                    null,
+                )?.use { true } ?: false
+            } catch (error: Exception) {
+                Log.w(
+                    TAG,
+                    "Recordings folder access probe failed for $uri: ${error.message}",
+                )
+                false
+            }
+        }
+
+        private fun folderDisplayName(
+            context: Context,
+            uri: Uri,
+            preferred: String? = null,
+        ): String {
+            if (!preferred.isNullOrBlank()) return preferred
+            try {
+                val documentId = DocumentsContract.getTreeDocumentId(uri)
+                val documentUri = DocumentsContract.buildDocumentUriUsingTree(
+                    uri,
+                    documentId,
+                )
+                context.contentResolver.query(
+                    documentUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val index = cursor.getColumnIndex(
+                            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        )
+                        if (index >= 0) {
+                            cursor.getString(index)
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { return it }
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                Log.d(TAG, "Could not query folder display name: ${error.message}")
+            }
+            val decoded = safeDecode(uri.lastPathSegment ?: "")
+            return decoded
+                .substringAfterLast(':')
+                .substringAfterLast('/')
+                .takeIf { it.isNotBlank() }
+                ?: "Selected folder"
+        }
+
+        private fun logFolderStateTransition(
+            prefs: android.content.SharedPreferences,
+            state: String,
+            persistedGrant: Boolean,
+            probeSucceeded: Boolean,
+            error: String?,
+            uri: String?,
+        ) {
+            val previous = prefs.getString(KEY_RECORDINGS_FOLDER_LAST_STATE, null)
+            if (previous == state) return
+            Log.i(
+                TAG,
+                "Recordings folder state: ${previous ?: "UNKNOWN"} -> $state " +
+                    "(persisted=$persistedGrant probe=$probeSucceeded " +
+                    "uri=${uri ?: "-"} error=${error ?: "-"})",
+            )
+            prefs.edit().putString(KEY_RECORDINGS_FOLDER_LAST_STATE, state).apply()
+        }
+
+        private fun inspectFolderAccess(context: Context): FolderAccess {
+            val prefs = sharedPrefs(context)
+            val raw = prefs.getString(KEY_RECORDINGS_FOLDER_URI, null)
+                ?.trim()
+                .orEmpty()
+            val selectedAt = prefs.getLong(KEY_RECORDINGS_FOLDER_SELECTED_AT, 0L)
+            val savedName = prefs.getString(KEY_RECORDINGS_FOLDER_NAME, null)
+                ?.takeIf { it.isNotBlank() }
+            if (raw.isEmpty()) {
+                logFolderStateTransition(
+                    prefs,
+                    FOLDER_STATE_NOT_SELECTED,
+                    persistedGrant = false,
+                    probeSucceeded = false,
+                    error = null,
+                    uri = null,
+                )
+                return FolderAccess(
+                    state = FOLDER_STATE_NOT_SELECTED,
+                    uri = null,
+                    storedUri = null,
+                    name = null,
+                    persistedGrant = false,
+                    probeSucceeded = false,
+                    error = null,
+                    selectedAt = 0L,
+                )
+            }
+            val uri = try {
+                Uri.parse(raw)
+            } catch (_: Exception) {
+                val error = "Saved folder URI is invalid."
+                logFolderStateTransition(
+                    prefs,
+                    FOLDER_STATE_INVALID,
+                    persistedGrant = false,
+                    probeSucceeded = false,
+                    error = error,
+                    uri = raw,
+                )
+                return FolderAccess(
+                    state = FOLDER_STATE_INVALID,
+                    uri = null,
+                    storedUri = raw,
+                    name = savedName,
+                    persistedGrant = false,
+                    probeSucceeded = false,
+                    error = error,
+                    selectedAt = selectedAt,
+                )
+            }
+            val persisted = hasPersistedReadPermission(context, uri)
+            val probe = probeTreeAccess(context, uri)
+            val name = savedName ?: folderDisplayName(context, uri, null)
+            val state: String
+            val error: String?
+            when {
+                probe -> {
+                    state = if (persisted) {
+                        FOLDER_STATE_VALID
+                    } else {
+                        FOLDER_STATE_VALID_TRANSIENT
+                    }
+                    error = null
+                }
+                !persisted -> {
+                    state = FOLDER_STATE_REVOKED
+                    error =
+                        "Android revoked access to the recordings folder. " +
+                            "Choose the folder again once."
+                }
+                else -> {
+                    state = FOLDER_STATE_INVALID
+                    error =
+                        "The recordings folder is no longer readable. " +
+                            "Choose the folder again once."
+                }
+            }
+            logFolderStateTransition(
+                prefs,
+                state,
+                persistedGrant = persisted,
+                probeSucceeded = probe,
+                error = error,
+                uri = raw,
+            )
+            return FolderAccess(
+                state = state,
+                uri = uri,
+                storedUri = raw,
+                name = name,
+                persistedGrant = persisted,
+                probeSucceeded = probe,
+                error = error,
+                selectedAt = selectedAt,
+            )
+        }
+
+        fun folderStateCode(context: Context): String =
+            inspectFolderAccess(context).state
+
+        fun folderAccessSummary(context: Context): String {
+            val access = inspectFolderAccess(context)
+            return "state=${access.state} configured=${access.storedUri != null} " +
+                "persistedGrant=${access.persistedGrant} " +
+                "probe=${access.probeSucceeded} " +
+                "batteryOptimizationIgnored=" +
+                "${isIgnoringBatteryOptimizations(context)}"
+        }
+
+        fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+            return try {
+                val power = context.getSystemService(
+                    Context.POWER_SERVICE,
+                ) as? PowerManager
+                power?.isIgnoringBatteryOptimizations(context.packageName) == true
+            } catch (_: Exception) {
+                // Do not nag when an OEM hides the battery state.
+                true
+            }
+        }
+
+        private fun oemBackgroundHint(family: String): String {
+            return when (family) {
+                "SAMSUNG" ->
+                    "On Samsung One UI open Settings -> Battery -> Background " +
+                        "usage limits and add WACRM to Never sleeping apps; also " +
+                        "allow background activity for WACRM."
+                "XIAOMI" ->
+                    "On Xiaomi/Redmi/POCO open Settings -> Apps -> Manage apps " +
+                        "-> WACRM, set Battery saver to No restrictions, and " +
+                        "enable Autostart."
+                "VIVO" ->
+                    "On Vivo open Settings -> Battery -> Background power " +
+                        "consumption management -> WACRM and allow background " +
+                        "power consumption; enable Autostart."
+                "OPPO", "REALME", "ONEPLUS" ->
+                    "On ColorOS/OxygenOS open Settings -> Battery -> App battery " +
+                        "management -> WACRM and allow background activity; " +
+                        "enable Auto launch."
+                "HUAWEI", "HONOR" ->
+                    "On Huawei/Honor open Settings -> Battery -> Launch -> WACRM " +
+                        "and allow automatic management or all background activity."
+                else ->
+                    "Open Android Settings -> Apps -> WACRM -> Battery and allow " +
+                        "unrestricted background activity."
+            }
+        }
+
+        private fun backgroundRestrictionGuidance(
+            family: String,
+            ignoringBatteryOptimizations: Boolean,
+        ): String {
+            val hint = oemBackgroundHint(family)
+            return if (ignoringBatteryOptimizations) {
+                "Battery optimization is already disabled for WACRM. If " +
+                    "background sync is still delayed, check the manufacturer " +
+                    "setting: $hint"
+            } else {
+                "Battery optimization is active for WACRM and can delay automatic " +
+                    "recording uploads. Tap Battery settings and allow unrestricted " +
+                    "background usage. $hint"
+            }
+        }
+
+        /**
+         * Persists the outcome of the last WorkManager pass so the diagnostics
+         * sheet can show whether background sync actually ran and whether the
+         * recordings folder was accessible.
+         */
+        fun recordBackgroundSyncResult(
+            context: Context,
+            success: Boolean,
+            retry: Boolean,
+            error: String?,
+            synced: Int,
+            recordingsPending: Int,
+            folderState: String?,
+        ) {
+            try {
+                val prefs = sharedPrefs(context)
+                val committed = prefs.edit()
+                    .putLong(KEY_LAST_BG_AT, System.currentTimeMillis())
+                    .putBoolean(KEY_LAST_BG_SUCCESS, success)
+                    .putBoolean(KEY_LAST_BG_RETRY, retry)
+                    .putString(KEY_LAST_BG_ERROR, error)
+                    .putInt(KEY_LAST_BG_SYNCED, synced)
+                    .putInt(KEY_LAST_BG_RECORDINGS_PENDING, recordingsPending)
+                    .putString(KEY_LAST_BG_FOLDER_STATE, folderState)
+                    .commit()
+                Log.i(
+                    TAG,
+                    "Background sync result persisted (commit=$committed): " +
+                        "success=$success retry=$retry synced=$synced " +
+                        "recordingsPending=$recordingsPending " +
+                        "folderState=${folderState ?: "-"} " +
+                        "error=${error ?: "-"}",
+                )
+            } catch (error: Exception) {
+                Log.w(
+                    TAG,
+                    "Could not persist background sync result: ${error.message}",
+                )
+            }
+        }
+    }
+
+    private data class FolderAccess(
+        val state: String,
+        val uri: Uri?,
+        val storedUri: String?,
+        val name: String?,
+        val persistedGrant: Boolean,
+        val probeSucceeded: Boolean,
+        val error: String?,
+        val selectedAt: Long,
+    ) {
+        val accessible: Boolean
+            get() = state == FOLDER_STATE_VALID ||
+                state == FOLDER_STATE_VALID_TRANSIENT
+        val needsReselection: Boolean
+            get() = state == FOLDER_STATE_REVOKED ||
+                state == FOLDER_STATE_INVALID
     }
 
     private val channel = MethodChannel(messenger, CHANNEL)
@@ -370,8 +797,13 @@ class MobileCallRecordingManager(
     private fun buildCapability(): Map<String, Any?> {
         val family = oemFamily()
         val audioPermission = hasAudioPermission()
-        val folderUri = recordingsFolderUri()
-        val folderName = folderUri?.let { recordingsFolderName(it) }
+        val folderAccess = inspectFolderAccess(context)
+        val folderUri = if (folderAccess.accessible) folderAccess.uri else null
+        val folderName = if (folderAccess.storedUri != null) {
+            folderAccess.name
+        } else {
+            null
+        }
         val dialerPackage = defaultDialerPackage()
         val googlePhoneDefault = isGooglePhonePackage(dialerPackage)
         val googlePhoneInstalled = googlePhoneDefault ||
@@ -386,7 +818,11 @@ class MobileCallRecordingManager(
         val folderRows = folderUri?.let { treeUri ->
             try {
                 listFolderAudioRows(treeUri, sinceSec, nowSec + 60L, limit = 50)
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w(
+                    TAG,
+                    "Could not scan recordings folder for capability: ${error.message}",
+                )
                 emptyList()
             }
         } ?: emptyList()
@@ -420,7 +856,8 @@ class MobileCallRecordingManager(
         // a matching recording exists is decided per call by the strict matcher.
         // Google Phone is excluded because its recordings live in app-private
         // storage that no ordinary app can read, even with audio permission.
-        val automaticSync = !googlePhoneDefault && (audioPermission || folderUri != null)
+        val automaticSync = !googlePhoneDefault &&
+            (audioPermission || folderAccess.accessible)
         val recorderPackages = installedRecorderPackages()
         val oemRecordingMayExist = family in setOf(
             "SAMSUNG", "VIVO", "OPPO", "REALME", "ONEPLUS", "XIAOMI", "HUAWEI",
@@ -428,17 +865,35 @@ class MobileCallRecordingManager(
         )
         val capability = when {
             audioPermission -> "AUTOMATIC_MEDIASTORE"
-            folderUri != null -> "AUTOMATIC_FOLDER"
+            folderAccess.accessible -> "AUTOMATIC_FOLDER"
             else -> "MANUAL_IMPORT_ONLY"
         }
         val compatibilityStatus = when {
             googlePhoneDefault -> STATUS_GOOGLE_PHONE_RESTRICTED
-            !audioPermission && folderUri == null ->
+            !audioPermission && !folderAccess.accessible ->
                 STATUS_AUTOMATIC_RECORDING_NOT_SUPPORTED
             detectedRecordingCount > 0 -> STATUS_RECORDING_DETECTED
             else -> STATUS_AUTOMATIC_RECORDING_SUPPORTED
         }
         val folderSuggestions = recordingFolderSuggestions(family)
+        val ignoringBatteryOptimizations =
+            isIgnoringBatteryOptimizations(context)
+        val restrictionGuidance = backgroundRestrictionGuidance(
+            family,
+            ignoringBatteryOptimizations,
+        )
+        val lastBackgroundSyncAt = prefs.getLong(KEY_LAST_BG_AT, 0L)
+        val lastBackgroundSyncSuccess =
+            prefs.getBoolean(KEY_LAST_BG_SUCCESS, false)
+        val lastBackgroundSyncRetry =
+            prefs.getBoolean(KEY_LAST_BG_RETRY, false)
+        val lastBackgroundSyncError =
+            prefs.getString(KEY_LAST_BG_ERROR, null)
+        val lastBackgroundSyncSynced = prefs.getInt(KEY_LAST_BG_SYNCED, 0)
+        val lastBackgroundSyncRecordingsPending =
+            prefs.getInt(KEY_LAST_BG_RECORDINGS_PENDING, 0)
+        val lastBackgroundSyncFolderState =
+            prefs.getString(KEY_LAST_BG_FOLDER_STATE, null)
         val notes = buildList {
             add(
                 "Android has no public API that lets a third-party app record " +
@@ -461,16 +916,37 @@ class MobileCallRecordingManager(
                         "private directory."
                 )
             }
-            if (folderUri != null) {
+            if (folderAccess.accessible) {
                 add(
                     "Recordings folder access is authorised for \"" +
                         (folderName ?: "Selected folder") +
                         "\". WACRM also scans this folder for matching call audio."
                 )
+                if (!folderAccess.persistedGrant) {
+                    add(
+                        "Android did not persist folder access across restarts. " +
+                            "If access is lost after restarting the phone, choose " +
+                            "the recordings folder again once."
+                    )
+                }
                 if (!audioPermission) {
                     add(
                         "Android audio media access is not granted, so only the " +
                             "selected recordings folder is scanned."
+                    )
+                }
+            } else if (folderAccess.needsReselection) {
+                add(
+                    "The previously selected recordings folder \"" +
+                        (folderName ?: "Selected folder") +
+                        "\" is no longer accessible. " +
+                        (folderAccess.error ?: "Choose the folder again once.") +
+                        " Automatic uploads resume after you re-select it once."
+                )
+                if (!audioPermission) {
+                    add(
+                        "Android audio media access is not granted, so only a " +
+                            "valid recordings folder can be scanned."
                     )
                 }
             } else if (!audioPermission) {
@@ -480,8 +956,8 @@ class MobileCallRecordingManager(
                         "or use the system file picker."
                 )
             }
-            if (audioPermission && readableRows.isEmpty() && folderUri == null &&
-                !googlePhoneDefault
+            if (audioPermission && readableRows.isEmpty() &&
+                !folderAccess.accessible && !googlePhoneDefault
             ) {
                 add(
                     "No recent readable MediaStore recordings were found. If the " +
@@ -489,6 +965,9 @@ class MobileCallRecordingManager(
                         "Android media scan; choose the recorder folder or use " +
                         "Choose a file instead."
                 )
+            }
+            if (!ignoringBatteryOptimizations) {
+                add("Background sync reliability: $restrictionGuidance")
             }
             if (family == "SAMSUNG") {
                 add(
@@ -556,8 +1035,24 @@ class MobileCallRecordingManager(
             },
             "recordingCapability" to capability,
             "automaticSyncSupported" to automaticSync,
-            "recordingsFolderConfigured" to (folderUri != null),
+            "recordingsFolderConfigured" to (folderAccess.storedUri != null),
             "recordingsFolderName" to folderName,
+            "recordingsFolderPermissionState" to folderAccess.state,
+            "recordingsFolderPersisted" to folderAccess.persistedGrant,
+            "recordingsFolderAccessible" to folderAccess.accessible,
+            "recordingsFolderNeedsReselection" to folderAccess.needsReselection,
+            "recordingsFolderError" to folderAccess.error,
+            "recordingsFolderSelectedAt" to folderAccess.selectedAt,
+            "batteryOptimizationIgnored" to ignoringBatteryOptimizations,
+            "backgroundRestrictionGuidance" to restrictionGuidance,
+            "lastBackgroundSyncAt" to lastBackgroundSyncAt,
+            "lastBackgroundSyncSuccess" to lastBackgroundSyncSuccess,
+            "lastBackgroundSyncRetry" to lastBackgroundSyncRetry,
+            "lastBackgroundSyncError" to lastBackgroundSyncError,
+            "lastBackgroundSyncSynced" to lastBackgroundSyncSynced,
+            "lastBackgroundSyncRecordingsPending" to
+                lastBackgroundSyncRecordingsPending,
+            "lastBackgroundSyncFolderState" to lastBackgroundSyncFolderState,
             "manualImportSupported" to true,
             "mediaStoreRecordingCount" to readableRows.size,
             "folderRecordingCount" to folderRows.size,
@@ -674,118 +1169,177 @@ class MobileCallRecordingManager(
         }
         pendingFolderResult = result
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            // All four SAF flags are requested so descendant documents remain
+            // readable after process death/restart on OEM document providers.
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val existing = recordingsFolderUri()
+                if (existing != null) {
+                    try {
+                        putExtra(DocumentsContract.EXTRA_INITIAL_URI, existing)
+                    } catch (_: Exception) {
+                        // The picker still opens at its default location.
+                    }
+                }
+            }
         }
         try {
             host.startActivityForResult(intent, PICK_FOLDER_REQUEST_CODE)
+            Log.i(
+                TAG,
+                "Opened recordings folder picker with persistent " +
+                    "read/write/prefix flags.",
+            )
         } catch (error: Exception) {
             pendingFolderResult = null
+            Log.e(TAG, "Could not open recordings folder picker: ${error.message}")
             result.error("PICKER_UNAVAILABLE", error.message, null)
         }
     }
 
     private fun handleRecordingsFolderResult(resultCode: Int, data: Intent?) {
-        val pending = pendingFolderResult ?: return
+        // The Dart callback may be gone after activity recreation/process death;
+        // the persisted grant and folder metadata must still be saved.
+        val pending = pendingFolderResult
         pendingFolderResult = null
         val uri = data?.data
         if (resultCode != Activity.RESULT_OK || uri == null) {
-            pending.success(mapOf("cancelled" to true))
+            Log.i(
+                TAG,
+                "Recordings folder picker cancelled or returned no URI " +
+                    "(resultCode=$resultCode).",
+            )
+            pending?.success(mapOf("cancelled" to true))
             return
         }
-        try {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        val returnedFlags = data.flags
+        val readFlag = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val writeFlag = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        var takeFlags = returnedFlags and (readFlag or writeFlag)
+        if (takeFlags == 0) takeFlags = readFlag
+        Log.i(
+            TAG,
+            "Folder picker result: uri=$uri returnedFlags=" +
+                "0x${Integer.toHexString(returnedFlags)} takeFlags=" +
+                "0x${Integer.toHexString(takeFlags)}",
+        )
+        var persistError: Exception? = null
+        fun tryTakePersistable(flags: Int): Boolean {
+            return try {
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+                true
+            } catch (error: Exception) {
+                persistError = error
+                false
+            }
+        }
+        var persisted = tryTakePersistable(takeFlags)
+        if (!persisted && takeFlags != readFlag) {
+            Log.w(
+                TAG,
+                "Persisting folder grant with flags " +
+                    "0x${Integer.toHexString(takeFlags)} failed " +
+                    "(${persistError?.message}); retrying read-only.",
             )
-        } catch (error: Exception) {
-            pending.error(
-                "FOLDER_ACCESS_FAILED",
-                error.message ?: "Android did not grant access to this folder.",
+            persisted = tryTakePersistable(readFlag)
+        }
+        val probe = probeTreeAccess(context, uri)
+        if (!probe) {
+            val message = persistError?.message
+                ?: "Android did not grant access to this folder."
+            Log.e(
+                TAG,
+                "Folder selection failed: persisted=$persisted probe=false " +
+                    "error=$message",
+            )
+            if (persisted) releasePersistedGrant(context, uri)
+            pending?.error("FOLDER_ACCESS_FAILED", message, null)
+            return
+        }
+        if (!persisted) {
+            Log.w(
+                TAG,
+                "Folder access works for this session but Android did not " +
+                    "persist it: ${persistError?.message ?: "unknown reason"}",
+            )
+        }
+        val name = folderDisplayName(context, uri, null)
+        val previousRaw = prefs.getString(KEY_RECORDINGS_FOLDER_URI, null)
+        val committed = prefs.edit()
+            .putString(KEY_RECORDINGS_FOLDER_URI, uri.toString())
+            .putString(KEY_RECORDINGS_FOLDER_NAME, name)
+            .putLong(KEY_RECORDINGS_FOLDER_SELECTED_AT, System.currentTimeMillis())
+            .commit()
+        if (!committed) {
+            Log.e(TAG, "Failed to save recordings folder metadata synchronously.")
+            if (persisted) releasePersistedGrant(context, uri)
+            pending?.error(
+                "FOLDER_SAVE_FAILED",
+                "The folder selection could not be saved on this device.",
                 null,
             )
             return
         }
-        prefs.edit().putString(KEY_RECORDINGS_FOLDER_URI, uri.toString()).apply()
-        pending.success(
-            mapOf(
-                "cancelled" to false,
-                "folderName" to recordingsFolderName(uri),
-                "uri" to uri.toString(),
-            ),
+        if (!previousRaw.isNullOrBlank()) {
+            try {
+                val previous = Uri.parse(previousRaw)
+                if (!sameTreeUri(previous, uri)) {
+                    releasePersistedGrant(context, previous)
+                    Log.i(TAG, "Released previous recordings folder grant.")
+                }
+            } catch (_: Exception) {
+                // The old URI was malformed; nothing to release.
+            }
+        }
+        Log.i(
+            TAG,
+            "Recordings folder saved: name=$name persisted=$persisted " +
+                "probe=$probe commit=true",
         )
+        val access = inspectFolderAccess(context)
+        val payload = mapOf(
+            "cancelled" to false,
+            "folderName" to (access.name ?: name),
+            "uri" to uri.toString(),
+            "persisted" to persisted,
+            "permissionState" to access.state,
+        )
+        if (pending != null) {
+            pending.success(payload)
+        } else {
+            Log.i(
+                TAG,
+                "Recordings folder saved without a pending Dart callback " +
+                    "(activity was recreated).",
+            )
+        }
     }
 
     private fun recordingsFolderUri(): Uri? {
-        val raw = prefs.getString(KEY_RECORDINGS_FOLDER_URI, null) ?: return null
-        val uri = try {
-            Uri.parse(raw)
-        } catch (_: Exception) {
-            return null
-        }
-        return if (hasFolderReadPermission(uri)) uri else null
-    }
-
-    private fun hasFolderReadPermission(uri: Uri): Boolean {
-        return try {
-            context.contentResolver.persistedUriPermissions.any { permission ->
-                permission.isReadPermission && (
-                    permission.uri == uri ||
-                        permission.uri.toString().trimEnd('/') ==
-                        uri.toString().trimEnd('/')
-                    )
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun recordingsFolderName(uri: Uri): String {
-        try {
-            val documentId = DocumentsContract.getTreeDocumentId(uri)
-            val documentUri = DocumentsContract.buildDocumentUriUsingTree(uri, documentId)
-            context.contentResolver.query(
-                documentUri,
-                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val index = cursor.getColumnIndex(
-                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    )
-                    if (index >= 0) {
-                        cursor.getString(index)
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { return it }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            // Fall back to the tree URI's last segment.
-        }
-        return uri.lastPathSegment
-            ?.substringAfterLast(':')
-            ?.substringAfterLast('/')
-            ?.takeIf { it.isNotBlank() }
-            ?: "Selected folder"
+        val access = inspectFolderAccess(context)
+        return if (access.accessible) access.uri else null
     }
 
     private fun clearRecordingsFolder(): Boolean {
         val raw = prefs.getString(KEY_RECORDINGS_FOLDER_URI, null)
-        if (raw != null) {
+        if (!raw.isNullOrBlank()) {
             try {
-                context.contentResolver.releasePersistableUriPermission(
-                    Uri.parse(raw),
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
+                releasePersistedGrant(context, Uri.parse(raw))
             } catch (_: Exception) {
                 // The provider may already have revoked access.
             }
         }
-        prefs.edit().remove(KEY_RECORDINGS_FOLDER_URI).apply()
-        return true
+        val committed = prefs.edit()
+            .remove(KEY_RECORDINGS_FOLDER_URI)
+            .remove(KEY_RECORDINGS_FOLDER_NAME)
+            .remove(KEY_RECORDINGS_FOLDER_SELECTED_AT)
+            .remove(KEY_RECORDINGS_FOLDER_LAST_STATE)
+            .commit()
+        Log.i(TAG, "Cleared recordings folder (commit=$committed).")
+        return committed
     }
 
     private data class FolderAudioRow(
@@ -797,21 +1351,25 @@ class MobileCallRecordingManager(
     )
 
     /**
-     * Lists audio files from the employee-selected tree. It looks at the tree's
-     * direct children and one level of subfolders, which covers layouts such as
-     * Recordings/Call, Recordings/Record/Call, Record/CallRecord and
-     * MIUI/sound_recorder/call_rec.
+     * Lists audio files from the employee-selected tree. It scans up to
+     * [MAX_FOLDER_SCAN_DEPTH] folder levels (capped at [MAX_FOLDER_SCAN_NODES]
+     * nodes), covering layouts such as Recordings/Call, Recordings/Record/Call,
+     * Record/CallRecord and MIUI/sound_recorder/call_rec even when the employee
+     * selects a parent folder.
      */
     private fun listFolderAudioRows(
         treeUri: Uri,
         sinceSec: Long,
         untilSec: Long,
         limit: Int = 200,
+        includeUnknownModified: Boolean = false,
     ): List<FolderAudioRow> {
         val rows = mutableListOf<FolderAudioRow>()
         val seen = mutableSetOf<String>()
+        var visitedNodes = 0
+        var queryErrors = 0
         fun visit(parentUri: Uri, documentId: String, depth: Int) {
-            if (rows.size >= limit) return
+            if (rows.size >= limit || visitedNodes >= MAX_FOLDER_SCAN_NODES) return
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
                 parentUri,
                 documentId,
@@ -846,6 +1404,8 @@ class MobileCallRecordingManager(
                         DocumentsContract.Document.COLUMN_SIZE,
                     )
                     while (cursor.moveToNext() && rows.size < limit) {
+                        if (visitedNodes >= MAX_FOLDER_SCAN_NODES) break
+                        visitedNodes += 1
                         if (idIndex < 0) continue
                         val documentIdValue = cursor.getString(idIndex).orEmpty()
                         if (documentIdValue.isBlank() || !seen.add(documentIdValue)) {
@@ -889,9 +1449,12 @@ class MobileCallRecordingManager(
                         } else {
                             0L
                         }
-                        if (modifiedMs <= 0L) continue
-                        val modifiedSec = modifiedMs / 1000L
-                        if (modifiedSec < sinceSec || modifiedSec > untilSec) {
+                        if (modifiedMs > 0L) {
+                            val modifiedSec = modifiedMs / 1000L
+                            if (modifiedSec < sinceSec || modifiedSec > untilSec) {
+                                continue
+                            }
+                        } else if (!includeUnknownModified) {
                             continue
                         }
                         rows.add(
@@ -908,15 +1471,31 @@ class MobileCallRecordingManager(
                         )
                     }
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                queryErrors += 1
                 // A provider can deny one branch; keep scanning the rest.
+                Log.w(
+                    TAG,
+                    "Folder scan query failed for document $documentId: " +
+                        "${error.message}",
+                )
             }
         }
         try {
-            visit(treeUri, DocumentsContract.getTreeDocumentId(treeUri), 1)
-        } catch (_: Exception) {
-            // The persisted tree is no longer usable.
+            visit(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri),
+                MAX_FOLDER_SCAN_DEPTH,
+            )
+        } catch (error: Exception) {
+            Log.w(TAG, "Folder scan failed for $treeUri: ${error.message}")
         }
+        Log.d(
+            TAG,
+            "Folder scan found ${rows.size} audio row(s) " +
+                "(visited=$visitedNodes errors=$queryErrors " +
+                "maxDepth=$MAX_FOLDER_SCAN_DEPTH limit=$limit).",
+        )
         return rows
     }
 
@@ -931,7 +1510,18 @@ class MobileCallRecordingManager(
         endedAt: Long,
         durationSeconds: Int,
     ): Map<String, Any?>? {
-        val treeUri = recordingsFolderUri() ?: return null
+        val treeUri = recordingsFolderUri()
+        if (treeUri == null) {
+            val access = inspectFolderAccess(context)
+            if (access.storedUri != null) {
+                Log.w(
+                    TAG,
+                    "Folder recording lookup skipped: state=${access.state} " +
+                        "error=${access.error ?: "no access"}",
+                )
+            }
+            return null
+        }
         val callDurationMs = durationSeconds * 1000L
         val callEnd = if (endedAt > 0L) endedAt else startedAt + callDurationMs
         val phoneKey = phone.replace(Regex("[^0-9]"), "").takeLast(10)
@@ -943,6 +1533,7 @@ class MobileCallRecordingManager(
             treeUri,
             minModifiedSec,
             maxModifiedSec,
+            includeUnknownModified = true,
         ).sortedWith(
             compareByDescending<FolderAudioRow> {
                 nameContainsPhone(it.name, phoneKey)
@@ -962,12 +1553,28 @@ class MobileCallRecordingManager(
             val durationDelta = kotlin.math.abs(durationMs - callDurationMs)
             val toleranceMs = if (nameMatches) namedToleranceMs else strictToleranceMs
             if (durationDelta > toleranceMs) continue
-            val timeClose = kotlin.math.abs(row.modifiedMs - callEnd) <= 600_000L
+            val timeClose = row.modifiedMs > 0L &&
+                kotlin.math.abs(row.modifiedMs - callEnd) <= 600_000L
             if (!nameMatches && !(durationDelta <= 5_000L && timeClose)) continue
             candidates.add(row to timeClose)
         }
 
-        val chosen = chooseUniqueCandidate(candidates) ?: return null
+        val chosen = chooseUniqueCandidate(candidates)
+        if (chosen == null) {
+            Log.d(
+                TAG,
+                "Folder lookup found no unique match " +
+                    "(scanned=${ordered.size} candidates=${candidates.size} " +
+                    "phoneSuffix=${phoneKey.takeLast(4)}).",
+            )
+            return null
+        }
+        Log.i(
+            TAG,
+            "Folder lookup matched ${chosen.name} " +
+                "(modifiedMs=${chosen.modifiedMs} scanned=${ordered.size} " +
+                "candidates=${candidates.size}).",
+        )
         val copied = copyRecordingToStorage(chosen.uri, "FOLDER_MATCH")
         return copied + mapOf(
             "matchedBy" to if (nameContainsPhone(chosen.name, phoneKey)) {
@@ -1000,17 +1607,30 @@ class MobileCallRecordingManager(
                 null
             }
             if (mediaStoreMatch != null) {
+                Log.i(
+                    TAG,
+                    "MediaStore recording matched " +
+                        "(${mediaStoreMatch["matchedBy"]}).",
+                )
                 result.success(mediaStoreMatch)
                 return
             }
             // Some OEMs keep call recordings outside Android's media index.
             // If the employee selected that folder once, use it as a fallback.
-            result.success(
-                findRecordingInFolder(phone, startedAt, endedAt, durationSeconds),
-            )
+            val folderMatch =
+                findRecordingInFolder(phone, startedAt, endedAt, durationSeconds)
+            if (folderMatch == null) {
+                Log.d(
+                    TAG,
+                    "No device recording matched call " +
+                        "(audioPermission=${hasAudioPermission()}).",
+                )
+            }
+            result.success(folderMatch)
         } catch (error: RecordingVerificationException) {
             result.error("VERIFICATION_FAILED", error.message, null)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w(TAG, "Recording lookup failed: ${error.message}")
             result.success(null)
         }
     }
@@ -1208,9 +1828,14 @@ class MobileCallRecordingManager(
             )
         } catch (error: RecordingVerificationException) {
             target.delete()
+            Log.w(TAG, "Recording verification failed for $uri: ${error.message}")
             throw error
         } catch (error: Exception) {
             target.delete()
+            Log.w(
+                TAG,
+                "Recording copy failed for $uri: ${error.message ?: "unknown error"}",
+            )
             throw RecordingVerificationException(
                 "The recording could not be verified: ${error.message ?: "unknown error"}",
             )

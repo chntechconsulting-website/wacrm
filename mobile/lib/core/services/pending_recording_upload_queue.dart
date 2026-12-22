@@ -402,6 +402,7 @@ class PendingRecordingUploadQueue {
     String? status,
     String? detail,
     DateTime? nextAttemptAt,
+    bool countAttempt = true,
   }) async {
     final updated = PendingRecordingUpload(
       key: entry.key,
@@ -426,7 +427,7 @@ class PendingRecordingUploadQueue {
       discoveredAt: entry.discoveredAt,
       lastAttemptAt: DateTime.now().toUtc(),
       nextAttemptAt: nextAttemptAt,
-      attempts: entry.attempts + 1,
+      attempts: countAttempt ? entry.attempts + 1 : entry.attempts,
       lastError: error.toString(),
       lastStatus: status ?? entry.lastStatus,
       lastStatusDetail: detail ?? entry.lastStatusDetail,

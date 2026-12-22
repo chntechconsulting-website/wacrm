@@ -411,7 +411,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                   ),
                 ),
               if (capability.audioPermission ||
-                  capability.recordingsFolderConfigured)
+                  capability.recordingsFolderAccessible)
                 ListTile(
                   leading: const Icon(Icons.manage_search_rounded),
                   title: const Text('Find on this device'),
@@ -420,12 +420,12 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                         ? 'Only files already exported to shared storage or the '
                               'selected folder can be found. Google Phone private '
                               'recordings are not searchable.'
-                        : capability.recordingsFolderConfigured &&
+                        : capability.recordingsFolderAccessible &&
                               capability.audioPermission
                         ? 'Search Android media storage and '
                               '${capability.recordingsFolderName ?? 'your recordings folder'}. '
                               'Only an exact match is attached.'
-                        : capability.recordingsFolderConfigured
+                        : capability.recordingsFolderAccessible
                         ? 'Search ${capability.recordingsFolderName ?? 'your recordings folder'} '
                               'for this call. Only an exact match is attached.'
                         : capability.mediaStoreRecordingCount > 0
@@ -446,6 +446,18 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                   ),
                   onTap: () => Navigator.pop(ctx, 'file'),
                 )
+              else if (capability.recordingsFolderNeedsReselection)
+                ListTile(
+                  leading: const Icon(Icons.folder_off_rounded),
+                  title: const Text('Re-authorize recordings folder'),
+                  subtitle: Text(
+                    capability.recordingsFolderError ??
+                        'Access to '
+                            '${capability.recordingsFolderName ?? 'the recordings folder'} '
+                            'was revoked or is no longer valid. Choose it again once.',
+                  ),
+                  onTap: () => Navigator.pop(ctx, 'folder'),
+                )
               else
                 ListTile(
                   leading: const Icon(Icons.lock_open_rounded),
@@ -459,12 +471,18 @@ class _CallLogsScreenState extends State<CallLogsScreen>
               ListTile(
                 leading: const Icon(Icons.folder_special_rounded),
                 title: Text(
-                  capability.recordingsFolderConfigured
+                  capability.recordingsFolderNeedsReselection
+                      ? 'Re-authorize recordings folder'
+                      : capability.recordingsFolderConfigured
                       ? 'Change recordings folder'
                       : 'Choose recordings folder',
                 ),
                 subtitle: Text(
-                  capability.recordingsFolderConfigured
+                  capability.recordingsFolderNeedsReselection
+                      ? 'Folder access needs re-authorization: '
+                            '${capability.recordingsFolderName ?? 'selected folder'}. '
+                            'Choose it again once.'
+                      : capability.recordingsFolderConfigured
                       ? 'Current: ${capability.recordingsFolderName ?? 'selected folder'}'
                       : 'For phones that save recordings outside Android media storage.',
                 ),
@@ -485,7 +503,11 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                       ? 'Google Phone recordings must be shared from Google '
                             'Phone or chosen with the file picker. WACRM never '
                             'records calls itself.'
-                      : capability.recordingsFolderConfigured
+                      : capability.recordingsFolderNeedsReselection
+                      ? 'The selected folder is no longer accessible. Choose '
+                            'it again once to restore automatic uploads; WACRM '
+                            'never records calls itself.'
+                      : capability.recordingsFolderAccessible
                       ? 'WACRM scans the selected folder for exact matches. '
                             'It never records calls itself.'
                       : capability.mediaStoreRecordingCount == 0 &&
@@ -640,13 +662,22 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Recordings folder set to ${result.folderName}. WACRM will search '
-            'it automatically for new calls.',
+            result.persisted
+                ? 'Recordings folder set to ${result.folderName}. WACRM will '
+                      'search it automatically for new calls.'
+                : 'Recordings folder set to ${result.folderName} for this '
+                      'session only. Android did not persist access; choose the '
+                      'folder again if access is lost after restarting.',
           ),
-          backgroundColor: const Color(0xFF10B981),
+          backgroundColor: result.persisted
+              ? const Color(0xFF10B981)
+              : const Color(0xFFB45309),
         ),
       );
       await AutomaticCallSyncService.scheduleOneOffSync();
+      // Re-authorizing the folder should immediately retry pending calls
+      // instead of waiting for their previous backoff window.
+      await _processPendingRecordings(forceRetry: true);
       return true;
     }
     if (!result.cancelled) {
@@ -799,6 +830,29 @@ class _CallLogsScreenState extends State<CallLogsScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _compatibilityBanner(compatibility),
+              if (capability.recordingsFolderNeedsReselection)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.warningLight,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Recordings folder access needs re-authorization. '
+                    '${capability.recordingsFolderError ?? 'Choose the folder again once.'}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.warning,
+                    ),
+                  ),
+                ),
               _capabilityRow('Device', capability.platformLabel),
               _capabilityRow(
                 'Android',
@@ -828,6 +882,28 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                 capability.recordingsFolderConfigured
                     ? (capability.recordingsFolderName ?? 'Selected')
                     : 'Not selected',
+              ),
+              _capabilityRow(
+                'Folder permission',
+                capability.recordingsFolderPermissionLabel,
+              ),
+              if ((capability.recordingsFolderError ?? '').trim().isNotEmpty)
+                _capabilityRow(
+                  'Folder error',
+                  capability.recordingsFolderError!.trim(),
+                ),
+              _capabilityRow(
+                'Battery optimization',
+                capability.batteryOptimizationStatusLabel,
+              ),
+              if (capability.backgroundRestrictionGuidance.trim().isNotEmpty)
+                _capabilityRow(
+                  'Background limits',
+                  capability.backgroundRestrictionGuidance,
+                ),
+              _capabilityRow(
+                'Last background sync',
+                capability.lastBackgroundSyncLabel,
               ),
               _capabilityRow(
                 'Media folders',
@@ -862,7 +938,9 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                     },
                     icon: const Icon(Icons.folder_special_rounded, size: 18),
                     label: Text(
-                      capability.recordingsFolderConfigured
+                      capability.recordingsFolderNeedsReselection
+                          ? 'Re-authorize folder'
+                          : capability.recordingsFolderConfigured
                           ? 'Change folder'
                           : 'Choose folder',
                     ),
@@ -876,6 +954,15 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                       },
                       icon: const Icon(Icons.folder_off_rounded, size: 18),
                       label: const Text('Remove'),
+                    ),
+                  if (!capability.batteryOptimizationIgnored)
+                    TextButton.icon(
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await MobileSimCallService.openBatteryOptimizationSettings();
+                      },
+                      icon: const Icon(Icons.battery_alert_rounded, size: 18),
+                      label: const Text('Battery settings'),
                     ),
                 ],
               ),
@@ -912,6 +999,21 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                 'googlePhoneStorageRestricted=${capability.googlePhoneStorageRestricted}',
                 'audioPermission=${capability.audioPermission}',
                 'recordingsFolder=${capability.recordingsFolderConfigured ? (capability.recordingsFolderName ?? "selected") : "none"}',
+                'folderPermissionState=${capability.recordingsFolderPermissionState}',
+                'folderPersisted=${capability.recordingsFolderPersisted}',
+                'folderAccessible=${capability.recordingsFolderAccessible}',
+                'folderNeedsReselection=${capability.recordingsFolderNeedsReselection}',
+                'folderError=${capability.recordingsFolderError ?? ""}',
+                'folderSelectedAt=${capability.recordingsFolderSelectedAt}',
+                'batteryOptimizationIgnored=${capability.batteryOptimizationIgnored}',
+                'backgroundGuidance=${capability.backgroundRestrictionGuidance}',
+                'lastBackgroundSyncAt=${capability.lastBackgroundSyncAt}',
+                'lastBackgroundSyncSuccess=${capability.lastBackgroundSyncSuccess}',
+                'lastBackgroundSyncRetry=${capability.lastBackgroundSyncRetry}',
+                'lastBackgroundSyncError=${capability.lastBackgroundSyncError ?? ""}',
+                'lastBackgroundSyncSynced=${capability.lastBackgroundSyncSynced}',
+                'lastBackgroundSyncRecordingsPending=${capability.lastBackgroundSyncRecordingsPending}',
+                'lastBackgroundSyncFolderState=${capability.lastBackgroundSyncFolderState ?? ""}',
                 'capability=${capability.recordingCapability}',
                 'compatibility=${compatibility.code}',
                 'compatibilityLabel=${compatibility.label}',
