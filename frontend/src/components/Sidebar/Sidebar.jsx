@@ -33,6 +33,7 @@ import {
   ChevronsLeft, 
   ChevronsRight,
   Activity,
+  Layers,
   Trash2,
   X,
   CreditCard,
