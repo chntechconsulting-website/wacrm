@@ -427,6 +427,7 @@ const CallLogsPage = () => {
 
   const [callLogs, setCallLogs] = useState([]);
   const [employees, setEmployees] = useState([]);
+  const [employeesLoaded, setEmployeesLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [syncingRecordings, setSyncingRecordings] = useState(false);
@@ -469,26 +470,54 @@ const CallLogsPage = () => {
   const [followupCallLog, setFollowupCallLog] = useState(null);
   const [followupsCallLog, setFollowupsCallLog] = useState(null);
 
-  const callScope = user?.permissions?.calls?.view_scope || (user?.role === 'ADMIN' ? 'company' : (['MANAGER', 'SUPPORT_MANAGER'].includes(user?.role) ? 'team' : 'own'));
-  const canFilterEmployees = user?.role === 'ADMIN' || callScope === 'company' || callScope === 'team' || ['MANAGER', 'SUPPORT_MANAGER'].includes(user?.role);
+  const normalizedRole = String(user?.role || '').trim().toUpperCase();
+  const normalizedDepartment = String(user?.department || '').trim().toUpperCase();
+  const isSupportRole = normalizedRole.startsWith('SUPPORT');
+  // Sales Manager / Sales Lead (including legacy Sales-department MANAGER)
+  // receive their full hierarchy branch from GET /employees. Do not mirror
+  // that traversal client-side: it would drop indirect reports under Leads.
+  const isSalesHierarchyRole = (
+    ['SALES_MANAGER', 'SALES_LEAD'].includes(normalizedRole) &&
+    (!normalizedDepartment || normalizedDepartment === 'SALES')
+  ) || (
+    normalizedRole === 'MANAGER' &&
+    !isSupportRole &&
+    (!normalizedDepartment || normalizedDepartment === 'SALES')
+  );
+  const fallbackCallScope = normalizedRole === 'ADMIN'
+    ? 'company'
+    : (['MANAGER', 'SUPPORT_MANAGER', 'SALES_MANAGER', 'SALES_LEAD'].includes(normalizedRole) ? 'team' : 'own');
+  const callScope = user?.permissions?.calls?.view_scope || fallbackCallScope;
+  const canFilterEmployees = normalizedRole === 'ADMIN' || callScope === 'company' || callScope === 'team' || ['MANAGER', 'SUPPORT_MANAGER', 'SALES_MANAGER', 'SALES_LEAD'].includes(normalizedRole);
   // BD calls are isolated from the default call-log scope. Only admins with an
   // explicit BD grant may opt into that department through the bd_only scope.
-  const canViewBdCalls = user?.role === 'ADMIN' && Boolean(user?.bd_access);
+  const canViewBdCalls = normalizedRole === 'ADMIN' && Boolean(user?.bd_access);
 
   const visibleEmployees = React.useMemo(() => {
-    if (user?.role === 'ADMIN' || callScope === 'company') {
-      return employees;
+    const seen = new Set();
+    const deduped = [];
+    for (const emp of employees || []) {
+      if (!emp || emp.id === null || emp.id === undefined) continue;
+      const key = String(emp.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(emp);
     }
-    if (callScope === 'team' || ['MANAGER', 'SUPPORT_MANAGER'].includes(user?.role)) {
-      return employees.filter(emp => emp.manager_id === user?.employee_id || emp.id === user?.employee_id);
+
+    if (normalizedRole === 'ADMIN' || callScope === 'company' || isSalesHierarchyRole) {
+      return deduped;
+    }
+    if (callScope === 'team' || ['MANAGER', 'SUPPORT_MANAGER'].includes(normalizedRole)) {
+      return deduped.filter(emp => emp.manager_id === user?.employee_id || emp.id === user?.employee_id);
     }
     return [];
-  }, [employees, user, callScope]);
+  }, [employees, user, callScope, normalizedRole, isSalesHierarchyRole]);
 
   const fetchEmployees = async () => {
     try {
       const res = await API.get('/employees/?status_filter=ACTIVE');
-      setEmployees(res.data || []);
+      setEmployees(Array.isArray(res.data) ? res.data : []);
+      setEmployeesLoaded(true);
     } catch (e) {
       console.error('Failed to load employees for filter:', e);
     }
@@ -584,6 +613,7 @@ const CallLogsPage = () => {
     setStartDateFilter('');
     setEndDateFilter('');
     setCurrentPage(1);
+    fetchEmployees();
     try {
       const res = await API.get('/ivr/calls', {
         params: {
@@ -753,7 +783,35 @@ const CallLogsPage = () => {
 
   useEffect(() => {
     fetchEmployees();
-  }, []);
+
+    // Refresh the employee filter roster on focus, tab return, and
+    // periodically so assignment/reassignment changes show up without a
+    // full page reload.
+    const refreshEmployees = () => fetchEmployees();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshEmployees();
+    };
+    window.addEventListener('focus', refreshEmployees);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const employeesTimer = setInterval(refreshEmployees, 60000);
+    return () => {
+      window.removeEventListener('focus', refreshEmployees);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearInterval(employeesTimer);
+    };
+  }, [user?.id]);
+
+  // If a selected employee is reassigned out of the visible hierarchy or
+  // deactivated, drop the stale selection instead of requesting an
+  // unauthorized employee.
+  useEffect(() => {
+    if (!employeesLoaded || !canFilterEmployees || !employeeFilter) return;
+    const stillVisible = visibleEmployees.some(emp => String(emp.id) === String(employeeFilter));
+    if (!stillVisible) {
+      setEmployeeFilter('');
+      setCurrentPage(1);
+    }
+  }, [employeesLoaded, canFilterEmployees, visibleEmployees, employeeFilter]);
 
   // Sync filters if URL search params change
   useEffect(() => {
@@ -1154,7 +1212,7 @@ const CallLogsPage = () => {
                 onChange={(e) => setEmployeeFilter(e.target.value)}
                 className="call-select"
               >
-                <option value="">{user?.role === 'ADMIN' ? 'All Employees' : 'All Team Members'}</option>
+                <option value="">{normalizedRole === 'ADMIN' ? 'All Employees' : 'All Team Members'}</option>
                 {visibleEmployees.map(emp => (
                   <option key={emp.id} value={emp.id}>{emp.name} ({emp.phone || 'Ext ' + emp.id})</option>
                 ))}

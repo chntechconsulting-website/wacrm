@@ -15,15 +15,17 @@ BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from fastapi import HTTPException, Response
+from fastapi import FastAPI, HTTPException, Response
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import models  # noqa: F401 - register every model on Base.metadata
-from database import Base
+from database import Base, get_db
 from models.activity import LeadActivity
 from models.call_log import CallLog
+from models.call_note import CallNote
 from models.customer import Customer
 from models.employee import Employee
 from models.finance import Payment
@@ -31,7 +33,13 @@ from models.followup import Followup
 from models.lead import Lead
 from models.quotation import Quotation
 from models.user import User
+from routers import auth as auth_router
+from routers import call_notes as call_notes_router
+from routers import employees as employees_router
+from routers import followups as followups_router
+from routers import ivr as ivr_router
 from routers.activities import get_activities
+from routers.call_notes import list_call_notes
 from routers.customers import get_customer, list_customers
 from routers.employee_monitoring import get_all_employee_call_records
 from routers.employees import list_employees
@@ -45,6 +53,7 @@ from routers.reports import (
 )
 from routers.sales_lead import sales_lead_team
 from routers.users import build_user_detail, list_users
+from services.auth import build_user_out, hash_password
 from services.permission_service import seed_default_roles_if_needed
 from services.sales_lead_service import get_my_team
 
@@ -106,7 +115,7 @@ class SalesHierarchyScopingTests(unittest.TestCase):
         employee = Employee(
             user_id=user.id,
             name=name or username.replace("_", " ").title(),
-            email=f"{username}@example.test",
+            email=f"{username}@example.com",
             phone=self._next_phone(),
             username=username,
             role=role,
@@ -181,6 +190,17 @@ class SalesHierarchyScopingTests(unittest.TestCase):
         self.db.add(activity)
         self.db.flush()
         return activity
+
+    def _call_note(self, key, call, employee):
+        note = CallNote(
+            call_id=call.id,
+            lead_id=call.lead_id,
+            note=f"Hierarchy call note {key}",
+            created_by=employee.id,
+        )
+        self.db.add(note)
+        self.db.flush()
+        return note
 
     def _followup(
         self,
@@ -571,9 +591,9 @@ class SalesHierarchyScopingTests(unittest.TestCase):
             current_user=user,
         )
 
-    def _listed_employees(self, user):
+    def _listed_employees(self, user, status_filter=None):
         return list_employees(
-            status_filter=None,
+            status_filter=status_filter,
             db=self.db,
             current_user=user,
         )
@@ -651,7 +671,7 @@ class SalesHierarchyScopingTests(unittest.TestCase):
     def _customers(self, user):
         return list_customers(search=None, db=self.db, current_user=user)
 
-    def _followups(self, user):
+    def _followups(self, user, *, call_id=None):
         return list_followups(
             status_filter=None,
             status=None,
@@ -660,7 +680,7 @@ class SalesHierarchyScopingTests(unittest.TestCase):
             date_filter=None,
             search=None,
             lead_id=None,
-            call_id=None,
+            call_id=call_id,
             followup_type=None,
             type_filter=None,
             assigned_to_filter=None,
@@ -902,6 +922,15 @@ class SalesHierarchyScopingTests(unittest.TestCase):
         )
 
     def test_reassignment_refreshes_directories_team_and_scope_immediately(self):
+        # Before reassignment, lead2 can select exec3 while lead1 cannot.
+        self.assertEqual(
+            self._ids(self._call_rows(self.lead2_user, employee_id=self.exec3.id).items),
+            {self.calls["e3"].id},
+        )
+        self._assert_http_error(
+            403, self._call_rows, self.lead1_user, employee_id=self.exec3.id
+        )
+
         # Move exec3 from lead2 to lead1.
         self.exec3.manager_id = self.lead1.id
         self.exec3.reporting_manager_id = self.lead1_user.id
@@ -909,12 +938,19 @@ class SalesHierarchyScopingTests(unittest.TestCase):
         self.db.commit()
 
         self.assertEqual(
-            self._ids(self._listed_employees(self.lead1_user)),
+            self._ids(self._listed_employees(self.lead1_user, status_filter="ACTIVE")),
             self.lead1_ids | {self.exec3.id},
         )
         self.assertNotIn(
             self.exec3.id,
-            self._ids(self._listed_employees(self.lead2_user)),
+            self._ids(self._listed_employees(self.lead2_user, status_filter="ACTIVE")),
+        )
+        self.assertEqual(
+            self._ids(self._call_rows(self.lead1_user, employee_id=self.exec3.id).items),
+            {self.calls["e3"].id},
+        )
+        self._assert_http_error(
+            403, self._call_rows, self.lead2_user, employee_id=self.exec3.id
         )
         self.assertEqual(
             {row.id for row in self._listed_users(self.lead1_user)},
@@ -954,6 +990,21 @@ class SalesHierarchyScopingTests(unittest.TestCase):
             self._ids(self._listed_employees(self.mgr2_user)),
         )
         self.assertIn(self.exec4.id, self._ids(self._listed_employees(self.mgr1_user)))
+        self.assertIn(
+            self.exec4.id,
+            self._ids(self._listed_employees(self.mgr1_user, status_filter="ACTIVE")),
+        )
+        self.assertNotIn(
+            self.exec4.id,
+            self._ids(self._listed_employees(self.mgr2_user, status_filter="ACTIVE")),
+        )
+        self.assertEqual(
+            self._ids(self._call_rows(self.mgr1_user, employee_id=self.exec4.id).items),
+            {self.calls["e4"].id},
+        )
+        self._assert_http_error(
+            403, self._call_rows, self.mgr2_user, employee_id=self.exec4.id
+        )
         self.assertIn(self.leads["e4"].id, self._lead_ids(self.mgr1_user))
         self.assertNotIn(self.leads["e4"].id, self._lead_ids(self.mgr2_user))
         self.assertEqual(self._lead_stats(self.mgr2_user)["allLeads"], 1)
@@ -1365,6 +1416,359 @@ class SalesHierarchyScopingTests(unittest.TestCase):
         self._assert_http_error(
             403, self._monitoring_calls, self.lead1_user, employee_id=self.exec3.id
         )
+
+    def test_call_logs_dropdown_and_selected_employee_calls_notes_followups(self):
+        # Add an INBOUND call for exec3 so a selected employee covers both
+        # incoming and outgoing calls.
+        incoming_e3 = self._call(
+            "e3_in",
+            self.exec3,
+            self.leads["e3"],
+            status="ANSWERED",
+            direction="INBOUND",
+        )
+        self.db.commit()
+
+        # Sales Manager dropdown roster: /employees?status_filter=ACTIVE returns
+        # Sales Leads, direct reports, everyone under each Lead, and active
+        # employees who have no call history. It never leaks another branch or
+        # non-Sales departments.
+        mgr_roster = self._listed_employees(self.mgr1_user, status_filter="ACTIVE")
+        mgr_roster_ids = {emp.id for emp in mgr_roster}
+        self.assertEqual(mgr_roster_ids, self.mgr1_ids)
+        self.assertEqual(len(mgr_roster), len(mgr_roster_ids))
+        self.assertEqual(len({emp.name for emp in mgr_roster}), len(mgr_roster))
+        self.assertEqual(len({emp.phone for emp in mgr_roster}), len(mgr_roster))
+        for key in (
+            "mgr1", "lead1", "lead2", "exec1", "exec2", "exec3",
+            "exec5", "generic_sales",
+        ):
+            self.assertIn(self.emps[key].id, mgr_roster_ids)
+        # exec5/generic_sales/Leads have no call history yet still stay visible.
+        called_employee_ids = {
+            call.employee_id for call in self.calls.values() if call.employee_id
+        }
+        for key in ("mgr1", "lead1", "lead2", "exec5", "generic_sales"):
+            self.assertNotIn(self.emps[key].id, called_employee_ids)
+        for hidden in (
+            self.emps["mgr2"], self.emps["lead3"], self.emps["exec4"],
+            self.emps["support"], self.emps["bd"], self.emps["admin"],
+        ):
+            self.assertNotIn(hidden.id, mgr_roster_ids)
+
+        # Sales Lead dropdown: own profile + employees assigned under them only.
+        lead_roster = self._listed_employees(self.lead1_user, status_filter="ACTIVE")
+        self.assertEqual({emp.id for emp in lead_roster}, self.lead1_ids)
+        self.assertEqual(len(lead_roster), len(self.lead1_ids))
+        self.assertEqual(
+            {emp.id for emp in self._listed_employees(self.mgr2_user, status_filter="ACTIVE")},
+            self.mgr2_ids,
+        )
+        admin_roster_ids = {
+            emp.id for emp in self._listed_employees(self.admin_user, status_filter="ACTIVE")
+        }
+        self.assertTrue(self.sales_all_ids.issubset(admin_roster_ids))
+        self.assertIn(self.support.id, admin_roster_ids)
+        self.assertNotIn(self.bd.id, admin_roster_ids)
+
+        # Login payload used by the frontend carries the team call scope and
+        # authenticated employee id for both Sales accounts.
+        mgr_out = build_user_out(self.mgr1_user, self.db)
+        self.assertEqual(mgr_out.role, "SALES_MANAGER")
+        self.assertEqual(mgr_out.employee_id, self.mgr1.id)
+        self.assertEqual(mgr_out.permissions["calls"]["view_scope"], "team")
+        lead_out = build_user_out(self.lead1_user, self.db)
+        self.assertEqual(lead_out.role, "SALES_LEAD")
+        self.assertEqual(lead_out.employee_id, self.lead1.id)
+        self.assertEqual(lead_out.permissions["calls"]["view_scope"], "team")
+
+        # "All Team Members" includes the whole branch (plus legacy unassigned
+        # INBOUND) and never crosses into mgr2/Support/BD.
+        manager_all = self._ids(self._call_rows(self.mgr1_user).items)
+        self.assertEqual(
+            manager_all,
+            {
+                self.calls["e1"].id,
+                self.calls["e2"].id,
+                self.calls["e3"].id,
+                incoming_e3.id,
+                self.calls["unassigned"].id,
+            },
+        )
+        manager2_all = self._ids(self._call_rows(self.mgr2_user).items)
+        self.assertEqual(
+            manager2_all,
+            {self.calls["e4"].id, self.calls["unassigned"].id},
+        )
+
+        # Selecting an employee returns only that employee's INBOUND/OUTBOUND
+        # calls; employees with no calls return an empty list.
+        self.assertEqual(
+            self._ids(self._call_rows(self.mgr1_user, employee_id=self.exec3.id).items),
+            {self.calls["e3"].id, incoming_e3.id},
+        )
+        self.assertEqual(
+            self._ids(self._call_rows(self.mgr1_user, employee_id=self.exec1.id).items),
+            {self.calls["e1"].id},
+        )
+        self.assertEqual(
+            self._ids(self._call_rows(self.mgr1_user, employee_id=self.exec2.id).items),
+            {self.calls["e2"].id},
+        )
+        for key in ("mgr1", "lead1", "exec5", "generic_sales"):
+            self.assertEqual(
+                self._ids(
+                    self._call_rows(
+                        self.mgr1_user, employee_id=self.emps[key].id
+                    ).items
+                ),
+                set(),
+            )
+        self._assert_http_error(
+            403, self._call_rows, self.mgr1_user, employee_id=self.exec4.id
+        )
+
+        # Sales Lead "All Team Members" and employee selection stay inside the
+        # Lead branch; selecting an out-of-branch employee is rejected.
+        lead_all = self._ids(self._call_rows(self.lead1_user).items)
+        self.assertTrue({self.calls["e1"].id, self.calls["e2"].id}.issubset(lead_all))
+        self.assertTrue(
+            {
+                self.calls["e3"].id,
+                incoming_e3.id,
+                self.calls["e4"].id,
+                self.calls["support"].id,
+            }.isdisjoint(lead_all)
+        )
+        self.assertEqual(
+            self._ids(self._call_rows(self.lead1_user, employee_id=self.exec1.id).items),
+            {self.calls["e1"].id},
+        )
+        self.assertEqual(
+            self._ids(self._call_rows(self.lead1_user, employee_id=self.lead1.id).items),
+            set(),
+        )
+        self._assert_http_error(
+            403, self._call_rows, self.lead1_user, employee_id=self.exec3.id
+        )
+
+        # Selected call details, notes, and follow-ups follow the same branch.
+        detail = get_call_log_details(
+            call_id=str(incoming_e3.id),
+            response=Response(),
+            db=self.db,
+            current_user=self.mgr1_user,
+        )
+        self.assertEqual(detail.id, incoming_e3.id)
+        self.assertEqual(detail.call_direction, "INBOUND")
+        self._assert_http_error(
+            403,
+            get_call_log_details,
+            call_id=str(incoming_e3.id),
+            response=Response(),
+            db=self.db,
+            current_user=self.lead1_user,
+        )
+
+        note_e1 = self._call_note("e1", self.calls["e1"], self.exec1)
+        note_e3 = self._call_note("e3", self.calls["e3"], self.exec3)
+        note_in_e3 = self._call_note("e3_in", incoming_e3, self.exec3)
+        e3_followup = self._followup(
+            "e3_call", self.leads["e3"], self.exec3, self.exec3
+        )
+        e3_followup.call_id = self.calls["e3"].id
+        self.followups["e1"].call_id = self.calls["e1"].id
+        self.db.commit()
+
+        self.assertEqual(
+            {row.id for row in list_call_notes(
+                call_id=self.calls["e3"].id, db=self.db, current_user=self.mgr1_user
+            ).items},
+            {note_e3.id},
+        )
+        self.assertEqual(
+            {row.id for row in list_call_notes(
+                call_id=incoming_e3.id, db=self.db, current_user=self.mgr1_user
+            ).items},
+            {note_in_e3.id},
+        )
+        self.assertEqual(
+            {row.id for row in list_call_notes(
+                call_id=self.calls["e1"].id, db=self.db, current_user=self.lead1_user
+            ).items},
+            {note_e1.id},
+        )
+        self._assert_http_error(
+            403,
+            list_call_notes,
+            call_id=self.calls["e3"].id,
+            db=self.db,
+            current_user=self.lead1_user,
+        )
+        self._assert_http_error(
+            403,
+            list_call_notes,
+            call_id=self.calls["e4"].id,
+            db=self.db,
+            current_user=self.mgr1_user,
+        )
+
+        self.assertEqual(
+            self._ids(self._followups(self.mgr1_user, call_id=self.calls["e3"].id)),
+            {e3_followup.id},
+        )
+        self.assertEqual(
+            self._followups(self.lead1_user, call_id=self.calls["e3"].id),
+            [],
+        )
+        self.assertEqual(
+            self._ids(self._followups(self.lead1_user, call_id=self.calls["e1"].id)),
+            {self.followups["e1"].id},
+        )
+
+    def test_http_login_cookie_scopes_call_logs_for_sales_manager_and_lead(self):
+        """Exercise the real login cookie + HTTP endpoints used by Call Logs.
+
+        The UI reads the employee dropdown from GET /employees and calls from
+        GET /ivr/calls. Verify those routes through the real auth router so the
+        JWT cookie, build_user_out payload and hierarchy scope are all covered.
+        """
+        incoming_e3 = self._call(
+            "e3_http_in",
+            self.exec3,
+            self.leads["e3"],
+            status="ANSWERED",
+            direction="INBOUND",
+        )
+        e3_followup = self._followup(
+            "e3_http_call", self.leads["e3"], self.exec3, self.exec3
+        )
+        e3_followup.call_id = self.calls["e3"].id
+        note_e3 = self._call_note("e3_http", self.calls["e3"], self.exec3)
+        password = "SalesHierarchy!2026#Test"
+        self.mgr1_user.hashed_password = hash_password(password)
+        self.lead1_user.hashed_password = hash_password(password)
+        self.db.commit()
+
+        app = FastAPI()
+        app.include_router(auth_router.router, prefix="/api")
+        app.include_router(employees_router.router, prefix="/api")
+        app.include_router(ivr_router.router, prefix="/api")
+        app.include_router(call_notes_router.router, prefix="/api")
+        app.include_router(followups_router.router, prefix="/api")
+
+        def override_get_db():
+            yield self.db
+
+        app.dependency_overrides[get_db] = override_get_db
+
+        with TestClient(app) as client:
+            mgr_login = client.post(
+                "/api/auth/login",
+                json={"username": self.mgr1_user.username, "password": password},
+            )
+            self.assertEqual(mgr_login.status_code, 200, mgr_login.text)
+            cookie = mgr_login.headers.get("set-cookie", "")
+            self.assertIn("crm_token=", cookie)
+            self.assertIn("HttpOnly", cookie)
+            mgr_payload = mgr_login.json()["user"]
+            self.assertEqual(mgr_payload["role"], "SALES_MANAGER")
+            self.assertEqual(mgr_payload["employee_id"], self.mgr1.id)
+            self.assertEqual(mgr_payload["department"], "SALES")
+            self.assertEqual(mgr_payload["permissions"]["calls"]["view_scope"], "team")
+
+            employees_res = client.get("/api/employees/?status_filter=ACTIVE")
+            self.assertEqual(employees_res.status_code, 200, employees_res.text)
+            self.assertEqual(
+                {emp["id"] for emp in employees_res.json()},
+                self.mgr1_ids,
+            )
+
+            calls_res = client.get("/api/ivr/calls")
+            self.assertEqual(calls_res.status_code, 200, calls_res.text)
+            self.assertEqual(
+                {row["id"] for row in calls_res.json()["items"]},
+                {
+                    self.calls["e1"].id,
+                    self.calls["e2"].id,
+                    self.calls["e3"].id,
+                    incoming_e3.id,
+                    self.calls["unassigned"].id,
+                },
+            )
+
+            selected_res = client.get(
+                "/api/ivr/calls", params={"employee_id": self.exec3.id}
+            )
+            self.assertEqual(selected_res.status_code, 200, selected_res.text)
+            self.assertEqual(
+                {row["id"] for row in selected_res.json()["items"]},
+                {self.calls["e3"].id, incoming_e3.id},
+            )
+            cross_branch = client.get(
+                "/api/ivr/calls", params={"employee_id": self.exec4.id}
+            )
+            self.assertEqual(cross_branch.status_code, 403, cross_branch.text)
+
+            notes_res = client.get(f"/api/call-notes/call/{self.calls['e3'].id}")
+            self.assertEqual(notes_res.status_code, 200, notes_res.text)
+            self.assertEqual(
+                {row["id"] for row in notes_res.json()["items"]},
+                {note_e3.id},
+            )
+            followups_res = client.get(
+                "/api/followups/", params={"call_id": self.calls["e3"].id}
+            )
+            self.assertEqual(followups_res.status_code, 200, followups_res.text)
+            self.assertEqual(
+                {row["id"] for row in followups_res.json()},
+                {e3_followup.id},
+            )
+
+            client.post("/api/auth/logout")
+            lead_login = client.post(
+                "/api/auth/login",
+                json={"username": self.lead1_user.username, "password": password},
+            )
+            self.assertEqual(lead_login.status_code, 200, lead_login.text)
+            lead_payload = lead_login.json()["user"]
+            self.assertEqual(lead_payload["role"], "SALES_LEAD")
+            self.assertEqual(lead_payload["employee_id"], self.lead1.id)
+            self.assertEqual(lead_payload["permissions"]["calls"]["view_scope"], "team")
+
+            lead_employees = client.get("/api/employees/?status_filter=ACTIVE")
+            self.assertEqual(lead_employees.status_code, 200, lead_employees.text)
+            self.assertEqual(
+                {emp["id"] for emp in lead_employees.json()},
+                self.lead1_ids,
+            )
+
+            lead_calls = client.get("/api/ivr/calls")
+            self.assertEqual(lead_calls.status_code, 200, lead_calls.text)
+            self.assertEqual(
+                {row["id"] for row in lead_calls.json()["items"]},
+                {
+                    self.calls["e1"].id,
+                    self.calls["e2"].id,
+                    self.calls["unassigned"].id,
+                },
+            )
+            lead_selected = client.get(
+                "/api/ivr/calls", params={"employee_id": self.exec1.id}
+            )
+            self.assertEqual(lead_selected.status_code, 200, lead_selected.text)
+            self.assertEqual(
+                {row["id"] for row in lead_selected.json()["items"]},
+                {self.calls["e1"].id},
+            )
+            lead_cross = client.get(
+                "/api/ivr/calls", params={"employee_id": self.exec3.id}
+            )
+            self.assertEqual(lead_cross.status_code, 403, lead_cross.text)
+            lead_cross_note = client.get(
+                f"/api/call-notes/call/{self.calls['e3'].id}"
+            )
+            self.assertEqual(lead_cross_note.status_code, 403, lead_cross_note.text)
 
     # ------------------------------------------------------------------
     # Activities + Customers + Follow-ups
