@@ -34,7 +34,12 @@ import {
 
 const MyTeamPage = () => {
   const [period, setPeriod] = useState(() => createDefaultPeriod('monthly'));
-  const [filters, setFilters] = useState({ search: '', status: '', role: '' });
+  const [filters, setFilters] = useState({
+    search: '',
+    status: '',
+    role: '',
+    salesLeadId: ''
+  });
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -48,7 +53,8 @@ const MyTeamPage = () => {
         ...buildPeriodParams(period),
         ...(filters.search.trim() ? { search: filters.search.trim() } : {}),
         ...(filters.status ? { status: filters.status } : {}),
-        ...(filters.role ? { role: filters.role } : {})
+        ...(filters.role ? { role: filters.role } : {}),
+        ...(filters.salesLeadId ? { sales_lead_id: filters.salesLeadId } : {})
       };
       const res = await API.get('/sales-lead/team', { params, skipCache: true });
       setData(res.data);
@@ -72,11 +78,13 @@ const MyTeamPage = () => {
     period.end_date,
     filters.search,
     filters.status,
-    filters.role
+    filters.role,
+    filters.salesLeadId
   ]);
 
   const employees = data?.employees || data?.team || [];
   const summary = data?.summary || data?.metrics || {};
+  const salesLeads = data?.sales_leads || [];
 
   return (
     <div className="sl-page">
@@ -88,7 +96,8 @@ const MyTeamPage = () => {
           <div>
             <h1>My Team</h1>
             <p>
-              Assigned Sales Executives, live workload, calls and performance
+              Assigned Sales Leads and Executives, live workload, calls and
+              performance
               {data?.period?.label ? ` \u00B7 ${data.period.label}` : ''}
             </p>
           </div>
@@ -109,6 +118,20 @@ const MyTeamPage = () => {
           placeholder="Search by name, ID, phone or email..."
         />
         <div className="sl-toolbar-selects">
+          <div className="sl-filter-field">
+            <label>Sales Lead</label>
+            <select
+              value={filters.salesLeadId}
+              onChange={(e) => setFilters((prev) => ({ ...prev, salesLeadId: e.target.value }))}
+            >
+              <option value="">All Sales Leads</option>
+              {salesLeads.map((lead) => (
+                <option key={lead.employee_id || lead.id} value={lead.employee_id || lead.id}>
+                  {lead.name}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="sl-filter-field">
             <label>Status</label>
             <select
@@ -224,9 +247,9 @@ const MyTeamPage = () => {
                   icon={Users}
                   title="No team members found"
                   hint={
-                    filters.search || filters.status || filters.role
+                    filters.search || filters.status || filters.role || filters.salesLeadId
                       ? 'Try clearing the search or filters.'
-                      : 'Sales Executives reporting to you will appear here.'
+                      : 'Sales Leads and Executives reporting to you will appear here.'
                   }
                 />
               ) : (
@@ -236,6 +259,7 @@ const MyTeamPage = () => {
                       <tr>
                         <th>Employee</th>
                         <th>Designation</th>
+                        <th>Reporting To</th>
                         <th>Contact</th>
                         <th>Assigned Leads</th>
                         <th>Completed Calls</th>
@@ -256,7 +280,6 @@ const MyTeamPage = () => {
                                 <div className="sl-table-primary">{emp.name}</div>
                                 <div className="sl-table-secondary">
                                   {emp.employee_code || `#${emp.employee_id || emp.id}`}
-                                  {emp.manager_name ? ` \u00B7 Reports to ${emp.manager_name}` : ''}
                                 </div>
                               </div>
                             </div>
@@ -264,6 +287,23 @@ const MyTeamPage = () => {
                           <td>
                             <div>{emp.designation || roleLabel(emp.role)}</div>
                             <div className="sl-table-secondary">{emp.role_label || roleLabel(emp.role)}</div>
+                          </td>
+                          <td>
+                            {(() => {
+                              const reportingToName = emp.reporting_to_name || emp.manager_name;
+                              const reportingToRole = emp.reporting_to_role || emp.manager_role;
+                              if (!reportingToName) return '-';
+                              return (
+                                <>
+                                  <div>{reportingToName}</div>
+                                  {reportingToRole && (
+                                    <div className="sl-table-secondary">
+                                      {roleLabel(reportingToRole)}
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </td>
                           <td>
                             <div>{emp.phone || '-'}</div>

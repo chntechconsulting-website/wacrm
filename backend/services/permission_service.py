@@ -722,18 +722,43 @@ def get_authorized_call_employee_ids(user: User, db: Session) -> Optional[List[i
 
     # Determine view_scope from database-driven role permission matrix
     scope = get_user_view_scope(user, "calls", db)
-    if scope == "company":
-        return None
     if scope == "none":
         return []
+
+    # Effective Sales roles always follow the shared Sales hierarchy branch,
+    # even when role permissions are configured more broadly.
+    from services.hierarchy_service import (
+        ROLE_SALES_EXECUTIVE,
+        ROLE_SALES_LEAD,
+        ROLE_SALES_MANAGER,
+        get_sales_hierarchy_team_employee_ids,
+        get_sales_roster_employee_ids,
+        get_team_employee_ids_from_user,
+        resolve_sales_hierarchy_role,
+    )
+
+    sales_role = resolve_sales_hierarchy_role(user, db=db)
+    if sales_role in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD):
+        return get_sales_hierarchy_team_employee_ids(user, db)
+    if sales_role == ROLE_SALES_EXECUTIVE:
+        emp = db.query(Employee).filter(Employee.user_id == user.id).first()
+        if not emp:
+            return []
+        roster_ids = set(get_sales_roster_employee_ids(db))
+        if scope == "team":
+            team_ids = set(get_team_employee_ids_from_user(user, db))
+            team_ids.add(emp.id)
+            return sorted(team_ids & roster_ids)
+        return [emp.id] if emp.id in roster_ids else []
+
+    if scope == "company":
+        return None
 
     emp = db.query(Employee).filter(Employee.user_id == user.id).first()
     if not emp:
         return []
 
-    if scope == "team" or norm_role in ["MANAGER", "SALES_MANAGER", "SALES_LEAD", "SUPPORT_MANAGER"]:
-        from services.hierarchy_service import get_team_employee_ids_from_user
-
+    if scope == "team" or norm_role in ["MANAGER", "SUPPORT_MANAGER"]:
         team_ids = get_team_employee_ids_from_user(user, db)
         if emp.id not in team_ids:
             team_ids.append(emp.id)
@@ -902,10 +927,14 @@ def get_authorized_followup_employee_ids(user: User, db: Session) -> Optional[Li
     )
     from services.hierarchy_service import (
         DEPT_BUSINESS_DEVELOPMENT,
+        get_sales_hierarchy_team_employee_ids,
+        get_sales_roster_employee_ids,
         get_team_employee_ids_from_user,
         normalize_role,
+        resolve_sales_hierarchy_role,
         ROLE_ADMIN,
         ROLE_BD_MANAGER,
+        ROLE_SALES_EXECUTIVE,
         ROLE_SALES_MANAGER,
         ROLE_SALES_LEAD,
         ROLE_SUPPORT_MANAGER,
@@ -933,7 +962,21 @@ def get_authorized_followup_employee_ids(user: User, db: Session) -> Optional[Li
     department_employee_ids = get_department_employee_ids(db, department)
     allowed_ids = set(department_employee_ids)
 
-    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SUPPORT_MANAGER, ROLE_BD_MANAGER] or scope == "team":
+    sales_role = resolve_sales_hierarchy_role(user, employee=emp, db=db)
+    if sales_role in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD):
+        team_ids = set(get_sales_hierarchy_team_employee_ids(user, db))
+        return sorted(team_ids & allowed_ids)
+    if sales_role == ROLE_SALES_EXECUTIVE:
+        roster_ids = set(get_sales_roster_employee_ids(db))
+        if scope == "team":
+            team_ids = set(get_team_employee_ids_from_user(user, db))
+            team_ids.add(emp.id)
+            return sorted(team_ids & allowed_ids & roster_ids)
+        if emp.id in allowed_ids and emp.id in roster_ids:
+            return [emp.id]
+        return []
+
+    if canonical_role in [ROLE_SUPPORT_MANAGER, ROLE_BD_MANAGER] or scope == "team":
         team_ids = get_team_employee_ids_from_user(user, db)
         if emp.id not in team_ids:
             team_ids.append(emp.id)
@@ -942,7 +985,7 @@ def get_authorized_followup_employee_ids(user: User, db: Session) -> Optional[Li
     if scope in ("department", "company"):
         return department_employee_ids
 
-    # "own", SALES_EXECUTIVE, SUPPORT_EXECUTIVE, EMPLOYEE
+    # "own", SUPPORT_EXECUTIVE, EMPLOYEE
     return [emp.id]
 
 

@@ -6,7 +6,11 @@ from models.user import User
 from models.employee import Employee
 from schemas.employee import EmployeeCreate, EmployeeUpdate, EmployeeOut
 from services.auth import get_current_user, require_roles, hash_password
-from services.hierarchy_service import normalize_department, get_department_for_role
+from services.hierarchy_service import (
+    normalize_department,
+    get_department_for_role,
+    get_sales_lead_scope_employee_ids,
+)
 from services.business_development_service import (
     employee_is_bd,
     get_bd_employee_ids,
@@ -46,9 +50,25 @@ def list_employees(
         if bd_employee_ids:
             query = query.filter(~Employee.id.in_(bd_employee_ids))
 
+    # Effective Sales hierarchy roles only see employees in their authorized
+    # Sales branch. An empty scope returns no rows.
+    sales_employee_ids = get_sales_lead_scope_employee_ids(current_user, db)
+    if sales_employee_ids is not None:
+        if not sales_employee_ids:
+            return []
+        query = query.filter(Employee.id.in_(sales_employee_ids))
+
     if status_filter:
         query = query.filter(Employee.status == status_filter)
-    return query.order_by(Employee.created_at.desc()).all()
+    rows = query.order_by(Employee.created_at.desc()).all()
+    unique_rows = []
+    seen_ids = set()
+    for row in rows:
+        if row.id in seen_ids:
+            continue
+        seen_ids.add(row.id)
+        unique_rows.append(row)
+    return unique_rows
 
 @router.post("")
 @router.post("/", response_model=EmployeeOut, status_code=status.HTTP_201_CREATED)

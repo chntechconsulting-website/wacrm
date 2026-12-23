@@ -28,6 +28,9 @@ from services.hierarchy_service import (
     normalize_role,
     normalize_department,
     validate_department_and_role,
+    resolve_sales_hierarchy_role,
+    get_sales_hierarchy_team_employee_ids,
+    resolve_sales_lead_filter_scope,
     ROLE_ADMIN,
     DEPT_ADMINISTRATION
 )
@@ -52,57 +55,192 @@ def _sync_internal_chat(db: Session) -> None:
     sync_chat_channels_safe(db)
 
 
+class _UserDirectory:
+    """Request-scoped cache for user + employee hierarchy metadata."""
+
+    def __init__(self, db: Session):
+        self.db = db
+        self.users = {user.id: user for user in db.query(User).all()}
+        self.employees = {emp.id: emp for emp in db.query(Employee).all()}
+        self.employee_by_user = {}
+        for emp in sorted(self.employees.values(), key=lambda item: item.id):
+            if getattr(emp, "user_id", None) and emp.user_id not in self.employee_by_user:
+                self.employee_by_user[emp.user_id] = emp
+        self.direct_reports_count = {}
+        for user in self.users.values():
+            manager_ref = getattr(user, "reporting_manager_id", None)
+            if manager_ref is not None and getattr(user, "is_active", False):
+                self.direct_reports_count[manager_ref] = (
+                    self.direct_reports_count.get(manager_ref, 0) + 1
+                )
+        self.parent_by_employee = {
+            emp_id: self._direct_manager_id(emp)
+            for emp_id, emp in self.employees.items()
+        }
+
+    def _canonical_role(self, emp, fallback_user=None):
+        role = ""
+        if emp is not None:
+            role = normalize_role(getattr(emp, "role", None)) or ""
+            if not role and getattr(emp, "user_id", None):
+                linked = self.users.get(emp.user_id)
+                if linked is not None:
+                    role = normalize_role(getattr(linked, "role", None)) or ""
+        if not role and fallback_user is not None:
+            role = normalize_role(getattr(fallback_user, "role", None)) or ""
+        return role or None
+
+    def _direct_manager_id(self, emp):
+        manager_id = None
+        if emp.manager_id and emp.manager_id in self.employees:
+            manager_id = emp.manager_id
+        elif emp.reporting_manager_id:
+            ref = emp.reporting_manager_id
+            if ref in self.employee_by_user:
+                manager_id = self.employee_by_user[ref].id
+            elif ref in self.employees:
+                manager_id = ref
+        elif emp.user_id and emp.user_id in self.users:
+            linked_user = self.users[emp.user_id]
+            ref = getattr(linked_user, "reporting_manager_id", None)
+            if ref:
+                if ref in self.employee_by_user:
+                    manager_id = self.employee_by_user[ref].id
+                elif ref in self.employees:
+                    manager_id = ref
+        if manager_id == emp.id:
+            return None
+        return manager_id
+
+    def _reporting_to(self, user, emp):
+        mgr_emp = None
+        if emp is not None:
+            parent_id = self.parent_by_employee.get(emp.id)
+            if parent_id:
+                mgr_emp = self.employees.get(parent_id)
+        if mgr_emp is not None:
+            return mgr_emp.id, mgr_emp.name, self._canonical_role(mgr_emp)
+
+        refs = []
+        if emp is not None:
+            if emp.manager_id:
+                refs.append((emp.manager_id, "emp"))
+            if emp.reporting_manager_id:
+                refs.append((emp.reporting_manager_id, "user"))
+        if getattr(user, "reporting_manager_id", None):
+            refs.append((user.reporting_manager_id, "user"))
+        for ref, prefer in refs:
+            order = (
+                (("emp", self.employees), ("user", self.employee_by_user))
+                if prefer == "emp"
+                else (("user", self.employee_by_user), ("emp", self.employees))
+            )
+            for kind, mapping in order:
+                if ref in mapping:
+                    candidate = mapping[ref]
+                    return candidate.id, candidate.name, self._canonical_role(candidate)
+            if ref in self.users:
+                candidate_user = self.users[ref]
+                return (
+                    None,
+                    candidate_user.username,
+                    self._canonical_role(None, candidate_user),
+                )
+        return None, None, None
+
+    def _sales_lead_ancestor(self, user, emp):
+        if emp is not None:
+            if self._canonical_role(emp) == "SALES_LEAD":
+                return emp.id, emp.name
+            visited = {emp.id}
+            cursor = self.parent_by_employee.get(emp.id)
+            while cursor and cursor in self.employees:
+                if cursor in visited:
+                    break
+                visited.add(cursor)
+                ancestor = self.employees[cursor]
+                if self._canonical_role(ancestor) == "SALES_LEAD":
+                    return ancestor.id, ancestor.name
+                cursor = self.parent_by_employee.get(cursor)
+            return None, None
+
+        ref = getattr(user, "reporting_manager_id", None)
+        cursor_emp = None
+        if ref:
+            if ref in self.employee_by_user:
+                cursor_emp = self.employee_by_user[ref]
+            elif ref in self.employees:
+                cursor_emp = self.employees[ref]
+        visited = set()
+        while cursor_emp is not None and cursor_emp.id not in visited:
+            visited.add(cursor_emp.id)
+            if self._canonical_role(cursor_emp) == "SALES_LEAD":
+                return cursor_emp.id, cursor_emp.name
+            next_id = self.parent_by_employee.get(cursor_emp.id)
+            cursor_emp = self.employees.get(next_id) if next_id else None
+        return None, None
+
+    def build(self, user: User) -> UserDetailOut:
+        emp = self.employee_by_user.get(user.id)
+
+        # Preserve the original reporting-manager fields.
+        reporting_mgr_id = user.reporting_manager_id or (emp.reporting_manager_id if emp else None)
+        reporting_mgr_name = None
+        reporting_mgr_role = None
+
+        if reporting_mgr_id:
+            mgr_user = self.users.get(reporting_mgr_id)
+            if mgr_user:
+                reporting_mgr_role = mgr_user.role
+                mgr_emp = self.employee_by_user.get(mgr_user.id)
+                reporting_mgr_name = mgr_emp.name if mgr_emp and mgr_emp.name else mgr_user.username
+
+        # Legacy manager resolution
+        manager_name = reporting_mgr_name
+        manager_id = reporting_mgr_id
+        if emp and emp.manager_id and not manager_name:
+            mgr = self.employees.get(emp.manager_id)
+            if mgr:
+                manager_name = mgr.name
+                manager_id = mgr.id
+
+        reporting_to_employee_id, reporting_to_name, reporting_to_role = self._reporting_to(
+            user, emp
+        )
+        sales_lead_id, sales_lead_name = self._sales_lead_ancestor(user, emp)
+        direct_reports_count = self.direct_reports_count.get(user.id, 0)
+
+        dept = user.department or (emp.department if emp else None) or get_department_for_role(user.role)
+
+        return UserDetailOut(
+            id=user.id,
+            employee_id=emp.id if emp else None,
+            name=emp.name if emp and emp.name else user.username,
+            email=emp.email if emp and emp.email else f"{user.username}@company.com",
+            username=user.username,
+            role=user.role,
+            department=dept,
+            reporting_manager_id=reporting_mgr_id,
+            reporting_manager_name=reporting_mgr_name,
+            reporting_manager_role=reporting_mgr_role,
+            manager_id=manager_id,
+            manager_name=manager_name,
+            reporting_to_employee_id=reporting_to_employee_id,
+            reporting_to_name=reporting_to_name,
+            reporting_to_role=reporting_to_role,
+            sales_lead_id=sales_lead_id,
+            sales_lead_name=sales_lead_name,
+            direct_reports_count=direct_reports_count,
+            status="ACTIVE" if user.is_active else "INACTIVE",
+            is_active=user.is_active,
+            phone=emp.phone if emp else None,
+            created_at=user.created_at,
+            last_login=user.last_login
+        )
+
+
 def build_user_detail(user: User, db: Session) -> UserDetailOut:
-    emp = db.query(Employee).filter(Employee.user_id == user.id).first()
-    
-    # Resolve reporting manager details
-    reporting_mgr_id = user.reporting_manager_id or (emp.reporting_manager_id if emp else None)
-    reporting_mgr_name = None
-    reporting_mgr_role = None
-    
-    if reporting_mgr_id:
-        mgr_user = db.query(User).filter(User.id == reporting_mgr_id).first()
-        if mgr_user:
-            reporting_mgr_role = mgr_user.role
-            mgr_emp = db.query(Employee).filter(Employee.user_id == mgr_user.id).first()
-            reporting_mgr_name = mgr_emp.name if mgr_emp and mgr_emp.name else mgr_user.username
-
-    # Legacy manager resolution
-    manager_name = reporting_mgr_name
-    manager_id = reporting_mgr_id
-    if emp and emp.manager_id and not manager_name:
-        mgr = db.query(Employee).filter(Employee.id == emp.manager_id).first()
-        if mgr:
-            manager_name = mgr.name
-            manager_id = mgr.id
-
-    direct_reports_count = db.query(User).filter(
-        User.reporting_manager_id == user.id,
-        User.is_active == True
-    ).count()
-
-    dept = user.department or (emp.department if emp else None) or get_department_for_role(user.role)
-
-    return UserDetailOut(
-        id=user.id,
-        employee_id=emp.id if emp else None,
-        name=emp.name if emp and emp.name else user.username,
-        email=emp.email if emp and emp.email else f"{user.username}@company.com",
-        username=user.username,
-        role=user.role,
-        department=dept,
-        reporting_manager_id=reporting_mgr_id,
-        reporting_manager_name=reporting_mgr_name,
-        reporting_manager_role=reporting_mgr_role,
-        manager_id=manager_id,
-        manager_name=manager_name,
-        direct_reports_count=direct_reports_count,
-        status="ACTIVE" if user.is_active else "INACTIVE",
-        is_active=user.is_active,
-        phone=emp.phone if emp else None,
-        created_at=user.created_at,
-        last_login=user.last_login
-    )
+    return _UserDirectory(db).build(user)
 
 
 def assert_can_manage_bd_user(user: User, current_user: User, db: Session) -> None:
@@ -153,8 +291,9 @@ def list_users(
     role: Optional[str] = Query(None, description="Filter users by role"),
     status: Optional[str] = Query(None, description="Filter users by status"),
     search: Optional[str] = Query(None, description="Search by name, email, or username"),
+    sales_lead_id: Optional[int] = Query(None, description="Filter users under a Sales Lead hierarchy"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(["ADMIN", "SALES_MANAGER", "SUPPORT_MANAGER", "MANAGER"]))
+    current_user: User = Depends(require_roles(["ADMIN", "SALES_MANAGER", "SALES_LEAD", "SUPPORT_MANAGER", "MANAGER"]))
 ):
     """
     Lists all CRM users with linked Employee profile, role, department, status, and last login.
@@ -193,6 +332,49 @@ def list_users(
             )
         )
 
+    # Effective Sales hierarchy roles (Manager, Lead, Executive) always see
+    # only the accounts linked to their authorized Sales branch plus self.
+    sales_role = resolve_sales_hierarchy_role(current_user, db=db)
+    if sales_role is not None:
+        team_employee_ids = get_sales_hierarchy_team_employee_ids(current_user, db)
+        team_user_ids = {current_user.id}
+        if team_employee_ids:
+            team_user_ids.update(
+                user_id
+                for (user_id,) in db.query(Employee.user_id)
+                .filter(
+                    Employee.id.in_(team_employee_ids),
+                    Employee.user_id.isnot(None),
+                )
+                .all()
+            )
+        query = query.filter(User.id.in_(team_user_ids))
+
+    if not isinstance(sales_lead_id, int) or isinstance(sales_lead_id, bool):
+        # Unresolved FastAPI Query defaults appear when handlers are invoked
+        # directly in backend tests instead of through request validation.
+        sales_lead_id = None
+
+    if sales_lead_id is not None:
+        _, lead_scope_employee_ids = resolve_sales_lead_filter_scope(
+            current_user, sales_lead_id, db
+        )
+        lead_user_ids = set()
+        if lead_scope_employee_ids:
+            lead_user_ids.update(
+                user_id
+                for (user_id,) in db.query(Employee.user_id)
+                .filter(
+                    Employee.id.in_(lead_scope_employee_ids),
+                    Employee.user_id.isnot(None),
+                )
+                .all()
+            )
+        if lead_user_ids:
+            query = query.filter(User.id.in_(lead_user_ids))
+        else:
+            query = query.filter(User.id == -1)
+
     if department and department.upper() != "ALL":
         norm_dept = normalize_department(department)
         if norm_dept == DEPT_ADMINISTRATION:
@@ -214,7 +396,15 @@ def list_users(
             )
         )
     users = query.order_by(desc(User.created_at)).all()
-    return [build_user_detail(u, db) for u in users]
+    directory = _UserDirectory(db)
+    rows = []
+    seen_user_ids = set()
+    for user in users:
+        if user.id in seen_user_ids:
+            continue
+        seen_user_ids.add(user.id)
+        rows.append(directory.build(user))
+    return rows
 
 @router.post("", response_model=UserDetailOut, status_code=status.HTTP_201_CREATED)
 @router.post("/", response_model=UserDetailOut, status_code=status.HTTP_201_CREATED)

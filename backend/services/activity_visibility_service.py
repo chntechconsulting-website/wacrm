@@ -45,9 +45,11 @@ from services.hierarchy_service import (
     ROLE_SALES_LEAD,
     ROLE_SALES_MANAGER,
     get_department_for_role,
+    get_sales_hierarchy_team_employee_ids,
     get_team_employee_ids_from_user,
     normalize_department,
     normalize_role,
+    resolve_sales_hierarchy_role,
 )
 from services.tenant_scoping import tenant_clause
 
@@ -170,30 +172,20 @@ def _apply_sales_hierarchy_activity_scope(query, user: User, db: Session):
     Sales Leads. A Sales Lead never sees unassigned or cross-team records, and
     a Sales Manager cannot see another manager's team.
     """
-    norm_role = normalize_role(getattr(user, "role", None))
-    if norm_role not in (
+    sales_role = resolve_sales_hierarchy_role(user, db=db)
+    if sales_role not in (
         ROLE_SALES_MANAGER,
         ROLE_SALES_LEAD,
         ROLE_SALES_EXECUTIVE,
     ):
         return query
 
-    own_emp = db.query(Employee).filter(Employee.user_id == user.id).first()
-    own_emp_id = own_emp.id if own_emp else None
-
-    if norm_role == ROLE_SALES_EXECUTIVE:
-        if not own_emp_id:
-            return query.filter(false())
-        team_ids = [own_emp_id]
-    else:
-        team_ids = list(get_team_employee_ids_from_user(user, db))
-        if own_emp_id and own_emp_id not in team_ids:
-            team_ids.append(own_emp_id)
-        if not team_ids:
-            return query.filter(false())
+    team_ids = get_sales_hierarchy_team_employee_ids(user, db)
+    if not team_ids:
+        return query.filter(false())
 
     lead_conditions = [Lead.assigned_to.in_(team_ids)]
-    if norm_role == ROLE_SALES_MANAGER:
+    if sales_role == ROLE_SALES_MANAGER:
         # A manager may inspect unassigned Sales leads to distribute them.
         lead_conditions.append(Lead.assigned_to.is_(None))
     lead_ids = select(Lead.id).where(or_(*lead_conditions))

@@ -191,6 +191,29 @@ def get_department_performance_employee_ids(
     if scope == "none":
         scope = get_user_view_scope(user, "leads", db)
 
+    # Effective Sales roles always follow the shared Sales hierarchy scope
+    # before generic department/company permission shortcuts.
+    from services.hierarchy_service import (
+        ROLE_SALES_EXECUTIVE,
+        ROLE_SALES_LEAD,
+        ROLE_SALES_MANAGER,
+        get_sales_hierarchy_team_employee_ids,
+        get_sales_roster_employee_ids,
+        resolve_sales_hierarchy_role,
+    )
+
+    sales_role = resolve_sales_hierarchy_role(user, employee=employee, db=db)
+    if sales_role in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD):
+        team_ids = set(get_sales_hierarchy_team_employee_ids(user, db))
+        return sorted(department_ids & team_ids)
+    if sales_role == ROLE_SALES_EXECUTIVE:
+        if employee is None:
+            return []
+        roster_ids = set(get_sales_roster_employee_ids(db))
+        if employee.id in department_ids and employee.id in roster_ids:
+            return [employee.id]
+        return []
+
     if scope == "company":
         return sorted(department_ids)
     if not employee:

@@ -64,9 +64,12 @@ from services.hierarchy_service import (
     _HierarchyGraph,
     get_department_for_role,
     get_employee_team_ids,
+    get_sales_hierarchy_team_employee_ids,
     get_team_employee_ids_from_user,
     normalize_department,
     normalize_role,
+    resolve_sales_hierarchy_role,
+    resolve_sales_lead_filter_scope,
 )
 from services.revenue_service import RevenueService
 from utils.lead_status import (
@@ -1047,7 +1050,19 @@ def serialize_employee_profile(
     *,
     manager_employee_id: Optional[int] = None,
     manager_name: Optional[str] = None,
+    manager_role: Optional[str] = None,
+    reporting_to_employee_id: Optional[int] = None,
+    reporting_to_name: Optional[str] = None,
+    reporting_to_role: Optional[str] = None,
+    sales_lead_id: Optional[int] = None,
+    sales_lead_name: Optional[str] = None,
 ) -> Dict[str, Any]:
+    if reporting_to_employee_id is None:
+        reporting_to_employee_id = manager_employee_id
+    if reporting_to_name is None:
+        reporting_to_name = manager_name
+    if reporting_to_role is None:
+        reporting_to_role = manager_role
     return {
         "employee_id": employee.id,
         "id": employee.id,
@@ -1066,6 +1081,12 @@ def serialize_employee_profile(
         "username": employee.username,
         "manager_employee_id": manager_employee_id,
         "manager_name": manager_name,
+        "manager_role": manager_role,
+        "reporting_to_employee_id": reporting_to_employee_id,
+        "reporting_to_name": reporting_to_name,
+        "reporting_to_role": reporting_to_role,
+        "sales_lead_id": sales_lead_id,
+        "sales_lead_name": sales_lead_name,
     }
 
 
@@ -1076,11 +1097,23 @@ def serialize_employee_row(
     last_activity_at: Optional[datetime] = None,
     manager_employee_id: Optional[int] = None,
     manager_name: Optional[str] = None,
+    manager_role: Optional[str] = None,
+    reporting_to_employee_id: Optional[int] = None,
+    reporting_to_name: Optional[str] = None,
+    reporting_to_role: Optional[str] = None,
+    sales_lead_id: Optional[int] = None,
+    sales_lead_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     base = serialize_employee_profile(
         employee,
         manager_employee_id=manager_employee_id,
         manager_name=manager_name,
+        manager_role=manager_role,
+        reporting_to_employee_id=reporting_to_employee_id,
+        reporting_to_name=reporting_to_name,
+        reporting_to_role=reporting_to_role,
+        sales_lead_id=sales_lead_id,
+        sales_lead_name=sales_lead_name,
     )
     clean_metrics = normalize_employee_metrics(metrics)
     base.update(
@@ -1126,14 +1159,22 @@ def serialize_actor(actor: SalesActor) -> Dict[str, Any]:
 
 
 def _manager_lookup(db: Session, employees: Sequence[Employee]) -> Dict[int, Dict[str, Any]]:
-    """Map employee id -> immediate manager employee id/name (best effort)."""
+    """Map employee id -> reporting metadata (best effort, cycle-safe)."""
     all_employees = {e.id: e for e in db.query(Employee).all()}
     users = {u.id: u for u in db.query(User).all()}
     employee_by_user = {
         e.user_id: e for e in all_employees.values() if getattr(e, "user_id", None)
     }
-    result: Dict[int, Dict[str, Any]] = {}
-    for emp in employees:
+
+    def _canonical_role(emp: Optional[Employee]) -> Optional[str]:
+        if emp is None:
+            return None
+        role = normalize_role(getattr(emp, "role", None))
+        if not role and emp.user_id and emp.user_id in users:
+            role = normalize_role(getattr(users[emp.user_id], "role", None))
+        return role or None
+
+    def _direct_manager_id(emp: Employee) -> Optional[int]:
         manager_id: Optional[int] = None
         if emp.manager_id and emp.manager_id in all_employees:
             manager_id = emp.manager_id
@@ -1149,10 +1190,45 @@ def _manager_lookup(db: Session, employees: Sequence[Employee]) -> Dict[int, Dic
                 manager_id = employee_by_user[ref].id
             elif ref and ref in all_employees:
                 manager_id = ref
+        if manager_id == emp.id:
+            return None
+        return manager_id
+
+    parent_map = {
+        emp.id: _direct_manager_id(emp) for emp in all_employees.values()
+    }
+
+    def _nearest_sales_lead(emp: Employee) -> Tuple[Optional[int], Optional[str]]:
+        if _canonical_role(emp) == ROLE_SALES_LEAD:
+            return emp.id, emp.name
+        visited = {emp.id}
+        cursor = parent_map.get(emp.id)
+        while cursor and cursor not in visited:
+            visited.add(cursor)
+            ancestor = all_employees.get(cursor)
+            if ancestor is None:
+                break
+            if _canonical_role(ancestor) == ROLE_SALES_LEAD:
+                return ancestor.id, ancestor.name
+            cursor = parent_map.get(cursor)
+        return None, None
+
+    result: Dict[int, Dict[str, Any]] = {}
+    for emp in employees:
+        manager_id = parent_map.get(emp.id)
         manager_emp = all_employees.get(manager_id) if manager_id else None
+        manager_name = manager_emp.name if manager_emp else None
+        manager_role = _canonical_role(manager_emp) if manager_emp else None
+        sales_lead_id, sales_lead_name = _nearest_sales_lead(emp)
         result[emp.id] = {
             "employee_id": manager_emp.id if manager_emp else None,
-            "name": manager_emp.name if manager_emp else None,
+            "name": manager_name,
+            "role": manager_role,
+            "reporting_to_employee_id": manager_emp.id if manager_emp else None,
+            "reporting_to_name": manager_name,
+            "reporting_to_role": manager_role,
+            "sales_lead_id": sales_lead_id,
+            "sales_lead_name": sales_lead_name,
         }
     return result
 
@@ -1187,7 +1263,11 @@ def _team_entries(
     metrics_bundle: Dict[str, Any],
     employee_ids: Sequence[int],
 ) -> List[Dict[str, Any]]:
-    ids = [eid for eid in employee_ids if eid in metrics_bundle["facts"]]
+    ids = [
+        eid
+        for eid in dict.fromkeys(employee_ids)
+        if eid in metrics_bundle["facts"]
+    ]
     if not ids:
         return []
     employees = (
@@ -1206,6 +1286,9 @@ def _team_entries(
             last_activity_at=last_map.get(emp.id),
             manager_employee_id=mgr.get("employee_id"),
             manager_name=mgr.get("name"),
+            manager_role=mgr.get("role"),
+            sales_lead_id=mgr.get("sales_lead_id"),
+            sales_lead_name=mgr.get("sales_lead_name"),
         )
         rows.append(row)
     return rows
@@ -1339,6 +1422,7 @@ def get_my_team(
     search: Optional[str] = None,
     status_filter: Optional[str] = None,
     role_filter: Optional[str] = None,
+    sales_lead_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     actor = resolve_sales_actor(user, db)
     require_dashboard_access(actor)
@@ -1351,10 +1435,19 @@ def get_my_team(
         end_date=end_date,
     )
     metrics_bundle = _collect_metrics_buckets(db, scope, period)
+
+    filtered_lead_ids: Optional[Set[int]] = None
+    if sales_lead_id is not None:
+        selected_lead, _ = resolve_sales_lead_filter_scope(user, sales_lead_id, db)
+        filtered_lead_ids = (
+            set(get_employee_team_ids(selected_lead.id, db)) & set(scope.scope_ids)
+        ) | {selected_lead.id}
+
     member_ids = [
         emp_id
         for emp_id in scope.member_ids
         if emp_id in metrics_bundle["facts"]
+        and (filtered_lead_ids is None or emp_id in filtered_lead_ids)
     ]
     rows = _team_entries(db, scope, metrics_bundle, member_ids)
 
@@ -1390,11 +1483,43 @@ def get_my_team(
         else []
     )
     active_ids = _active_employee_ids(db, member_ids)
-    summary = _summary_from_overall(
-        metrics_bundle["overall"],
-        employees=team_employees,
-        active_ids=active_ids,
+    if sales_lead_id is not None:
+        filtered_overall = combine_metrics(
+            [metrics_bundle["facts"][eid] for eid in member_ids]
+        )
+        summary = _summary_from_overall(
+            filtered_overall,
+            employees=team_employees,
+            active_ids=active_ids,
+        )
+    else:
+        summary = _summary_from_overall(
+            metrics_bundle["overall"],
+            employees=team_employees,
+            active_ids=active_ids,
+        )
+
+    scope_employees = (
+        db.query(Employee).filter(Employee.id.in_(scope.scope_ids)).all()
+        if scope.scope_ids
+        else []
     )
+    sales_leads = [
+        {
+            "employee_id": emp.id,
+            "id": emp.id,
+            "code": employee_code(emp.id),
+            "name": emp.name,
+            "role": normalize_role(emp.role),
+            "role_label": _employee_role_label(emp),
+            "status": (emp.status or "ACTIVE").upper(),
+        }
+        for emp in sorted(
+            scope_employees, key=lambda e: ((e.name or "").lower(), e.id)
+        )
+        if normalize_role(emp.role) == ROLE_SALES_LEAD
+    ]
+
     return {
         "role": actor.role,
         "department": SALES_DEPARTMENT,
@@ -1405,10 +1530,12 @@ def get_my_team(
         "employees": rows,
         "team": rows,
         "total": len(rows),
+        "sales_leads": sales_leads,
         "filters": {
             "search": search,
             "status": status_filter,
             "role": role_filter,
+            "sales_lead_id": sales_lead_id,
         },
     }
 
@@ -1466,6 +1593,9 @@ def get_employee_detail(
         last_activity_at=last_map.get(employee.id),
         manager_employee_id=mgr.get("employee_id"),
         manager_name=mgr.get("name"),
+        manager_role=mgr.get("role"),
+        sales_lead_id=mgr.get("sales_lead_id"),
+        sales_lead_name=mgr.get("sales_lead_name"),
     )
 
     safe_limit = max(1, min(int(limit or 100), 500))
@@ -2941,6 +3071,42 @@ def _build_parent_map(
     return parent_map
 
 
+def _hierarchy_relationship_metadata(
+    emp: Employee,
+    parent_map: Dict[int, Optional[int]],
+    employees_by_id: Dict[int, Employee],
+) -> Dict[str, Any]:
+    parent_id = parent_map.get(emp.id)
+    parent_emp = employees_by_id.get(parent_id) if parent_id else None
+    manager_role = normalize_role(parent_emp.role) if parent_emp else None
+    sales_lead_id: Optional[int] = None
+    sales_lead_name: Optional[str] = None
+    if normalize_role(emp.role) == ROLE_SALES_LEAD:
+        sales_lead_id, sales_lead_name = emp.id, emp.name
+    else:
+        visited: Set[int] = {emp.id}
+        cursor = parent_id
+        while cursor and cursor in employees_by_id:
+            if cursor in visited:
+                break
+            visited.add(cursor)
+            ancestor = employees_by_id[cursor]
+            if normalize_role(ancestor.role) == ROLE_SALES_LEAD:
+                sales_lead_id, sales_lead_name = ancestor.id, ancestor.name
+                break
+            cursor = parent_map.get(cursor)
+    return {
+        "manager_employee_id": parent_emp.id if parent_emp else None,
+        "manager_name": parent_emp.name if parent_emp else None,
+        "manager_role": manager_role,
+        "reporting_to_employee_id": parent_emp.id if parent_emp else None,
+        "reporting_to_name": parent_emp.name if parent_emp else None,
+        "reporting_to_role": manager_role,
+        "sales_lead_id": sales_lead_id,
+        "sales_lead_name": sales_lead_name,
+    }
+
+
 def get_sales_hierarchy_overview(
     user: User,
     db: Session,
@@ -3001,21 +3167,29 @@ def get_sales_hierarchy_overview(
             return None
         built.add(eid)
         emp = employee_map[eid]
-        parent_id = parent_map.get(eid)
-        parent_emp = employee_map.get(parent_id) if parent_id else None
         own_metrics = normalize_employee_metrics(
             metrics_bundle["facts"].get(eid, _finalize_metrics(_empty_metrics()))
         )
+        meta = _hierarchy_relationship_metadata(emp, parent_map, employee_map)
         node = serialize_employee_row(
             emp,
             own_metrics,
             last_activity_at=last_map.get(eid),
-            manager_employee_id=parent_emp.id if parent_emp else None,
-            manager_name=parent_emp.name if parent_emp else None,
+            manager_employee_id=meta["manager_employee_id"],
+            manager_name=meta["manager_name"],
+            manager_role=meta["manager_role"],
+            sales_lead_id=meta["sales_lead_id"],
+            sales_lead_name=meta["sales_lead_name"],
         )
-        node["parent_employee_id"] = parent_emp.id if parent_emp else None
-        node["manager_employee_id"] = parent_emp.id if parent_emp else None
-        node["manager_name"] = parent_emp.name if parent_emp else None
+        node["parent_employee_id"] = meta["manager_employee_id"]
+        node["manager_employee_id"] = meta["manager_employee_id"]
+        node["manager_name"] = meta["manager_name"]
+        node["manager_role"] = meta["manager_role"]
+        node["reporting_to_employee_id"] = meta["reporting_to_employee_id"]
+        node["reporting_to_name"] = meta["reporting_to_name"]
+        node["reporting_to_role"] = meta["reporting_to_role"]
+        node["sales_lead_id"] = meta["sales_lead_id"]
+        node["sales_lead_name"] = meta["sales_lead_name"]
         node["metrics"] = own_metrics
         child_nodes = []
         for child_id in children_map.get(eid, []):
@@ -3031,7 +3205,7 @@ def get_sales_hierarchy_overview(
         node["child_count"] = len(child_nodes)
         node["children"] = child_nodes
         flat = {key: value for key, value in node.items() if key != "children"}
-        flat["parent_employee_id"] = parent_emp.id if parent_emp else None
+        flat["parent_employee_id"] = meta["manager_employee_id"]
         flat_nodes.append(flat)
         return node
 
@@ -3084,8 +3258,7 @@ def get_sales_hierarchy_overview(
 
 
 def _hierarchy_option(emp: Employee, parent_map: Dict[int, Optional[int]], employees_by_id: Dict[int, Employee]) -> Dict[str, Any]:
-    parent_id = parent_map.get(emp.id)
-    parent = employees_by_id.get(parent_id) if parent_id else None
+    meta = _hierarchy_relationship_metadata(emp, parent_map, employees_by_id)
     return {
         "employee_id": emp.id,
         "id": emp.id,
@@ -3098,8 +3271,14 @@ def _hierarchy_option(emp: Employee, parent_map: Dict[int, Optional[int]], emplo
         "role_label": canonical_role_label(emp.role),
         "designation": _employee_designation(emp),
         "status": (emp.status or "ACTIVE").upper(),
-        "manager_employee_id": parent.id if parent else None,
-        "manager_name": parent.name if parent else None,
+        "manager_employee_id": meta["manager_employee_id"],
+        "manager_name": meta["manager_name"],
+        "manager_role": meta["manager_role"],
+        "reporting_to_employee_id": meta["reporting_to_employee_id"],
+        "reporting_to_name": meta["reporting_to_name"],
+        "reporting_to_role": meta["reporting_to_role"],
+        "sales_lead_id": meta["sales_lead_id"],
+        "sales_lead_name": meta["sales_lead_name"],
     }
 
 

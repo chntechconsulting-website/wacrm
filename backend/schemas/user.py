@@ -47,6 +47,11 @@ class UserDetailOut(BaseModel):
     reporting_manager_role: Optional[str] = None
     manager_id: Optional[int] = None
     manager_name: Optional[str] = None
+    reporting_to_employee_id: Optional[int] = None
+    reporting_to_name: Optional[str] = None
+    reporting_to_role: Optional[str] = None
+    sales_lead_id: Optional[int] = None
+    sales_lead_name: Optional[str] = None
     direct_reports_count: int = 0
     status: str
     is_active: bool

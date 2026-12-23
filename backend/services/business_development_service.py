@@ -604,24 +604,22 @@ def can_access_lead_department(lead, user: User, db: Session) -> bool:
         return False
 
     from services.hierarchy_service import (
+        ROLE_SALES_EXECUTIVE,
         ROLE_SALES_LEAD,
         ROLE_SALES_MANAGER,
-        get_team_employee_ids_from_user,
-        normalize_role,
+        get_sales_hierarchy_team_employee_ids,
+        resolve_sales_hierarchy_role,
     )
 
-    norm_role = normalize_role(getattr(user, "role", None))
-    if norm_role in (ROLE_SALES_LEAD, ROLE_SALES_MANAGER):
-        emp = db.query(Employee).filter(Employee.user_id == user.id).first()
-        team_ids = set(get_team_employee_ids_from_user(user, db))
-        if emp is not None:
-            team_ids.add(emp.id)
+    sales_role = resolve_sales_hierarchy_role(user, db=db)
+    if sales_role in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE):
+        team_ids = set(get_sales_hierarchy_team_employee_ids(user, db))
         assigned_to = getattr(lead, "assigned_to", None)
         if assigned_to is not None:
             return assigned_to in team_ids
         # A Sales Manager can still open unassigned Sales leads to distribute
-        # them. A Sales Lead is strictly scoped to their own assigned team.
-        return norm_role == ROLE_SALES_MANAGER
+        # them. A Sales Lead/Executive is strictly scoped to their own team.
+        return sales_role == ROLE_SALES_MANAGER
     return True
 
 
@@ -657,6 +655,31 @@ def apply_customer_department_scope(query, user: User, db: Session):
                     Lead.department_id == DEPT_BD,
                     Lead.assigned_to.in_(scope_ids),
                 )
+            )
+        )
+
+    from services.hierarchy_service import (
+        ROLE_SALES_EXECUTIVE,
+        ROLE_SALES_LEAD,
+        ROLE_SALES_MANAGER,
+        get_sales_hierarchy_team_employee_ids,
+        resolve_sales_hierarchy_role,
+    )
+
+    sales_role = resolve_sales_hierarchy_role(user, db=db)
+    if sales_role in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE):
+        team_ids = get_sales_hierarchy_team_employee_ids(user, db)
+        assigned_clause = Lead.assigned_to.in_(team_ids)
+        if sales_role == ROLE_SALES_MANAGER:
+            assigned_clause = or_(assigned_clause, Lead.assigned_to.is_(None))
+        authorized_lead_ids = select(Lead.id).where(
+            non_bd_lead_clause(),
+            assigned_clause,
+        )
+        return query.filter(
+            or_(
+                Customer.converted_from_lead.is_(None),
+                Customer.converted_from_lead.in_(authorized_lead_ids),
             )
         )
 

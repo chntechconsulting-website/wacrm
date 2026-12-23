@@ -445,6 +445,223 @@ def get_employee_team_ids(employee_id: int, db: Session) -> List[int]:
             emp_ids.add(node_id)
     return sorted(emp_ids)
 
+
+# ---------------------------------------------------------------------------
+# Shared Sales hierarchy resolution
+# ---------------------------------------------------------------------------
+_SALES_HIERARCHY_ROLES = (ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE)
+_SALES_HIERARCHY_PRIORITY = {
+    ROLE_SALES_MANAGER: 3,
+    ROLE_SALES_LEAD: 2,
+    ROLE_SALES_EXECUTIVE: 1,
+}
+_ADMIN_RAW_ROLES = {"ADMIN", "SUPERADMIN", "SUPER_ADMIN", "SUPER ADMIN"}
+_NON_SALES_RAW_ROLES = {
+    "SUPPORT_MANAGER",
+    "SUPPORT_EXECUTIVE",
+    "SUPPORT",
+    "FINANCE",
+    "FINANCE_MANAGER",
+    "FINANCE_EXECUTIVE",
+    "ACCOUNTS",
+    ROLE_BD_MANAGER,
+    ROLE_BD_EXECUTIVE,
+    "BD",
+    ROLE_META_REVIEWER,
+    "ADMINISTRATION",
+}
+_NON_SALES_CANONICAL_ROLES = {
+    ROLE_ADMIN,
+    ROLE_SUPPORT_MANAGER,
+    ROLE_SUPPORT_EXECUTIVE,
+    ROLE_BD_MANAGER,
+    ROLE_BD_EXECUTIVE,
+    ROLE_META_REVIEWER,
+    "SUPPORT",
+    "FINANCE",
+    "FINANCE_MANAGER",
+    "FINANCE_EXECUTIVE",
+    "ACCOUNTS",
+    "BD",
+    "ADMINISTRATION",
+}
+
+
+def resolve_sales_hierarchy_role(
+    user: User,
+    employee: Optional[Employee] = None,
+    db: Optional[Session] = None,
+) -> Optional[str]:
+    """Resolve the canonical Sales hierarchy role for a login user.
+
+    Returns ``SALES_MANAGER``, ``SALES_LEAD`` or ``SALES_EXECUTIVE`` only when
+    every raw role on the linked User/Employee record is a valid Sales role
+    and the effective department is Sales. Admin/Superadmin and any non-Sales
+    role resolve to ``None``.
+    """
+    if user is None:
+        return None
+    if employee is None and db is not None:
+        employee = (
+            db.query(Employee).filter(Employee.user_id == user.id).first()
+        )
+
+    raw_roles = []
+    for candidate in (
+        getattr(user, "role", None),
+        getattr(employee, "role", None) if employee is not None else None,
+    ):
+        token = (candidate or "").strip().upper()
+        if token and token not in raw_roles:
+            raw_roles.append(token)
+    if not raw_roles:
+        return None
+    if any(raw in _ADMIN_RAW_ROLES for raw in raw_roles):
+        return None
+
+    canonical_roles: Set[str] = set()
+    for raw in raw_roles:
+        if raw in _NON_SALES_RAW_ROLES:
+            return None
+        norm = normalize_role(raw)
+        if norm in _NON_SALES_CANONICAL_ROLES:
+            return None
+        if norm not in _SALES_HIERARCHY_ROLES:
+            return None
+        canonical_roles.add(norm)
+    if not canonical_roles:
+        return None
+
+    explicit_emp_dept = (
+        normalize_department(getattr(employee, "department", None))
+        if employee is not None
+        else None
+    )
+    explicit_user_dept = normalize_department(getattr(user, "department", None))
+    if explicit_emp_dept:
+        effective_department = explicit_emp_dept
+    elif explicit_user_dept:
+        effective_department = explicit_user_dept
+    else:
+        fallback_role = (
+            getattr(employee, "role", None) if employee is not None else None
+        ) or getattr(user, "role", None)
+        effective_department = (
+            normalize_department(get_department_for_role(fallback_role)) or DEPT_SALES
+        )
+    if effective_department != DEPT_SALES:
+        return None
+
+    return max(
+        canonical_roles,
+        key=lambda role_name: _SALES_HIERARCHY_PRIORITY.get(role_name, 0),
+    )
+
+
+def get_sales_roster_employee_ids(db: Session) -> List[int]:
+    """Return Employee IDs in the Sales roster (excluding BD and Admin)."""
+    # Imported lazily because department_service imports hierarchy_service.
+    from services.business_development_service import employee_is_bd
+    from services.department_service import employee_department
+
+    roster_ids: List[int] = []
+    for employee in db.query(Employee).order_by(Employee.id.asc()).all():
+        if employee_is_bd(employee):
+            continue
+        raw_role = (employee.role or "").strip().upper()
+        if raw_role in _ADMIN_RAW_ROLES:
+            continue
+        if normalize_role(employee.role) == ROLE_ADMIN:
+            continue
+        if employee_department(employee) != DEPT_SALES:
+            continue
+        roster_ids.append(employee.id)
+    return roster_ids
+
+
+def get_sales_hierarchy_team_employee_ids(user: User, db: Session) -> List[int]:
+    """Return the Sales roster employees visible to a Sales actor.
+
+    Sales Managers and Sales Leads see their full reporting hierarchy branch;
+    Sales Executives see only their own employee record.  Non-Sales users and
+    Admins get an empty list here (Admins use the shared roster helper).
+    """
+    if not user:
+        return []
+    sales_role = resolve_sales_hierarchy_role(user, db=db)
+    if sales_role is None:
+        return []
+    roster_ids = set(get_sales_roster_employee_ids(db))
+    own_emp = db.query(Employee).filter(Employee.user_id == user.id).first()
+    if sales_role == ROLE_SALES_EXECUTIVE:
+        if own_emp is not None and own_emp.id in roster_ids:
+            return [own_emp.id]
+        return []
+    team_ids = set(get_team_employee_ids_from_user(user, db))
+    if own_emp is not None:
+        team_ids.add(own_emp.id)
+    return sorted(team_ids & roster_ids)
+
+
+def resolve_sales_lead_filter_scope(
+    user: User,
+    sales_lead_id: Optional[int],
+    db: Session,
+) -> Tuple[Employee, List[int]]:
+    """Validate a Sales Lead filter and return its authorized employee scope."""
+    try:
+        lead_id = int(sales_lead_id)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Sales Lead not found.",
+        )
+
+    lead = db.query(Employee).filter(Employee.id == lead_id).first()
+    roster_ids = set(get_sales_roster_employee_ids(db))
+    if (
+        not lead
+        or lead_id not in roster_ids
+        or normalize_role(lead.role) != ROLE_SALES_LEAD
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Sales Lead not found.",
+        )
+
+    raw_role = (getattr(user, "role", None) or "").strip().upper()
+    if raw_role in _ADMIN_RAW_ROLES:
+        authorized_ids = set(roster_ids)
+    elif resolve_sales_hierarchy_role(user, db=db) is not None:
+        authorized_ids = set(get_sales_hierarchy_team_employee_ids(user, db))
+    else:
+        authorized_ids = set()
+
+    if lead_id not in authorized_ids:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Access forbidden: Sales Lead is outside your authorized "
+                "Sales scope."
+            ),
+        )
+
+    team_ids = (set(get_employee_team_ids(lead_id, db)) & authorized_ids) | {lead_id}
+    return lead, sorted(team_ids)
+
+
+def get_sales_lead_scope_employee_ids(
+    user: User, db: Session
+) -> Optional[List[int]]:
+    """Return the Sales employee scope for the caller's effective Sales role.
+
+    ``None`` means the caller is not an effective Sales hierarchy actor.
+    """
+    sales_role = resolve_sales_hierarchy_role(user, db=db)
+    if sales_role is None:
+        return None
+    return get_sales_hierarchy_team_employee_ids(user, db)
+
 def get_eligible_managers(
     role: str,
     department: Optional[str] = None,
@@ -597,39 +814,21 @@ def get_authorized_performance_employee_ids(user: User, db: Session) -> Optional
     from services.permission_service import get_user_view_scope
     scope = get_user_view_scope(user, "employees", db)
 
-    # 1b. Sales Lead: strictly self + Sales employees assigned under them.
-    # This is enforced even if the role's permissions were widened, and it
-    # never includes Support, BD, or other teams.
-    if norm_role == ROLE_SALES_LEAD:
-        team_emp_ids = get_team_employee_ids_from_user(user, db)
-        if emp.id not in team_emp_ids:
-            team_emp_ids.append(emp.id)
-        valid_sales_emps = db.query(Employee.id).filter(
-            Employee.id.in_(team_emp_ids),
-            Employee.role.in_(list(SALES_LEAD_ROLES | SALES_EXECUTIVE_ROLES)),
-        ).all()
-        return [e[0] for e in valid_sales_emps]
+    # 1b. Effective Sales hierarchy roles are always restricted to the shared
+    # Sales reporting branch, even if role permissions were widened.
+    sales_role = resolve_sales_hierarchy_role(user, employee=emp, db=db)
+    if sales_role in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD):
+        return get_sales_hierarchy_team_employee_ids(user, db)
+    if sales_role == ROLE_SALES_EXECUTIVE:
+        roster_ids = set(get_sales_roster_employee_ids(db))
+        if scope == "team":
+            team_ids = set(get_team_employee_ids_from_user(user, db))
+            team_ids.add(emp.id)
+            return sorted(team_ids & roster_ids)
+        return [emp.id] if emp.id in roster_ids else []
 
     if scope == "company":
         return None
-
-    # 2. Sales Manager: can view only employees belonging to their assigned Sales team and reporting hierarchy
-    if norm_role == ROLE_SALES_MANAGER:
-        team_emp_ids = get_team_employee_ids_from_user(user, db)
-        if emp.id not in team_emp_ids:
-            team_emp_ids.append(emp.id)
-        # Strictly ensure employees belong to Sales department/roles
-        valid_sales_emps = db.query(Employee.id).filter(
-            Employee.id.in_(team_emp_ids),
-            Employee.role.in_(list(SALES_MANAGER_ROLES | SALES_LEAD_ROLES | SALES_EXECUTIVE_ROLES))
-        ).all()
-        return [e[0] for e in valid_sales_emps]
-
-    # 3. Sales Executive: can view only their own performance metrics unless explicit permission allows additional access
-    if norm_role == ROLE_SALES_EXECUTIVE:
-        if scope == "team":
-            return get_team_employee_ids_from_user(user, db)
-        return [emp.id]
 
     # 4. Support Manager: can view only employees in their assigned Support team and reporting hierarchy
     if norm_role == ROLE_SUPPORT_MANAGER:

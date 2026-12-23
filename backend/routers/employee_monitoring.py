@@ -32,8 +32,10 @@ from services.hierarchy_service import (
     get_authorized_performance_employee_ids,
     get_department_for_role,
     normalize_role,
+    resolve_sales_hierarchy_role,
     ROLE_ADMIN,
     ROLE_SALES_LEAD,
+    ROLE_SALES_EXECUTIVE,
     ROLE_SALES_MANAGER,
 )
 from services.revenue_service import RevenueService
@@ -411,7 +413,11 @@ def get_all_employee_call_records(
     query = db.query(CallLog)
     if not is_bd_special_admin(current_user, db):
         query = apply_call_log_department_scope(query, current_user, db)
-        if user_is_bd(current_user, db) or normalize_role(current_user.role) == ROLE_SALES_LEAD:
+        sales_hierarchy_role = resolve_sales_hierarchy_role(current_user, db=db)
+        if user_is_bd(current_user, db) or sales_hierarchy_role in (
+            ROLE_SALES_LEAD,
+            ROLE_SALES_EXECUTIVE,
+        ):
             query = query.filter(CallLog.employee_id.in_(effective_emp_ids))
         else:
             query = query.filter(

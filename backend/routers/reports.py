@@ -25,6 +25,7 @@ from services.hierarchy_service import (
     ROLE_SALES_MANAGER,
     ROLE_SALES_LEAD,
     ROLE_SALES_EXECUTIVE,
+    resolve_sales_hierarchy_role,
     ROLE_SUPPORT_MANAGER,
     ROLE_SUPPORT_EXECUTIVE,
     ROLE_BD_MANAGER,
@@ -36,6 +37,7 @@ from services.hierarchy_service import (
     DEPT_BUSINESS_DEVELOPMENT,
 )
 from services.business_development_service import (
+    apply_customer_department_scope,
     apply_lead_department_scope,
     apply_quotation_department_scope,
     apply_related_lead_department_scope,
@@ -1055,16 +1057,28 @@ def dashboard_stats(
         db, current_user, DEPT_SALES
     )
     sales_employee_id_set = set(sales_employee_ids)
+    sales_hierarchy_role = resolve_sales_hierarchy_role(current_user, db=db)
+    strict_sales_team_scope = sales_hierarchy_role in (
+        ROLE_SALES_LEAD,
+        ROLE_SALES_EXECUTIVE,
+    )
 
     if scope == "own" and current_emp:
         lead_query = lead_query.filter(Lead.assigned_to == current_emp.id)
     elif sales_employee_ids:
-        lead_query = lead_query.filter(
-            or_(
-                Lead.assigned_to.in_(sales_employee_ids),
-                Lead.assigned_to.is_(None),
+        if strict_sales_team_scope:
+            lead_query = lead_query.filter(
+                Lead.assigned_to.in_(sales_employee_ids)
             )
-        )
+        else:
+            lead_query = lead_query.filter(
+                or_(
+                    Lead.assigned_to.in_(sales_employee_ids),
+                    Lead.assigned_to.is_(None),
+                )
+            )
+    elif strict_sales_team_scope:
+        lead_query = lead_query.filter(Lead.id == -1)
     else:
         lead_query = lead_query.filter(Lead.assigned_to.is_(None))
 
@@ -1075,7 +1089,7 @@ def dashboard_stats(
         won_include_unassigned = False
     else:
         won_employee_ids = list(sales_employee_ids)
-        won_include_unassigned = True
+        won_include_unassigned = not strict_sales_team_scope
     dashboard_sales = RevenueService.get_sales_summary(
         db=db,
         employee_ids_filter=won_employee_ids,
@@ -1150,21 +1164,12 @@ def dashboard_stats(
     lost_leads = int(lead_metrics.lost_leads or 0)
     proposal_leads = int(lead_metrics.proposal_leads or 0)
 
-    # Customers converted from BD leads are BD records and are excluded from
-    # the Sales dashboard count for every non-BD dashboard view.
-    bd_lead_ids = select(Lead.id).where(
-        Lead.department_id == DEPT_BUSINESS_DEVELOPMENT
-    )
-    total_customers = (
-        db.query(Customer)
-        .filter(
-            or_(
-                Customer.converted_from_lead.is_(None),
-                ~Customer.converted_from_lead.in_(bd_lead_ids),
-            )
-        )
-        .count()
-    )
+    # Customers follow the same department/hierarchy scope as leads: legacy
+    # unattached customers remain visible, BD-converted customers never enter
+    # a non-BD dashboard, and Sales roles only count their authorised branch.
+    total_customers = apply_customer_department_scope(
+        db.query(Customer), current_user, db
+    ).count()
 
     call_metrics = call_query.with_entities(
         func.count(CallLog.id).label("total_calls"),
@@ -1274,6 +1279,17 @@ def dashboard_stats(
                 Lead.assigned_to == current_emp.id
             )
         )
+    elif strict_sales_team_scope:
+        if sales_employee_ids:
+            act_query = act_query.filter(
+                or_(
+                    LeadActivity.performed_by.in_(sales_employee_ids),
+                    LeadActivity.employee_id.in_(sales_employee_ids),
+                    Lead.assigned_to.in_(sales_employee_ids),
+                )
+            )
+        else:
+            act_query = act_query.filter(LeadActivity.id == -1)
     elif sales_employee_ids:
         act_query = act_query.filter(
             or_(
@@ -1482,8 +1498,29 @@ def sales_overview_report(
         else []
     )
 
-    if scope == "own" and current_emp:
-        lead_query = lead_query.filter(Lead.assigned_to == current_emp.id)
+    sales_hierarchy_role = resolve_sales_hierarchy_role(
+        current_user, employee=current_emp, db=db
+    )
+    strict_sales_team_scope = sales_hierarchy_role in (
+        ROLE_SALES_LEAD,
+        ROLE_SALES_EXECUTIVE,
+    )
+    own_scope = (scope == "own") or (
+        sales_hierarchy_role == ROLE_SALES_EXECUTIVE
+    )
+
+    if own_scope:
+        if current_emp:
+            lead_query = lead_query.filter(Lead.assigned_to == current_emp.id)
+        else:
+            lead_query = lead_query.filter(Lead.id == -1)
+    elif strict_sales_team_scope:
+        if sales_employee_ids:
+            lead_query = lead_query.filter(
+                Lead.assigned_to.in_(sales_employee_ids)
+            )
+        else:
+            lead_query = lead_query.filter(Lead.id == -1)
     elif sales_employee_ids:
         lead_query = lead_query.filter(
             or_(
@@ -1494,26 +1531,33 @@ def sales_overview_report(
     else:
         lead_query = lead_query.filter(Lead.assigned_to.is_(None))
 
+    if own_scope:
+        quote_scope_employee_ids = [current_emp.id] if current_emp else []
+        quote_scope_employee_names = (
+            [current_emp.name] if current_emp and current_emp.name else []
+        )
+    else:
+        quote_scope_employee_ids = list(sales_employee_ids)
+        quote_scope_employee_names = sales_employee_names
+
     def _scoped_quote_query():
         quote_q = apply_quotation_department_scope(
             db.query(Quotation), current_user, db
         )
         lead_ids = lead_query.with_entities(Lead.id)
-        if sales_employee_ids:
-            conditions = [
-                Quotation.assigned_to.in_(sales_employee_ids),
-                Quotation.created_by.in_(sales_employee_ids),
-                Quotation.lead_id.in_(lead_ids),
-            ]
-            if sales_employee_names:
-                conditions.append(
-                    or_(*(
-                        Quotation.prepared_by.ilike(f"%{name}%")
-                        for name in sales_employee_names
-                    ))
-                )
-            return quote_q.filter(or_(*conditions))
-        return quote_q.filter(Quotation.lead_id.in_(lead_ids))
+        conditions = [
+            Quotation.assigned_to.in_(quote_scope_employee_ids),
+            Quotation.created_by.in_(quote_scope_employee_ids),
+            Quotation.lead_id.in_(lead_ids),
+        ]
+        if quote_scope_employee_names:
+            conditions.append(
+                or_(*(
+                    Quotation.prepared_by.ilike(f"%{name}%")
+                    for name in quote_scope_employee_names
+                ))
+            )
+        return quote_q.filter(or_(*conditions))
 
     # Optional Filters
     if salesperson_id and salesperson_id > 0:
@@ -1547,12 +1591,12 @@ def sales_overview_report(
     # Shared won-sales summary. This includes confirmed paid invoices even when
     # they are not linked to a lead, while still deduplicating invoices against
     # their won lead. Zero-value documents never inflate the counters.
-    if scope == "own" and current_emp:
-        overview_employee_ids = [current_emp.id]
+    if own_scope:
+        overview_employee_ids = [current_emp.id] if current_emp else []
         overview_include_unassigned = False
     else:
         overview_employee_ids = list(sales_employee_ids)
-        overview_include_unassigned = True
+        overview_include_unassigned = not strict_sales_team_scope
 
     def _summary_for(period_start=None, period_end=None):
         summary = RevenueService.get_sales_summary(
@@ -1911,10 +1955,10 @@ def sales_overview_report(
         db.query(Employee)
         .filter(
             Employee.status == "ACTIVE",
-            Employee.id.in_(sales_employee_ids),
+            Employee.id.in_(overview_employee_ids),
         )
         .all()
-        if sales_employee_ids
+        if overview_employee_ids
         else []
     )
     emp_rev_calc = {}
@@ -2113,33 +2157,45 @@ def sales_revenue_report(
     if scope == "none":
         scope = get_user_view_scope(current_user, "leads", db)
 
+    sales_hierarchy_role = resolve_sales_hierarchy_role(
+        current_user, employee=current_emp, db=db
+    )
+    strict_sales_team_scope = sales_hierarchy_role in (
+        ROLE_SALES_LEAD,
+        ROLE_SALES_EXECUTIVE,
+    )
+    own_scope = (scope == "own") or (
+        sales_hierarchy_role == ROLE_SALES_EXECUTIVE
+    )
+
     sales_employee_ids = get_department_performance_employee_ids(
         db, current_user, DEPT_SALES
     )
     # Narrow the authorised Sales roster before any quote/lead/revenue query,
     # so a crafted team name can never widen visibility.
     sales_employee_ids = _narrow_scope_to_team(db, team, sales_employee_ids)
-    active_emps = (
-        db.query(Employee)
-        .filter(
-            Employee.status == "ACTIVE",
-            Employee.id.in_(sales_employee_ids),
-        )
-        .all()
-        if sales_employee_ids
-        else []
-    )
 
     # Base queries - Confirmed billing/invoice revenue
     quote_query = db.query(Quotation)
     lead_query = db.query(Lead)
 
-    if scope == "own" and current_emp:
-        scoped_emp_ids = [current_emp.id]
+    if own_scope:
+        scoped_emp_ids = [current_emp.id] if current_emp else []
     else:
         # Team, department and Admin/company views all stay inside the Sales
         # roster resolved from the authenticated user's permissions.
         scoped_emp_ids = list(sales_employee_ids)
+
+    active_emps = (
+        db.query(Employee)
+        .filter(
+            Employee.status == "ACTIVE",
+            Employee.id.in_(scoped_emp_ids),
+        )
+        .all()
+        if scoped_emp_ids
+        else []
+    )
 
     scoped_employee_names = (
         [
@@ -2153,32 +2209,37 @@ def sales_revenue_report(
         else []
     )
 
-    if scope == "own" and current_emp:
-        lead_scope_clause = Lead.assigned_to == current_emp.id
+    if own_scope:
+        if current_emp:
+            lead_scope_clause = Lead.assigned_to == current_emp.id
+        else:
+            lead_scope_clause = Lead.id == -1
+    elif strict_sales_team_scope:
+        if scoped_emp_ids:
+            lead_scope_clause = Lead.assigned_to.in_(scoped_emp_ids)
+        else:
+            lead_scope_clause = Lead.id == -1
     else:
         lead_scope_clause = or_(
             Lead.assigned_to.in_(scoped_emp_ids),
             Lead.assigned_to.is_(None),
         )
 
-    if scoped_emp_ids:
-        scoped_lead_ids = db.query(Lead.id).filter(lead_scope_clause)
-        quote_conditions = [
-            Quotation.assigned_to.in_(scoped_emp_ids),
-            Quotation.created_by.in_(scoped_emp_ids),
-            Quotation.lead_id.in_(scoped_lead_ids),
-        ]
-        if scoped_employee_names:
-            quote_conditions.append(
-                or_(*(
-                    Quotation.prepared_by.ilike(f"%{name}%")
-                    for name in scoped_employee_names
-                ))
-            )
-        quote_query = quote_query.filter(or_(*quote_conditions))
-        lead_query = lead_query.filter(lead_scope_clause)
-    else:
-        lead_query = lead_query.filter(Lead.assigned_to.is_(None))
+    scoped_lead_ids = db.query(Lead.id).filter(lead_scope_clause)
+    quote_conditions = [
+        Quotation.assigned_to.in_(scoped_emp_ids),
+        Quotation.created_by.in_(scoped_emp_ids),
+        Quotation.lead_id.in_(scoped_lead_ids),
+    ]
+    if scoped_employee_names:
+        quote_conditions.append(
+            or_(*(
+                Quotation.prepared_by.ilike(f"%{name}%")
+                for name in scoped_employee_names
+            ))
+        )
+    quote_query = quote_query.filter(or_(*quote_conditions))
+    lead_query = lead_query.filter(lead_scope_clause)
 
     # Salesperson Filter
     if salesperson_id and salesperson_id > 0:
@@ -2226,8 +2287,8 @@ def sales_revenue_report(
         employee_ids_filter=allowed_emp_ids,
         # Company/team/department reports must include confirmed invoices that
         # were recorded without a salesperson (for example by Finance). Own-scope
-        # reports stay strictly limited to the logged-in salesperson.
-        include_unassigned=(scope != "own"),
+        # and strict Sales Lead/Executive reports exclude unattributed revenue.
+        include_unassigned=(not own_scope and not strict_sales_team_scope),
     )
     revenue_transactions = sales_summary["revenue_transactions"]
 
@@ -2242,7 +2303,7 @@ def sales_revenue_report(
             end_date=period["previous_end"],
             salesperson_id=salesperson_id,
             employee_ids_filter=allowed_emp_ids,
-            include_unassigned=(scope != "own"),
+            include_unassigned=(not own_scope and not strict_sales_team_scope),
         )
         previous_quote_query = scoped_quote_query.filter(
             func.coalesce(Quotation.issue_date, Quotation.created_at)

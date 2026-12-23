@@ -66,6 +66,7 @@ const Employees = () => {
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('ALL');
   const [roleFilter, setRoleFilter] = useState('ALL');
+  const [salesLeadFilter, setSalesLeadFilter] = useState('ALL');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -513,14 +514,61 @@ const Employees = () => {
     return 'Required: Active Manager';
   };
 
+  const salesLeadUsers = usersList.filter(
+    (usr) => (usr.role || '').toUpperCase() === 'SALES_LEAD'
+  );
+
+  const reportingToName = (usr) =>
+    usr.reporting_to_name || usr.manager_name || usr.reporting_manager_name || '';
+
+  const reportingToRole = (usr) =>
+    usr.reporting_to_role || usr.manager_role || usr.reporting_manager_role || '';
+
+  const salesLeadNameFor = (usr) => {
+    if (usr.sales_lead_name) return usr.sales_lead_name;
+    if (usr.sales_lead_id == null) return '';
+    const lead = salesLeadUsers.find(
+      (candidate) => candidate.employee_id != null && candidate.employee_id === usr.sales_lead_id
+    );
+    return lead?.name || '';
+  };
+
+  const matchesSalesLeadFilter = (usr) => {
+    if (salesLeadFilter === 'ALL') return true;
+    const selectedLead = salesLeadUsers.find(
+      (lead) => String(lead.employee_id ?? lead.id) === String(salesLeadFilter)
+    );
+    if (!selectedLead) return false;
+    // Keep the selected Sales Lead's own account visible.
+    if (String(usr.id) === String(selectedLead.id)) return true;
+    if (
+      selectedLead.employee_id != null &&
+      usr.sales_lead_id != null &&
+      String(usr.sales_lead_id) === String(selectedLead.employee_id)
+    ) {
+      return true;
+    }
+    const selectedName = (selectedLead.name || '').trim().toLowerCase();
+    const linkedName = (usr.sales_lead_name || '').trim().toLowerCase();
+    return Boolean(selectedName && linkedName === selectedName);
+  };
+
   const filteredUsers = usersList.filter(usr => {
+    const searchValue = search.toLowerCase();
+    const resolvedReportingTo = reportingToName(usr);
+    const resolvedReportingRole = reportingToRole(usr);
+    const resolvedSalesLead = salesLeadNameFor(usr);
     const matchesSearch = 
-      usr.name?.toLowerCase().includes(search.toLowerCase()) ||
-      usr.email?.toLowerCase().includes(search.toLowerCase()) ||
-      usr.username?.toLowerCase().includes(search.toLowerCase()) ||
-      usr.role?.toLowerCase().includes(search.toLowerCase()) ||
-      usr.department?.toLowerCase().includes(search.toLowerCase()) ||
-      usr.reporting_manager_name?.toLowerCase().includes(search.toLowerCase());
+      usr.name?.toLowerCase().includes(searchValue) ||
+      usr.email?.toLowerCase().includes(searchValue) ||
+      usr.username?.toLowerCase().includes(searchValue) ||
+      usr.role?.toLowerCase().includes(searchValue) ||
+      usr.department?.toLowerCase().includes(searchValue) ||
+      usr.reporting_manager_name?.toLowerCase().includes(searchValue) ||
+      usr.sales_lead_name?.toLowerCase().includes(searchValue) ||
+      resolvedReportingTo.toLowerCase().includes(searchValue) ||
+      resolvedReportingRole.toLowerCase().includes(searchValue) ||
+      resolvedSalesLead.toLowerCase().includes(searchValue);
 
     const matchesDept = deptFilter === 'ALL' || 
       (usr.department || '').toUpperCase() === deptFilter.toUpperCase() ||
@@ -528,11 +576,11 @@ const Employees = () => {
 
     const matchesRole = roleFilter === 'ALL' || usr.role === roleFilter;
 
-    return matchesSearch && matchesDept && matchesRole;
+    return matchesSearch && matchesDept && matchesRole && matchesSalesLeadFilter(usr);
   });
 
   const handleExportUsersCSV = () => {
-    const headers = ['ID', 'Full Name', 'Username', 'Email', 'Phone', 'Department', 'Role', 'Reporting Manager', 'Status'];
+    const headers = ['ID', 'Full Name', 'Username', 'Email', 'Phone', 'Department', 'Role', 'Reporting To', 'Reporting To Role', 'Sales Lead', 'Status'];
     const rows = filteredUsers.map(u => [
       u.id,
       `"${(u.name || '').replace(/"/g, '""')}"`,
@@ -541,7 +589,9 @@ const Employees = () => {
       `"${(u.phone || '').replace(/"/g, '""')}"`,
       `"${(u.department || '').replace(/"/g, '""')}"`,
       `"${(u.role || '').replace(/"/g, '""')}"`,
-      `"${(u.reporting_manager_name || '').replace(/"/g, '""')}"`,
+      `"${(reportingToName(u) || '').replace(/"/g, '""')}"`,
+      `"${(reportingToRole(u) || '').replace(/"/g, '""')}"`,
+      `"${(salesLeadNameFor(u) || '').replace(/"/g, '""')}"`,
       `"${(u.status || '').replace(/"/g, '""')}"`
     ]);
     const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
@@ -686,7 +736,7 @@ const Employees = () => {
               <Search size={18} className="search-icon" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
               <input 
                 type="text" 
-                placeholder="Search by name, email, department, manager..." 
+                placeholder="Search by name, email, department, reporting to..." 
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 style={{ width: '100%', padding: '9px 12px 9px 38px', borderRadius: '8px', border: '1px solid #cbd5e1' }}
@@ -713,6 +763,20 @@ const Employees = () => {
                 <option value="ALL">All Roles</option>
                 {visibleStandardRoles.map(r => (
                   <option key={r.value} value={r.value}>{r.label}</option>
+                ))}
+              </select>
+
+              <select
+                value={salesLeadFilter}
+                onChange={(e) => setSalesLeadFilter(e.target.value)}
+                aria-label="Filter by Sales Lead"
+                style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem', fontWeight: '500' }}
+              >
+                <option value="ALL">All Sales Leads</option>
+                {salesLeadUsers.map(lead => (
+                  <option key={lead.id} value={lead.employee_id ?? lead.id}>
+                    {lead.name}
+                  </option>
                 ))}
               </select>
 
@@ -746,7 +810,7 @@ const Employees = () => {
                   <th style={{ padding: '12px 14px', fontSize: '0.8rem', color: '#64748b', fontWeight: '700' }}>EMPLOYEE</th>
                   <th style={{ padding: '12px 14px', fontSize: '0.8rem', color: '#64748b', fontWeight: '700' }}>DEPARTMENT</th>
                   <th style={{ padding: '12px 14px', fontSize: '0.8rem', color: '#64748b', fontWeight: '700' }}>ROLE</th>
-                  <th style={{ padding: '12px 14px', fontSize: '0.8rem', color: '#64748b', fontWeight: '700' }}>REPORTING MANAGER</th>
+                  <th style={{ padding: '12px 14px', fontSize: '0.8rem', color: '#64748b', fontWeight: '700' }}>REPORTING TO</th>
                   <th style={{ padding: '12px 14px', fontSize: '0.8rem', color: '#64748b', fontWeight: '700' }}>DIRECT REPORTS</th>
                   <th style={{ padding: '12px 14px', fontSize: '0.8rem', color: '#64748b', fontWeight: '700' }}>STATUS</th>
                   {currentUser?.role === 'ADMIN' && <th style={{ padding: '12px 14px', fontSize: '0.8rem', color: '#64748b', fontWeight: '700', textAlign: 'right' }}>ACTIONS</th>}
@@ -769,6 +833,8 @@ const Employees = () => {
                   filteredUsers.map((usr) => {
                     const deptBadge = getDepartmentBadgeStyle(usr.department);
                     const roleBadge = getRoleBadgeStyle(usr.role);
+                    const resolvedReportingTo = reportingToName(usr);
+                    const resolvedReportingRole = reportingToRole(usr);
                     return (
                       <tr key={usr.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '12px 14px', color: '#64748b', fontSize: '0.85rem' }}>#{usr.id}</td>
@@ -809,12 +875,12 @@ const Employees = () => {
                           </span>
                         </td>
                         <td style={{ padding: '12px 14px' }}>
-                          {usr.reporting_manager_name ? (
+                          {resolvedReportingTo ? (
                             <div>
-                              <strong style={{ fontSize: '0.85rem', color: '#1e293b' }}>{usr.reporting_manager_name}</strong>
-                              {usr.reporting_manager_role && (
+                              <strong style={{ fontSize: '0.85rem', color: '#1e293b' }}>{resolvedReportingTo}</strong>
+                              {resolvedReportingRole && (
                                 <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                                  ({getRoleBadgeStyle(usr.reporting_manager_role).label})
+                                  ({getRoleBadgeStyle(resolvedReportingRole).label})
                                 </div>
                               )}
                             </div>

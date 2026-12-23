@@ -105,7 +105,9 @@ from services.hierarchy_service import (
     ROLE_SALES_EXECUTIVE,
     ROLE_SUPPORT_MANAGER,
     ROLE_SUPPORT_EXECUTIVE,
-    SUPPORT_MANAGER_ROLES
+    SUPPORT_MANAGER_ROLES,
+    resolve_sales_hierarchy_role,
+    get_sales_hierarchy_team_employee_ids,
 )
 from services.department_service import get_department_performance_employee_ids
 from services.excel_service import (
@@ -162,6 +164,29 @@ def get_employee_for_user(user: User, db: Session) -> Optional[Employee]:
     return db.query(Employee).filter(Employee.user_id == user.id).first()
 
 
+def _apply_sales_hierarchy_lead_scope(query, current_user: User, db: Session):
+    """Apply the effective Sales hierarchy branch to a lead query.
+
+    Returns ``None`` when the caller is not an effective Sales hierarchy
+    actor so legacy Admin/non-Sales behavior can be preserved by callers.
+    Sales Managers retain unassigned leads for distribution; Sales Leads and
+    Sales Executives never see unassigned leads.
+    """
+    sales_role = resolve_sales_hierarchy_role(current_user, db=db)
+    if sales_role not in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE):
+        return None
+    team_ids = get_sales_hierarchy_team_employee_ids(current_user, db)
+    if sales_role == ROLE_SALES_MANAGER:
+        if team_ids:
+            return query.filter(
+                or_(Lead.assigned_to.in_(team_ids), Lead.assigned_to.is_(None))
+            )
+        return query.filter(Lead.assigned_to.is_(None))
+    if team_ids:
+        return query.filter(Lead.assigned_to.in_(team_ids))
+    return query.filter(Lead.id == -1)
+
+
 def _apply_sales_lead_scope(query, current_user: User, db: Session):
     """Restrict a lead query to the Sales dashboard population.
 
@@ -169,12 +194,15 @@ def _apply_sales_lead_scope(query, current_user: User, db: Session):
     plus unassigned leads. The default Leads list is wider (all non-BD leads),
     so an explicit ``sales_only`` request must intersect the two.
     """
+    scoped = _apply_sales_hierarchy_lead_scope(query, current_user, db)
+    if scoped is not None:
+        return scoped
     sales_employee_ids = get_department_performance_employee_ids(
         db, current_user, DEPT_SALES
     )
-    if normalize_role(current_user.role) == ROLE_SALES_LEAD:
-        # A Sales Lead dashboard is strictly self + assigned team leads.
-        # Unassigned leads are not part of the lead's team scope.
+    if normalize_role(current_user.role) in (ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE):
+        # Sales Lead/Executive dashboards are strictly self + assigned team
+        # leads. Unassigned leads are not part of their scope.
         if sales_employee_ids:
             return query.filter(Lead.assigned_to.in_(sales_employee_ids))
         return query.filter(Lead.id == -1)
@@ -1073,6 +1101,12 @@ def list_leads(
         if eff_assigned_to:
             query = query.filter(Lead.assigned_to == eff_assigned_to)
 
+    # Effective Sales hierarchy actors are always restricted to their own
+    # reporting branch, regardless of the configured generic view scope.
+    hierarchy_scoped = _apply_sales_hierarchy_lead_scope(query, current_user, db)
+    if hierarchy_scoped is not None:
+        query = hierarchy_scoped
+
     if sales_only:
         # A BD user has no Sales roster; return an empty result rather than
         # accidentally exposing unassigned BD leads through the Sales filter.
@@ -1265,6 +1299,10 @@ def get_leads_stats(
             base_query = base_query.filter(Lead.assigned_to.in_(team_ids))
         else:
             base_query = base_query.filter(or_(Lead.assigned_to.in_(team_ids), Lead.assigned_to == None))
+
+    hierarchy_scoped = _apply_sales_hierarchy_lead_scope(base_query, current_user, db)
+    if hierarchy_scoped is not None:
+        base_query = hierarchy_scoped
 
     if sales_only:
         if user_is_bd(current_user, db):

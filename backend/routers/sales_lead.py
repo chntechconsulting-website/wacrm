@@ -28,6 +28,10 @@ class HierarchyAssignmentPayload(BaseModel):
         return self
 
 
+def _optional_int(value) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 @router.get("/dashboard")
 def sales_lead_dashboard(
     period_type: Optional[str] = Query(None, description="monthly, quarterly or yearly"),
@@ -61,6 +65,7 @@ def sales_lead_team(
     search: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     role: Optional[str] = Query(None),
+    sales_lead_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -75,6 +80,7 @@ def sales_lead_team(
         search=search,
         status_filter=status,
         role_filter=role,
+        sales_lead_id=_optional_int(sales_lead_id),
     )
 
 
