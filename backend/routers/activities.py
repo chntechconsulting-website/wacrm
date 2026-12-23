@@ -12,7 +12,11 @@ from services.activity_visibility_service import (
     apply_support_lead_scope,
     user_activity_department,
 )
-from services.hierarchy_service import ROLE_ADMIN, normalize_role
+from services.hierarchy_service import (
+    ROLE_ADMIN,
+    get_team_employee_ids_from_user,
+    normalize_role,
+)
 from services.business_development_service import (
     employee_is_bd,
     ensure_customer_department_access,
@@ -129,8 +133,11 @@ def get_activities(
         query = query.filter(Lead.source.ilike(f"%{src_upper}%"))
 
     # 6. Role & Scope Enforcement (Backend Level Authorization)
-    user_role = (current_user.role or "").upper()
+    user_role = normalize_role(current_user.role)
     emp_id = current_user.employee.id if (hasattr(current_user, 'employee') and current_user.employee) else None
+    if emp_id is None:
+        emp_row = db.query(Employee).filter(Employee.user_id == current_user.id).first()
+        emp_id = emp_row.id if emp_row else None
 
     target_scope = (scope or "").upper()
     if target_scope == "MY" or (user_role == "EMPLOYEE" and target_scope != "ALL"):
@@ -142,11 +149,13 @@ def get_activities(
                     Lead.assigned_to == emp_id
                 )
             )
+        else:
+            query = query.filter(LeadActivity.id == -1)
     elif target_scope == "MANAGER" or user_role == "MANAGER":
         if emp_id:
-            subordinates = db.query(Employee.id).filter(Employee.manager_id == emp_id).all()
-            sub_ids = [s[0] for s in subordinates]
-            sub_ids.append(emp_id)
+            sub_ids = list(get_team_employee_ids_from_user(current_user, db))
+            if emp_id not in sub_ids:
+                sub_ids.append(emp_id)
             query = query.filter(
                 or_(
                     LeadActivity.performed_by.in_(sub_ids),
@@ -154,6 +163,8 @@ def get_activities(
                     Lead.assigned_to.in_(sub_ids)
                 )
             )
+        else:
+            query = query.filter(LeadActivity.id == -1)
 
     # 7. Execution & Pagination
     activities = query.order_by(desc(LeadActivity.created_at)).offset(offset).limit(limit).all()

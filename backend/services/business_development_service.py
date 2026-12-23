@@ -600,7 +600,29 @@ def can_access_lead_department(lead, user: User, db: Session) -> bool:
         scope_ids = set(get_bd_scope_employee_ids(user, db))
         return getattr(lead, "assigned_to", None) in scope_ids
     # A BD user never receives a normal Sales/Support lead.
-    return not user_is_bd(user, db)
+    if user_is_bd(user, db):
+        return False
+
+    from services.hierarchy_service import (
+        ROLE_SALES_LEAD,
+        ROLE_SALES_MANAGER,
+        get_team_employee_ids_from_user,
+        normalize_role,
+    )
+
+    norm_role = normalize_role(getattr(user, "role", None))
+    if norm_role in (ROLE_SALES_LEAD, ROLE_SALES_MANAGER):
+        emp = db.query(Employee).filter(Employee.user_id == user.id).first()
+        team_ids = set(get_team_employee_ids_from_user(user, db))
+        if emp is not None:
+            team_ids.add(emp.id)
+        assigned_to = getattr(lead, "assigned_to", None)
+        if assigned_to is not None:
+            return assigned_to in team_ids
+        # A Sales Manager can still open unassigned Sales leads to distribute
+        # them. A Sales Lead is strictly scoped to their own assigned team.
+        return norm_role == ROLE_SALES_MANAGER
+    return True
 
 
 def ensure_lead_department_access(lead, user: User, db: Session) -> None:

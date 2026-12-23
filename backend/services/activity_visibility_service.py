@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from models.activity import LeadActivity
 from models.employee import Employee
+from models.lead import Lead
 from models.user import User
 from services.department_service import (
     employee_department,
@@ -40,7 +41,11 @@ from services.hierarchy_service import (
     DEPT_SALES,
     DEPT_SUPPORT,
     ROLE_ADMIN,
+    ROLE_SALES_EXECUTIVE,
+    ROLE_SALES_LEAD,
+    ROLE_SALES_MANAGER,
     get_department_for_role,
+    get_team_employee_ids_from_user,
     normalize_department,
     normalize_role,
 )
@@ -156,6 +161,52 @@ def _legacy_employee_clause(db: Session, department: str):
     )
 
 
+def _apply_sales_hierarchy_activity_scope(query, user: User, db: Session):
+    """Restrict Sales activities to the caller's reporting hierarchy.
+
+    Admin keeps company-wide visibility. Sales Executives see only their own
+    activity / assigned leads; Sales Leads see themselves plus assigned
+    Executives and Leads; Sales Managers see their whole branch including
+    Sales Leads. A Sales Lead never sees unassigned or cross-team records, and
+    a Sales Manager cannot see another manager's team.
+    """
+    norm_role = normalize_role(getattr(user, "role", None))
+    if norm_role not in (
+        ROLE_SALES_MANAGER,
+        ROLE_SALES_LEAD,
+        ROLE_SALES_EXECUTIVE,
+    ):
+        return query
+
+    own_emp = db.query(Employee).filter(Employee.user_id == user.id).first()
+    own_emp_id = own_emp.id if own_emp else None
+
+    if norm_role == ROLE_SALES_EXECUTIVE:
+        if not own_emp_id:
+            return query.filter(false())
+        team_ids = [own_emp_id]
+    else:
+        team_ids = list(get_team_employee_ids_from_user(user, db))
+        if own_emp_id and own_emp_id not in team_ids:
+            team_ids.append(own_emp_id)
+        if not team_ids:
+            return query.filter(false())
+
+    lead_conditions = [Lead.assigned_to.in_(team_ids)]
+    if norm_role == ROLE_SALES_MANAGER:
+        # A manager may inspect unassigned Sales leads to distribute them.
+        lead_conditions.append(Lead.assigned_to.is_(None))
+    lead_ids = select(Lead.id).where(or_(*lead_conditions))
+
+    return query.filter(
+        or_(
+            LeadActivity.performed_by.in_(team_ids),
+            LeadActivity.employee_id.in_(team_ids),
+            LeadActivity.lead_id.in_(lead_ids),
+        )
+    )
+
+
 def apply_activity_visibility_filter(query, user: User, db: Session):
     """Apply department ownership in SQL for the shared activity stream."""
     if not user:
@@ -180,7 +231,7 @@ def apply_activity_visibility_filter(query, user: User, db: Session):
     if department not in ACTIVITY_DEPARTMENTS:
         return query.filter(false())
 
-    return query.filter(
+    query = query.filter(
         or_(
             LeadActivity.department == department,
             and_(
@@ -189,6 +240,10 @@ def apply_activity_visibility_filter(query, user: User, db: Session):
             ),
         )
     )
+
+    if department == DEPT_SALES:
+        query = _apply_sales_hierarchy_activity_scope(query, user, db)
+    return query
 
 
 def apply_admin_activity_department_filter(query, db: Session, department: str):

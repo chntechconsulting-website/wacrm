@@ -40,7 +40,8 @@ const DEPARTMENTS = [
 ];
 
 const STANDARD_ROLES = [
-  { value: 'SALES_EXECUTIVE', label: 'Sales Executive', department: 'SALES', managerReq: 'Required: Active Sales Manager' },
+  { value: 'SALES_EXECUTIVE', label: 'Sales Executive', department: 'SALES', managerReq: 'Required: Active Sales Lead or Sales Manager' },
+  { value: 'SALES_LEAD', label: 'Sales Lead', department: 'SALES', managerReq: 'Required: Active Sales Manager' },
   { value: 'SALES_MANAGER', label: 'Sales Manager', department: 'SALES', managerReq: 'Required: Active Administrator' },
   { value: 'SUPPORT_EXECUTIVE', label: 'Support Executive', department: 'SUPPORT', managerReq: 'Required: Active Support Manager' },
   { value: 'SUPPORT_MANAGER', label: 'Support Manager', department: 'SUPPORT', managerReq: 'Required: Active Administrator' },
@@ -201,7 +202,7 @@ const Employees = () => {
   const handleRoleChangeInForm = (newRole, currentUserId = null) => {
     let dept = 'SALES';
     if (newRole === 'ADMIN' || newRole === 'META_REVIEWER') dept = 'ADMINISTRATION';
-    else if (newRole === 'SALES_MANAGER' || newRole === 'SALES_EXECUTIVE' || newRole === 'SALES' || newRole === 'MANAGER') dept = 'SALES';
+    else if (newRole === 'SALES_MANAGER' || newRole === 'SALES_LEAD' || newRole === 'SALES_EXECUTIVE' || newRole === 'SALES' || newRole === 'MANAGER') dept = 'SALES';
     else if (newRole === 'SUPPORT_MANAGER' || newRole === 'SUPPORT_EXECUTIVE' || newRole === 'SUPPORT') dept = 'SUPPORT';
     else if (newRole === 'FINANCE') dept = 'FINANCE';
     else if (newRole === 'BD_MANAGER' || newRole === 'BD_EXECUTIVE') dept = 'BUSINESS_DEVELOPMENT';
@@ -269,11 +270,15 @@ const Employees = () => {
     // Filter managers who can accept the reports of usr
     const isSales = (usr.role || '').includes('SALES') || usr.department === 'SALES';
     const isSupport = (usr.role || '').includes('SUPPORT') || usr.department === 'SUPPORT';
+    const isSalesLeadSource = (usr.role || '').toUpperCase() === 'SALES_LEAD';
     
     const candidates = usersList.filter(u => {
       if (u.id === usr.id) return false;
       if (!u.is_active) return false;
       if (isSales && (u.role === 'SALES_MANAGER' || u.role === 'ADMIN')) return true;
+      // A Sales Lead's direct reports are Sales Executives, who may also be
+      // reassigned to another active Sales Lead.
+      if (isSales && isSalesLeadSource && u.role === 'SALES_LEAD') return true;
       if (isSupport && (u.role === 'SUPPORT_MANAGER' || u.role === 'ADMIN')) return true;
       if (u.role === 'ADMIN') return true;
       return false;
@@ -473,6 +478,9 @@ const Employees = () => {
     if (r === 'SALES_MANAGER' || r === 'MANAGER') {
       return { bg: 'rgba(37, 99, 235, 0.12)', color: '#2563eb', border: '1px solid rgba(37, 99, 235, 0.25)', label: 'Sales Manager' };
     }
+    if (r === 'SALES_LEAD') {
+      return { bg: 'rgba(124, 58, 237, 0.12)', color: '#7c3aed', border: '1px solid rgba(124, 58, 237, 0.25)', label: 'Sales Lead' };
+    }
     if (r === 'SALES_EXECUTIVE' || r === 'SALES' || r === 'EMPLOYEE') {
       return { bg: 'rgba(2, 132, 199, 0.12)', color: '#0284c7', border: '1px solid rgba(2, 132, 199, 0.25)', label: 'Sales Executive' };
     }
@@ -494,7 +502,8 @@ const Employees = () => {
   const getRoleRequirementText = (role) => {
     if (role === 'ADMIN') return 'Not required for Administrator';
     if (role === 'SALES_MANAGER') return 'Required: Active Administrator';
-    if (role === 'SALES_EXECUTIVE') return 'Required: Active Sales Manager';
+    if (role === 'SALES_LEAD') return 'Required: Active Sales Manager';
+    if (role === 'SALES_EXECUTIVE') return 'Required: Active Sales Lead or Sales Manager';
     if (role === 'SUPPORT_MANAGER') return 'Required: Active Administrator';
     if (role === 'SUPPORT_EXECUTIVE') return 'Required: Active Support Manager';
     if (role === 'FINANCE') return 'Required: Active Administrator';

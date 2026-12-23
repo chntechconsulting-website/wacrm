@@ -41,6 +41,7 @@ from services.hierarchy_service import (
     get_team_user_ids,
     ROLE_ADMIN,
     ROLE_SALES_MANAGER,
+    ROLE_SALES_LEAD,
     ROLE_SALES_EXECUTIVE,
     ROLE_SUPPORT_MANAGER,
     ROLE_SUPPORT_EXECUTIVE
@@ -301,6 +302,12 @@ def _sales_lead_scope_query(db: Session, current_user: User, bd_only: bool = Fal
         return query.filter(Lead.assigned_to == employee.id)
     if scope == "team":
         team_ids = get_team_employee_ids_from_user(current_user, db)
+        if norm_role == ROLE_SALES_LEAD:
+            employee = db.query(Employee).filter(Employee.user_id == current_user.id).first()
+            if employee and employee.id not in team_ids:
+                team_ids.append(employee.id)
+            # A Sales Lead never sees unassigned Sales leads.
+            return query.filter(Lead.assigned_to.in_(team_ids))
         return query.filter(or_(Lead.assigned_to.in_(team_ids), Lead.assigned_to == None))
     return query
 
@@ -1093,9 +1100,17 @@ def get_lead_context_for_quotation(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied: You can only create or view quotations for leads assigned to you."
             )
-    elif norm_role == ROLE_SALES_MANAGER:
+    elif norm_role in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD):
         team_emp_ids = get_team_employee_ids_from_user(current_user, db)
-        if lead.assigned_to and lead.assigned_to not in team_emp_ids:
+        if norm_role == ROLE_SALES_LEAD:
+            if emp and emp.id not in team_emp_ids:
+                team_emp_ids.append(emp.id)
+            if not lead.assigned_to or lead.assigned_to not in team_emp_ids:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: You can only create or view quotations for your sales team."
+                )
+        elif lead.assigned_to and lead.assigned_to not in team_emp_ids:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied: You can only create or view quotations for your sales team."
@@ -1278,11 +1293,17 @@ def create_document(
                     detail="Access Denied: You can only create billing documents for leads assigned to you."
                 )
             target_assigned_to = current_emp.id if current_emp else None
-        elif norm_role == ROLE_SALES_MANAGER:
+        elif norm_role in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD):
             team_emp_ids = get_team_employee_ids_from_user(current_user, db)
             if current_emp and current_emp.id not in team_emp_ids:
                 team_emp_ids.append(current_emp.id)
-            if lead.assigned_to and lead.assigned_to not in team_emp_ids:
+            if norm_role == ROLE_SALES_LEAD:
+                if not lead.assigned_to or lead.assigned_to not in team_emp_ids:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Access Denied: You can only create billing documents for leads in your sales team."
+                    )
+            elif lead.assigned_to and lead.assigned_to not in team_emp_ids:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Access Denied: You can only create billing documents for leads in your sales team."

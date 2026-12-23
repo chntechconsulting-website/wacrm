@@ -56,6 +56,7 @@ from services.hierarchy_service import (
     normalize_role,
     ROLE_ADMIN,
     ROLE_SALES_MANAGER,
+    ROLE_SALES_LEAD,
     ROLE_SALES_EXECUTIVE,
     ROLE_SUPPORT_MANAGER,
     ROLE_SUPPORT_EXECUTIVE,
@@ -679,7 +680,7 @@ def create_followup(
             )
         target_assigned_to = current_emp.id
     # 2. Manager role authorization check
-    elif norm_role in [ROLE_SALES_MANAGER, ROLE_SUPPORT_MANAGER, "MANAGER"]:
+    elif norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SUPPORT_MANAGER, "MANAGER"]:
         if norm_role == ROLE_SUPPORT_MANAGER and not is_support_lead_authorized(
             lead, current_user, db
         ):

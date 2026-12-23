@@ -95,11 +95,13 @@ from services.support_service import (
 from services.hierarchy_service import (
     DEPT_BUSINESS_DEVELOPMENT,
     DEPT_SALES,
+    get_employee_team_ids,
     get_team_employee_ids_from_user,
     normalize_role,
     ROLE_ADMIN,
     ROLE_BD_MANAGER,
     ROLE_SALES_MANAGER,
+    ROLE_SALES_LEAD,
     ROLE_SALES_EXECUTIVE,
     ROLE_SUPPORT_MANAGER,
     ROLE_SUPPORT_EXECUTIVE,
@@ -170,6 +172,12 @@ def _apply_sales_lead_scope(query, current_user: User, db: Session):
     sales_employee_ids = get_department_performance_employee_ids(
         db, current_user, DEPT_SALES
     )
+    if normalize_role(current_user.role) == ROLE_SALES_LEAD:
+        # A Sales Lead dashboard is strictly self + assigned team leads.
+        # Unassigned leads are not part of the lead's team scope.
+        if sales_employee_ids:
+            return query.filter(Lead.assigned_to.in_(sales_employee_ids))
+        return query.filter(Lead.id == -1)
     if sales_employee_ids:
         return query.filter(
             or_(
@@ -232,7 +240,7 @@ def is_active_sales_employee(emp: Optional[Employee], db: Session) -> bool:
     """
     if not emp:
         return False
-    if normalize_role(emp.role) not in (ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE):
+    if normalize_role(emp.role) not in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE):
         return False
     if not _employee_user_is_active(emp, db):
         return False
@@ -254,67 +262,19 @@ def _is_assignment_admin(user: Optional[User]) -> bool:
 def get_sales_team_employee_ids(
     manager_emp: Optional[Employee], db: Session
 ) -> set:
-    """Resolve every direct/indirect reportee under a Sales Manager.
+    """Resolve every direct/indirect reportee under a Sales Manager/Lead.
 
-    Production data stores ``Employee.manager_id`` and
-    ``Employee.reporting_manager_id`` as employee ids, while
-    ``User.reporting_manager_id`` stores a user id. All three reporting links
-    are followed so a team is resolved from the database hierarchy rather than
-    from a hardcoded list. Cycles are ignored and the manager is never returned
-    as their own reportee.
+    Uses the cycle-safe reporting graph shared with the Sales hierarchy so
+    ``Employee.manager_id``, ``Employee.reporting_manager_id`` and
+    ``User.reporting_manager_id`` links all participate without ambiguous
+    numeric id collisions between user and employee tables. The manager is
+    never returned as their own reportee.
     """
     if not manager_emp:
         return set()
-
-    reportee_ids = set()
-    visited_employee_ids = set()
-    queue = [manager_emp]
-
-    while queue:
-        current = queue.pop(0)
-        if current.id in visited_employee_ids:
-            continue
-        visited_employee_ids.add(current.id)
-
-        reportees = (
-            db.query(Employee)
-            .filter(
-                or_(
-                    Employee.manager_id == current.id,
-                    Employee.reporting_manager_id == current.id,
-                )
-            )
-            .all()
-        )
-
-        if current.user_id:
-            # Legacy rows may only carry the user-level reporting link.
-            report_user_ids = [
-                user_id
-                for (user_id,) in db.query(User.id)
-                .filter(User.reporting_manager_id == current.user_id)
-                .all()
-            ]
-            if report_user_ids:
-                reportees.extend(
-                    db.query(Employee)
-                    .filter(Employee.user_id.in_(report_user_ids))
-                    .all()
-                )
-            reportees.extend(
-                db.query(Employee)
-                .filter(Employee.reporting_manager_id == current.user_id)
-                .all()
-            )
-
-        for reportee in reportees:
-            if reportee.id == manager_emp.id or reportee.id in reportee_ids:
-                continue
-            reportee_ids.add(reportee.id)
-            if reportee.id not in visited_employee_ids:
-                queue.append(reportee)
-
-    return reportee_ids
+    team_ids = set(get_employee_team_ids(manager_emp.id, db))
+    team_ids.discard(manager_emp.id)
+    return team_ids
 
 
 def get_assignable_sales_employees(
@@ -334,9 +294,9 @@ def get_assignable_sales_employees(
             .order_by(Employee.name.asc())
             .all()
         )
-    elif normalize_role(current_user.role) == ROLE_SALES_MANAGER:
-        manager_emp = get_employee_for_user(current_user, db)
-        team_ids = get_sales_team_employee_ids(manager_emp, db)
+    elif normalize_role(current_user.role) in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD):
+        current_emp = get_employee_for_user(current_user, db)
+        team_ids = get_sales_team_employee_ids(current_emp, db)
         if not team_ids:
             return []
         candidates = (
@@ -380,11 +340,11 @@ def can_assign_sales_employee(
     if _is_assignment_admin(current_user):
         return is_active_sales_employee(target_emp, db)
 
-    if normalize_role(current_user.role) == ROLE_SALES_MANAGER:
+    if normalize_role(current_user.role) in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD):
         if not is_active_sales_employee(target_emp, db):
             return False
-        manager_emp = get_employee_for_user(current_user, db)
-        return target_emp.id in get_sales_team_employee_ids(manager_emp, db)
+        current_emp = get_employee_for_user(current_user, db)
+        return target_emp.id in get_sales_team_employee_ids(current_emp, db)
 
     if allow_any_sales_for_other_roles:
         return is_active_sales_employee(target_emp, db)
@@ -1104,6 +1064,9 @@ def list_leads(
             if eff_assigned_to not in team_ids and current_user.role != "ADMIN":
                 return empty_leads_response(page, page_size, skip, limit)
             query = query.filter(Lead.assigned_to == eff_assigned_to)
+        elif norm_role == ROLE_SALES_LEAD:
+            # Strictly team-assigned leads; never unassigned or cross-team.
+            query = query.filter(Lead.assigned_to.in_(team_ids))
         else:
             query = query.filter(or_(Lead.assigned_to.in_(team_ids), Lead.assigned_to == None))
     else:  # "department" or "company"
@@ -1298,7 +1261,10 @@ def get_leads_stats(
             }
     elif scope == "team":
         team_ids = get_team_employee_ids_from_user(current_user, db)
-        base_query = base_query.filter(or_(Lead.assigned_to.in_(team_ids), Lead.assigned_to == None))
+        if normalize_role(current_user.role) == ROLE_SALES_LEAD:
+            base_query = base_query.filter(Lead.assigned_to.in_(team_ids))
+        else:
+            base_query = base_query.filter(or_(Lead.assigned_to.in_(team_ids), Lead.assigned_to == None))
 
     if sales_only:
         if user_is_bd(current_user, db):
@@ -2629,7 +2595,7 @@ def get_support_assigned_leads(
     - Sales users: Strictly 403 Forbidden.
     """
     norm_role = normalize_role(current_user.role)
-    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE]:
+    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE]:
         raise HTTPException(
             status_code=403,
             detail="Access forbidden: Sales users cannot access Support Assigned Leads."
@@ -3241,7 +3207,7 @@ def get_lead_purchase_details(
     immutable handover snapshot and never creates or re-prices records.
     """
     norm_role = normalize_role(current_user.role)
-    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE]:
+    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Sales users cannot access Support purchase details."
@@ -3505,7 +3471,7 @@ def get_trial_support_options(
     assignment workflow, which this endpoint does not touch.
     """
     norm_role = normalize_role(current_user.role)
-    if norm_role not in [ROLE_ADMIN, ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE]:
+    if norm_role not in [ROLE_ADMIN, ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(
@@ -3750,7 +3716,7 @@ def get_support_assignment(
     inspect only customers inside their authorized Support scope.
     """
     norm_role = normalize_role(current_user.role)
-    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE]:
+    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Sales users cannot access Support assignment data.",
@@ -5534,7 +5500,7 @@ def download_lead_quotation(
     if norm_role in ["SALES_EXECUTIVE", "EMPLOYEE", "SALES"]:
         if current_emp and lead.assigned_to and lead.assigned_to != current_emp.id:
             raise HTTPException(status_code=403, detail="Access denied. You can only download quotations for leads assigned to you.")
-    elif norm_role in ["SALES_MANAGER", "MANAGER"]:
+    elif norm_role in ["SALES_MANAGER", "SALES_LEAD", "MANAGER"]:
         from services.hierarchy_service import get_team_employee_ids_from_user
         team_ids = get_team_employee_ids_from_user(current_user, db)
         if current_emp and current_emp.id not in team_ids:
@@ -5622,7 +5588,7 @@ def download_lead_proforma(
     if norm_role in ["SALES_EXECUTIVE", "EMPLOYEE", "SALES"]:
         if current_emp and lead.assigned_to and lead.assigned_to != current_emp.id:
             raise HTTPException(status_code=403, detail="Access denied. You can only download quotations for leads assigned to you.")
-    elif norm_role in ["SALES_MANAGER", "MANAGER"]:
+    elif norm_role in ["SALES_MANAGER", "SALES_LEAD", "MANAGER"]:
         from services.hierarchy_service import get_team_employee_ids_from_user
         team_ids = get_team_employee_ids_from_user(current_user, db)
         if current_emp and current_emp.id not in team_ids:

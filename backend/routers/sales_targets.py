@@ -25,6 +25,7 @@ from services.hierarchy_service import (
     normalize_department,
     ROLE_ADMIN,
     ROLE_SALES_MANAGER,
+    ROLE_SALES_LEAD,
     ROLE_SALES_EXECUTIVE,
     ROLE_SUPPORT_MANAGER,
     ROLE_SUPPORT_EXECUTIVE,
@@ -40,7 +41,7 @@ router = APIRouter(prefix="/sales-targets", tags=["Sales Targets & Revenue"])
 
 ADMIN_ROLE_NAMES = {"ADMIN", "SUPERADMIN"}
 SUPPORT_ROLES = {ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE}
-SALES_ROLES = {ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE}
+SALES_ROLES = {ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE}
 
 def check_admin_access(current_user: User):
     role = (current_user.role or "").upper()

@@ -26,7 +26,7 @@ export const canAccessWhatsAppInbox = (user) => {
   const department = normalizeDepartment(user);
   if (department) return department === 'SALES';
   // Legacy accounts may have no department. Only sales roles qualify.
-  return ['SALES_MANAGER', 'MANAGER', 'SALES_EXECUTIVE', 'SALES', 'EMPLOYEE'].includes(role);
+  return ['SALES_MANAGER', 'SALES_LEAD', 'MANAGER', 'SALES_EXECUTIVE', 'SALES', 'EMPLOYEE'].includes(role);
 };
 
 /**

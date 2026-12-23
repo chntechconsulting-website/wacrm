@@ -32,6 +32,7 @@ router = APIRouter(prefix="/profile", tags=["My Profile"])
 ROLE_LABELS = {
     "ADMIN": "Administrator",
     "SALES_MANAGER": "Sales Manager",
+    "SALES_LEAD": "Sales Lead",
     "SALES_EXECUTIVE": "Sales Executive",
     "SUPPORT_MANAGER": "Support Manager",
     "SUPPORT_EXECUTIVE": "Support Executive",

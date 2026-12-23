@@ -97,7 +97,7 @@ def can_select_payment_mode(user: User, db: Session) -> bool:
     if not user or is_support_actor(user):
         return False
     role = _role(user)
-    if role in {"ADMIN", "MANAGER", "SALES_MANAGER", "SALES_EXECUTIVE", "SALES", "EMPLOYEE"}:
+    if role in {"ADMIN", "MANAGER", "SALES_MANAGER", "SALES_LEAD", "SALES_EXECUTIVE", "SALES", "EMPLOYEE"}:
         return True
     return user_has_permission(user, "leads", "edit", db)
 

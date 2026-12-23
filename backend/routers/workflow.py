@@ -62,6 +62,7 @@ from services.hierarchy_service import (
     get_team_employee_ids_from_user,
     ROLE_ADMIN,
     ROLE_SALES_MANAGER,
+    ROLE_SALES_LEAD,
     ROLE_SALES_EXECUTIVE,
     ROLE_SUPPORT_MANAGER,
     ROLE_SUPPORT_EXECUTIVE
@@ -371,6 +372,9 @@ def list_pending_support_conversions(
         q = q.filter(
             or_(Lead.assigned_to.in_(team_ids), Lead.assigned_to.is_(None))
         )
+    elif norm_role == ROLE_SALES_LEAD:
+        team_ids = get_team_employee_ids_from_user(current_user, db)
+        q = q.filter(Lead.assigned_to.in_(team_ids))
     elif norm_role == ROLE_SALES_EXECUTIVE:
         if not current_emp:
             return []
@@ -943,7 +947,7 @@ def list_support_handoffs(
     - Sales roles are strictly forbidden from internal support tickets.
     """
     norm_role = normalize_role(current_user.role)
-    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE]:
+    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Sales team cannot access internal Support onboarding and tickets."
@@ -1041,7 +1045,7 @@ def get_support_handoff_detail(
     Get Support onboarding record details.
     """
     norm_role = normalize_role(current_user.role)
-    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE]:
+    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Sales team cannot access internal Support onboarding and tickets."

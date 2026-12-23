@@ -23,6 +23,7 @@ from services.hierarchy_service import (
     get_team_employee_ids_from_user,
     ROLE_ADMIN,
     ROLE_SALES_MANAGER,
+    ROLE_SALES_LEAD,
     ROLE_SALES_EXECUTIVE,
     ROLE_SUPPORT_MANAGER,
     ROLE_SUPPORT_EXECUTIVE,
@@ -416,6 +417,33 @@ def _user_is_admin(user: User, employee: Optional[Employee] = None) -> bool:
         roles.add(employee.role.strip().upper())
     return bool(roles & ADMIN_ROLE_NAMES)
 
+def _effective_dashboard_department(
+    user: User,
+    employee: Optional[Employee],
+    raw_roles: List[str],
+) -> Optional[str]:
+    """Explicit Employee -> User -> role-derived department.
+
+    Explicit department ownership always wins so generic EMPLOYEE/SALES/
+    MANAGER labels in Support, Finance or BD can never fall through to Sales.
+    """
+    if employee is not None and getattr(employee, "department", None):
+        explicit_employee = normalize_department(employee.department)
+        if explicit_employee:
+            return explicit_employee
+    if user is not None and getattr(user, "department", None):
+        explicit_user = normalize_department(user.department)
+        if explicit_user:
+            return explicit_user
+    for role in raw_roles:
+        if role in ADMIN_ROLE_NAMES:
+            continue
+        derived = normalize_department(get_department_for_role(role))
+        if derived:
+            return derived
+    return None
+
+
 def get_dashboard_context(user: User, employee: Optional[Employee], db: Session) -> Dict[str, str]:
     """
     Resolve the dashboard from the authenticated backend identity.
@@ -429,9 +457,8 @@ def get_dashboard_context(user: User, employee: Optional[Employee], db: Session)
         if normalized and normalized not in raw_roles:
             raw_roles.append(normalized)
 
-    department = normalize_department(
-        user.department or (employee.department if employee else None)
-    )
+    department = _effective_dashboard_department(user, employee, raw_roles)
+    generic_roles = {"EMPLOYEE", "SALES", "MANAGER"}
 
     if _user_is_admin(user, employee):
         return {
@@ -478,13 +505,19 @@ def get_dashboard_context(user: User, employee: Optional[Employee], db: Session)
         }
 
     is_support = any(role in {ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE} for role in canonical_roles)
+    is_sales_lead = (
+        ROLE_SALES_LEAD in canonical_roles
+        and department in (None, DEPT_SALES)
+    )
     is_sales = any(role in {ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE} for role in canonical_roles)
 
     # Legacy "MANAGER" accounts placed in the Support department are support
-    # managers, not sales managers.
-    if department == DEPT_SUPPORT and any(role == "MANAGER" for role in raw_roles):
+    # managers, not sales managers. Generic labels in Support never become Sales.
+    if department == DEPT_SUPPORT and any(role in generic_roles for role in raw_roles):
         is_support = True
-        if ROLE_SUPPORT_MANAGER not in canonical_roles:
+        is_sales = False
+        is_sales_lead = False
+        if "MANAGER" in raw_roles and ROLE_SUPPORT_MANAGER not in canonical_roles:
             canonical_roles.append(ROLE_SUPPORT_MANAGER)
 
     if is_support:
@@ -498,9 +531,16 @@ def get_dashboard_context(user: User, employee: Optional[Employee], db: Session)
             "department": department or DEPT_SUPPORT,
         }
 
+    if is_sales_lead:
+        return {
+            "dashboard_type": "sales_lead",
+            "role": ROLE_SALES_LEAD,
+            "department": DEPT_SALES,
+        }
+
     if is_sales:
         canonical_role = next(
-            (role for role in canonical_roles if role in {ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE}),
+            (role for role in canonical_roles if role in {ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE}),
             ROLE_SALES_EXECUTIVE,
         )
         return {
@@ -888,6 +928,11 @@ def build_support_dashboard_payload(
 
 @router.get("/dashboard")
 def dashboard_stats(
+    period_type: Optional[str] = None,
+    period_year: Optional[int] = None,
+    period_month: Optional[int] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -895,6 +940,55 @@ def dashboard_stats(
     call_query = db.query(CallLog)
     current_emp = get_employee_for_user(current_user, db)
     dashboard_context = get_dashboard_context(current_user, current_emp, db)
+
+    # Sales Leads get their own strictly scoped dashboard payload. They never
+    # receive the broader Sales Manager report surface.
+    if dashboard_context["dashboard_type"] == "sales_lead":
+        from services.sales_lead_service import get_sales_lead_dashboard
+
+        sales_lead_payload = get_sales_lead_dashboard(
+            current_user,
+            db,
+            period_type=period_type,
+            period_year=period_year,
+            period_month=period_month,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        lead_summary = sales_lead_payload.get("summary", {})
+        return {
+            "dashboard_type": "sales_lead",
+            "role": dashboard_context["role"],
+            "department": dashboard_context["department"],
+            "sales_lead": sales_lead_payload,
+            "total_leads": lead_summary.get("total_leads", 0),
+            "new_leads": lead_summary.get("new_leads", 0),
+            "contacted_leads": lead_summary.get("contacted_leads", 0),
+            "interested_leads": lead_summary.get("interested_leads", 0),
+            "connected_calls": lead_summary.get("connected_calls", 0),
+            "upcoming_followups": sales_lead_payload.get("upcoming_followups", []),
+            "overdue_followups": sales_lead_payload.get("overdue_followups", []),
+            "today_followup_items": sales_lead_payload.get("today_followup_items", []),
+            "followup_summary": sales_lead_payload.get("followup_summary", {}),
+            "reminder_followup_summary": sales_lead_payload.get(
+                "reminder_followup_summary", {}
+            ),
+            "reminder_today_followups": sales_lead_payload.get(
+                "reminder_today_followups", 0
+            ),
+            "reminder_overdue_follow_ups": sales_lead_payload.get(
+                "reminder_overdue_follow_ups", 0
+            ),
+            "reminder_overdue_followups": sales_lead_payload.get(
+                "reminder_overdue_followups", []
+            ),
+            "reminder_today_followup_items": sales_lead_payload.get(
+                "reminder_today_followup_items", []
+            ),
+            "reminder_upcoming_followups": sales_lead_payload.get(
+                "reminder_upcoming_followups", []
+            ),
+        }
 
     # Business Development has its own dashboard payload. BD users never
     # receive Sales, Support or Finance metrics from this endpoint.

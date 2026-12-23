@@ -21,7 +21,12 @@ from models.lead import Lead
 from models.notification import Notification
 from models.user import User
 from models.workflow import FinanceHandoff
-from services.hierarchy_service import normalize_role, ROLE_SALES_MANAGER
+from services.hierarchy_service import (
+    normalize_role,
+    ROLE_SALES_EXECUTIVE,
+    ROLE_SALES_LEAD,
+    ROLE_SALES_MANAGER,
+)
 
 PAYMENT_CONFIRMED_WON_TYPE = "PAYMENT_CONFIRMED_WON"
 PAYMENT_CONFIRMED_WON_TITLE = "Payment Confirmed – Lead Won!"
@@ -53,41 +58,96 @@ def _lead_employee(
     return db.query(Employee).filter(Employee.id == employee_id).first()
 
 
-def _sales_manager_user_id(db: Session, employee: Optional[Employee]) -> Optional[int]:
-    """Resolve the reporting Sales Manager for the responsible employee."""
-    if not employee:
-        return None
+def _manager_employee(db: Session, employee: Employee) -> Optional[Employee]:
+    """Resolve the direct reporting manager employee for a Sales employee.
 
-    manager = None
+    ``Employee.manager_id`` stores an employee id, while
+    ``Employee.reporting_manager_id`` may store either a user id (current
+    format) or a legacy employee id.
+    """
     if employee.manager_id:
         manager = (
             db.query(Employee).filter(Employee.id == employee.manager_id).first()
         )
-    if manager is None and employee.reporting_manager_id:
+        if manager is not None:
+            return manager
+    if employee.reporting_manager_id:
         manager = (
             db.query(Employee)
             .filter(Employee.user_id == employee.reporting_manager_id)
             .first()
         )
-    if manager is not None:
-        if (
-            manager.user_id
-            and normalize_role(manager.role) == ROLE_SALES_MANAGER
-        ):
-            return manager.user_id
+        if manager is not None:
+            return manager
+        manager = (
+            db.query(Employee)
+            .filter(Employee.id == employee.reporting_manager_id)
+            .first()
+        )
+        if manager is not None:
+            return manager
+    return None
+
+
+def _sales_manager_user_id(db: Session, employee: Optional[Employee]) -> Optional[int]:
+    """Resolve the nearest reporting Sales Manager for the responsible employee.
+
+    A Sales Executive can now report to a Sales Lead who reports to a Sales
+    Manager. Walk the full reporting chain (cycle-safe) until the first Sales
+    Manager is found so payment notifications still reach management instead of
+    stopping at the Lead.
+    """
+    if not employee:
         return None
 
-    # Some legacy rows only carry the reporting manager as a User id.
-    if employee.reporting_manager_id:
-        manager_user = (
-            db.query(User).filter(User.id == employee.reporting_manager_id).first()
-        )
+    seen_employee_ids: Set[int] = set()
+    current: Optional[Employee] = employee
+    while current is not None and current.id not in seen_employee_ids:
+        seen_employee_ids.add(current.id)
+        manager = _manager_employee(db, current)
+        if manager is not None:
+            role = normalize_role(manager.role)
+            if role == ROLE_SALES_MANAGER:
+                return manager.user_id
+            if role in (ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE):
+                current = manager
+                continue
+            # A non-Sales manager breaks the Sales reporting chain.
+            return None
+
+        # Some legacy rows only carry the reporting manager as a User id.
+        manager_user = None
+        if current.user_id:
+            current_user = (
+                db.query(User).filter(User.id == current.user_id).first()
+            )
+            if current_user and current_user.reporting_manager_id:
+                manager_user = (
+                    db.query(User)
+                    .filter(User.id == current_user.reporting_manager_id)
+                    .first()
+                )
+        if manager_user is None and current.reporting_manager_id:
+            manager_user = (
+                db.query(User)
+                .filter(User.id == current.reporting_manager_id)
+                .first()
+            )
+        if manager_user is None:
+            return None
         if (
-            manager_user
-            and manager_user.is_active
+            manager_user.is_active
             and normalize_role(manager_user.role) == ROLE_SALES_MANAGER
         ):
             return manager_user.id
+        manager_user_employee = (
+            db.query(Employee)
+            .filter(Employee.user_id == manager_user.id)
+            .first()
+        )
+        if manager_user_employee is None:
+            return None
+        current = manager_user_employee
     return None
 
 

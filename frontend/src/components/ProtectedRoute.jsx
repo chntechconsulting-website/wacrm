@@ -178,9 +178,13 @@ const ProtectedRoute = ({ allowedRoles = [], requiredModule = null, requiredActi
   // Dynamic Module Permission Check with resilient role fallback
   if (requiredModule) {
     const normRole = (user.role || '').toUpperCase();
+    const normDept = String(user?.department || '').trim().toUpperCase().replace(/[-\s]+/g, '_');
     const isSalesManager = normRole === 'SALES_MANAGER' || normRole === 'MANAGER';
     const isSalesExec = normRole === 'SALES_EXECUTIVE' || normRole === 'SALES' || normRole === 'EMPLOYEE';
-    const isSalesRole = isSalesManager || isSalesExec;
+    // SALES_LEAD only falls back to sales modules when it is a Sales-department
+    // account; the backend still enforces the authoritative scope.
+    const isSalesLead = normRole === 'SALES_LEAD' && (!normDept || normDept === 'SALES');
+    const isSalesRole = isSalesManager || isSalesExec || isSalesLead;
     const isSupportRole = ['SUPPORT_MANAGER', 'SUPPORT_EXECUTIVE', 'SUPPORT'].includes(normRole);
     const isFinance = normRole === 'FINANCE' || (user?.department || '').toUpperCase() === 'FINANCE';
     // Business Development is an independent department. Its only data surface

@@ -26,12 +26,13 @@ from services.hierarchy_service import (
     ROLE_ADMIN,
     ROLE_META_REVIEWER,
     ROLE_SALES_EXECUTIVE,
+    ROLE_SALES_LEAD,
     ROLE_SALES_MANAGER,
     normalize_department,
     normalize_role,
 )
 
-_SALES_ROLES = {ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE}
+_SALES_ROLES = {ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE}
 
 INBOX_DENIED_DETAIL = (
     "The WhatsApp Business Inbox is available only to the Sales team and "

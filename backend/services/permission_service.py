@@ -70,6 +70,32 @@ def get_default_role_permissions(role_name: str) -> Dict[str, Dict[str, Any]]:
             }
         return res
 
+    # 2b. SALES_LEAD - leads a team of Sales Executives under a Sales Manager
+    if norm == "SALES_LEAD":
+        sales_lead_mods = {
+            "dashboard", "leads", "brochure_downloads", "customers", "contacts",
+            "quotations", "calls", "whatsapp", "followups", "activities",
+            "reports", "analytics", "employees"
+        }
+        res = {}
+        for mod in SYSTEM_MODULES:
+            k = mod["key"]
+            has_acc = k in sales_lead_mods
+            res[k] = {
+                "has_access": has_acc,
+                "can_view": has_acc,
+                "can_create": k in ["leads", "customers", "contacts", "quotations", "calls", "whatsapp", "followups", "activities"],
+                "can_edit": k in ["leads", "brochure_downloads", "customers", "contacts", "quotations", "followups", "activities"],
+                "can_delete": k in ["leads", "quotations"],
+                "can_export": k in ["leads", "brochure_downloads", "quotations", "reports"],
+                "can_approve": k in ["quotations"],
+                "can_assign": k in ["leads", "brochure_downloads"],
+                "can_call": k in ["calls", "leads", "customers"],
+                "can_whatsapp": k in ["whatsapp", "leads", "brochure_downloads", "customers"],
+                "view_scope": "team" if has_acc else "none"
+            }
+        return res
+
     # 3. SALES_EXECUTIVE / SALES / EMPLOYEE
     if norm in ["SALES_EXECUTIVE", "SALES", "EMPLOYEE"]:
         sales_exec_mods = {
@@ -312,7 +338,7 @@ def get_role_permissions_map(role_name: str, db: Session) -> Dict[str, Dict[str,
                 "can_assign": bool(p.can_assign),
                 "can_call": bool(p.can_call),
                 "can_whatsapp": bool(p.can_whatsapp),
-                "view_scope": p.view_scope or ("team" if norm_role in ["SALES_MANAGER", "MANAGER", "SUPPORT_MANAGER"] else "own")
+                "view_scope": p.view_scope or ("team" if norm_role in ["SALES_MANAGER", "SALES_LEAD", "MANAGER", "SUPPORT_MANAGER"] else "own")
             }
 
     return perm_dict
@@ -431,6 +457,12 @@ def seed_default_roles_if_needed(db: Session):
             "name": "SALES_MANAGER",
             "display_name": "Sales Manager",
             "description": "Manages sales executives, assigned leads, quotations, and team sales performance.",
+            "is_system": False
+        },
+        {
+            "name": "SALES_LEAD",
+            "display_name": "Sales Lead",
+            "description": "Leads a team of Sales Executives, monitors team leads, calls, follow-ups, and performance.",
             "is_system": False
         },
         {
@@ -699,8 +731,13 @@ def get_authorized_call_employee_ids(user: User, db: Session) -> Optional[List[i
     if not emp:
         return []
 
-    if scope == "team" or norm_role in ["MANAGER", "SUPPORT_MANAGER"]:
-        return get_team_employee_ids(emp.id, db)
+    if scope == "team" or norm_role in ["MANAGER", "SALES_MANAGER", "SALES_LEAD", "SUPPORT_MANAGER"]:
+        from services.hierarchy_service import get_team_employee_ids_from_user
+
+        team_ids = get_team_employee_ids_from_user(user, db)
+        if emp.id not in team_ids:
+            team_ids.append(emp.id)
+        return team_ids
     elif scope == "department" and getattr(emp, "department", None):
         dept_emps = db.query(Employee.id).filter(Employee.department == emp.department).all()
         return [e[0] for e in dept_emps]
@@ -870,6 +907,7 @@ def get_authorized_followup_employee_ids(user: User, db: Session) -> Optional[Li
         ROLE_ADMIN,
         ROLE_BD_MANAGER,
         ROLE_SALES_MANAGER,
+        ROLE_SALES_LEAD,
         ROLE_SUPPORT_MANAGER,
     )
 
@@ -895,7 +933,7 @@ def get_authorized_followup_employee_ids(user: User, db: Session) -> Optional[Li
     department_employee_ids = get_department_employee_ids(db, department)
     allowed_ids = set(department_employee_ids)
 
-    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SUPPORT_MANAGER, ROLE_BD_MANAGER] or scope == "team":
+    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SUPPORT_MANAGER, ROLE_BD_MANAGER] or scope == "team":
         team_ids = get_team_employee_ids_from_user(user, db)
         if emp.id not in team_ids:
             team_ids.append(emp.id)
@@ -949,6 +987,7 @@ def apply_billing_scope_filter(query, user: User, db: Session):
         ROLE_ADMIN,
         ROLE_BD_MANAGER,
         ROLE_SALES_MANAGER,
+        ROLE_SALES_LEAD,
         ROLE_SALES_EXECUTIVE,
         ROLE_SUPPORT_MANAGER,
         ROLE_SUPPORT_EXECUTIVE
@@ -972,7 +1011,7 @@ def apply_billing_scope_filter(query, user: User, db: Session):
     if not emp:
         return query.filter(Quotation.id == -1)
 
-    if canonical_role in [ROLE_SALES_MANAGER, ROLE_BD_MANAGER, "MANAGER"] or scope == "team":
+    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_BD_MANAGER, "MANAGER"] or scope == "team":
         team_emp_ids = get_team_employee_ids_from_user(user, db)
         if emp.id not in team_emp_ids:
             team_emp_ids.append(emp.id)
@@ -1150,6 +1189,7 @@ def is_user_authorized_for_billing_doc(user: User, doc, db: Session, action: str
         get_team_user_ids,
         ROLE_ADMIN,
         ROLE_SALES_MANAGER,
+        ROLE_SALES_LEAD,
         ROLE_SALES_EXECUTIVE,
         ROLE_SUPPORT_MANAGER,
         ROLE_SUPPORT_EXECUTIVE
@@ -1195,7 +1235,7 @@ def is_user_authorized_for_billing_doc(user: User, doc, db: Session, action: str
     if scope == "company":
         return True
 
-    if canonical_role in [ROLE_SALES_MANAGER, "MANAGER"] or scope == "team":
+    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, "MANAGER"] or scope == "team":
         team_emp_ids = get_team_employee_ids_from_user(user, db)
         if emp.id not in team_emp_ids:
             team_emp_ids.append(emp.id)
@@ -1269,6 +1309,7 @@ def is_support_lead_authorized(lead: Any, user: User, db: Session) -> bool:
         get_team_employee_ids_from_user,
         ROLE_ADMIN,
         ROLE_SALES_MANAGER,
+        ROLE_SALES_LEAD,
         ROLE_SALES_EXECUTIVE,
         ROLE_SUPPORT_MANAGER,
         ROLE_SUPPORT_EXECUTIVE
@@ -1279,7 +1320,7 @@ def is_support_lead_authorized(lead: Any, user: User, db: Session) -> bool:
         return True
 
     # Sales roles cannot access Support-only lead records
-    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE]:
+    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE]:
         return False
 
     emp = db.query(Employee).filter(Employee.user_id == user.id).first()
@@ -1418,6 +1459,7 @@ def get_support_authorized_lead_ids(user: User, db: Session) -> Optional[List[in
         get_team_employee_ids_from_user,
         ROLE_ADMIN,
         ROLE_SALES_MANAGER,
+        ROLE_SALES_LEAD,
         ROLE_SALES_EXECUTIVE,
         ROLE_SUPPORT_MANAGER,
         ROLE_SUPPORT_EXECUTIVE
@@ -1427,7 +1469,7 @@ def get_support_authorized_lead_ids(user: User, db: Session) -> Optional[List[in
     if canonical_role == ROLE_ADMIN:
         return None
 
-    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE]:
+    if canonical_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE]:
         return []
 
     emp = db.query(Employee).filter(Employee.user_id == user.id).first()

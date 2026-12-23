@@ -14,6 +14,7 @@ from services.activity_visibility_service import can_view_activity
 from services.hierarchy_service import (
     ROLE_ADMIN,
     ROLE_SALES_EXECUTIVE,
+    ROLE_SALES_LEAD,
     ROLE_SALES_MANAGER,
     ROLE_SUPPORT_EXECUTIVE,
     ROLE_SUPPORT_MANAGER,
@@ -150,7 +151,7 @@ def get_customer_purchase_details(
     and private discussions remain strictly separated from Support delivery.
     """
     norm_role = normalize_role(current_user.role)
-    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_EXECUTIVE]:
+    if norm_role in [ROLE_SALES_MANAGER, ROLE_SALES_LEAD, ROLE_SALES_EXECUTIVE]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Sales users cannot access Support purchase details."

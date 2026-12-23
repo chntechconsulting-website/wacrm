@@ -26,6 +26,7 @@ MANAGER_ROLES = {
     "ADMIN",
     "MANAGER",
     "SALES_MANAGER",
+    "SALES_LEAD",
     "SUPPORT_MANAGER",
     "BD_MANAGER",
 }

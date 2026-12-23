@@ -380,7 +380,7 @@ const Sidebar = ({
       setOpenSections(prev => ({ ...prev, finance: true }));
     } else if (path.startsWith('/support')) {
       setOpenSections(prev => ({ ...prev, support: true }));
-    } else if ((path.startsWith('/employee-monitoring') || path.startsWith('/team-insights'))) {
+    } else if (path.startsWith('/employee-monitoring') || path.startsWith('/team-insights') || path.startsWith('/my-team') || path.startsWith('/sales-hierarchy')) {
       setOpenSections(prev => ({ ...prev, monitoring: true }));
     } else if (path === '/reports' || path === '/analytics') {
       setOpenSections(prev => ({ ...prev, reports: true }));
@@ -481,10 +481,11 @@ const Sidebar = ({
   const isFinance = ['FINANCE', 'FINANCE_EXECUTIVE', 'FINANCE_MANAGER', 'ACCOUNTS'].includes(userRole) || userDept === 'FINANCE';
   const isSalesManager = (userRole === 'SALES_MANAGER' || userRole === 'MANAGER') && !isFinance;
   const isSalesExec = (userRole === 'SALES_EXECUTIVE' || userRole === 'SALES' || (userRole === 'EMPLOYEE' && !isFinance && userDept !== 'SUPPORT'));
+  const isSalesLead = userRole === 'SALES_LEAD' && (!userDept || userDept === 'SALES');
   const isSupportManager = userRole === 'SUPPORT_MANAGER' && !isFinance;
   const isSupportExec = (userRole === 'SUPPORT_EXECUTIVE' || userRole === 'SUPPORT' || (userRole === 'EMPLOYEE' && userDept === 'SUPPORT')) && !isFinance;
   const isManager = isSalesManager || isSupportManager;
-  const isSalesRole = isSalesManager || isSalesExec;
+  const isSalesRole = isSalesManager || isSalesExec || isSalesLead;
   const isSupportRole = isSupportManager || isSupportExec;
   const canUseWhatsAppInbox = canAccessWhatsAppInbox(currentUser);
 
@@ -499,6 +500,9 @@ const Sidebar = ({
       return true;
     }
     if (isSalesManager && ['invoices', 'reports', 'analytics', 'employees'].includes(moduleKey)) {
+      return true;
+    }
+    if (isSalesLead && ['reports', 'analytics', 'employees'].includes(moduleKey)) {
       return true;
     }
     if (isSupportRole && ['dashboard', 'customers', 'contacts', 'support_tickets', 'calls', 'whatsapp', 'activities'].includes(moduleKey)) {
@@ -519,6 +523,12 @@ const Sidebar = ({
       return Boolean(currentUser.permissions[moduleKey][`can_${action}`]);
     }
     // Standard role defaults for sales
+    if (isSalesLead && ['leads', 'brochure_downloads', 'customers', 'contacts', 'quotations', 'calls', 'whatsapp', 'followups', 'activities'].includes(moduleKey)) {
+      if (action === 'delete') return ['leads', 'quotations'].includes(moduleKey);
+      if (action === 'assign') return ['leads', 'brochure_downloads'].includes(moduleKey);
+      if (action === 'approve') return moduleKey === 'quotations';
+      return true; // view, create, edit, export, call, whatsapp
+    }
     if (isSalesRole && ['leads', 'brochure_downloads', 'customers', 'contacts', 'quotations', 'calls', 'whatsapp', 'followups', 'activities'].includes(moduleKey)) {
       if (action === 'delete') return isSalesManager;
       if (action === 'assign') return isSalesManager;
@@ -533,7 +543,7 @@ const Sidebar = ({
     if (currentUser?.permissions?.[moduleKey]?.view_scope) {
       return currentUser.permissions[moduleKey].view_scope;
     }
-    if (isManager) return 'team';
+    if (isManager || isSalesLead) return 'team';
     return 'own';
   };
 
@@ -982,21 +992,43 @@ const Sidebar = ({
           )}
 
           {/* Section: TEAM INSIGHTS */}
-          {(!isFinance && (hasModule('employees') || isAdmin || isManager)) && (
+          {(!isFinance && !isBdOnly && (hasModule('employees') || isAdmin || isManager || isSalesLead)) && (
             <SidebarSection
               title="TEAM INSIGHTS"
               isOpen={openSections.monitoring}
               onToggle={() => toggleSection('monitoring')}
               isCollapsed={isCollapsed}
             >
-              <SidebarItem
-                to="/team-insights"
-                exactMatch={false}
-                icon={Activity}
-                label="Team Insights"
-                isCollapsed={isCollapsed}
-                onClick={handleItemClick}
-              />
+              {(isAdmin || isManager || isSalesLead) && (
+                <SidebarItem
+                  to="/my-team"
+                  exactMatch={false}
+                  icon={Users}
+                  label="My Team"
+                  isCollapsed={isCollapsed}
+                  onClick={handleItemClick}
+                />
+              )}
+              {(isAdmin || isManager) && (
+                <SidebarItem
+                  to="/sales-hierarchy"
+                  exactMatch={false}
+                  icon={Layers}
+                  label="Sales Hierarchy"
+                  isCollapsed={isCollapsed}
+                  onClick={handleItemClick}
+                />
+              )}
+              {(isAdmin || isManager || !isSalesLead) && (
+                <SidebarItem
+                  to="/team-insights"
+                  exactMatch={false}
+                  icon={Activity}
+                  label="Team Insights"
+                  isCollapsed={isCollapsed}
+                  onClick={handleItemClick}
+                />
+              )}
             </SidebarSection>
           )}
 

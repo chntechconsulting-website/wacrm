@@ -77,6 +77,7 @@ from routers import (
     channel_partners,
     business_development,
     bd_document_sign,
+    sales_lead,
     superadmin as superadmin_platform,
 )
 
@@ -385,6 +386,7 @@ app.include_router(finance.router, prefix=settings.API_V1_STR)
 app.include_router(finance.router, prefix="/api")
 app.include_router(roles.router, prefix=settings.API_V1_STR)
 app.include_router(sales_targets.router, prefix=settings.API_V1_STR)
+app.include_router(sales_lead.router, prefix=settings.API_V1_STR)
 app.include_router(office_sim.router, prefix=settings.API_V1_STR)
 app.include_router(mobile_calls.router, prefix=settings.API_V1_STR)
 app.include_router(doocti.router, prefix=settings.API_V1_STR)
@@ -1750,6 +1752,16 @@ async def startup_db_client():
         apply_biometric_price_migration()
     except Exception as ex:
         print(f"Biometric price migration failed: {ex}")
+
+    # Seed the SALES_LEAD system role and its permission rows (idempotent,
+    # non-destructive). Runs after the default role/permission bootstrap.
+    try:
+        from migrations.apply_sales_lead_role_migration import (
+            apply_migration as apply_sales_lead_role_migration,
+        )
+        apply_sales_lead_role_migration()
+    except Exception as ex:
+        print(f"Sales Lead role migration failed: {ex}")
 
 @app.get("/")
 def root():

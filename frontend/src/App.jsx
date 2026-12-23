@@ -74,6 +74,11 @@ const TeamInsightsPage = lazyPage(() => import('./pages/TeamInsights/TeamInsight
 const EmployeeMonitoringPage = lazyPage(() => import('./pages/EmployeeMonitoring/index'));
 const EmployeeDetailPage = lazyPage(() => import('./pages/EmployeeMonitoring/EmployeeDetailPage'));
 
+// SALES LEAD WORKSPACE (My Team + Sales Hierarchy)
+const MyTeamPage = lazyPage(() => import('./pages/SalesLead/MyTeamPage'));
+const MyTeamEmployeePage = lazyPage(() => import('./pages/SalesLead/MyTeamEmployeePage'));
+const SalesHierarchyPage = lazyPage(() => import('./pages/SalesLead/SalesHierarchyPage'));
+
 // INTERNAL TEAM CHAT
 const InternalChatPage = lazyPage(() => import('./pages/InternalChat/InternalChatPage'));
 
@@ -206,6 +211,25 @@ function App() {
               <Route path="/employee-monitoring" element={<TeamInsightsPage />} />
               <Route path="/employee-monitoring/field-tracker" element={<EmployeeMonitoringPage />} />
               <Route path="/employee-monitoring/:employeeId" element={<EmployeeDetailPage />} />
+
+              {/* SALES LEAD WORKSPACE: My Team + Sales Hierarchy */}
+              <Route
+                element={
+                  <ProtectedRoute
+                    allowedRoles={['ADMIN', 'SALES_MANAGER', 'SALES_LEAD', 'MANAGER']}
+                  />
+                }
+              >
+                <Route path="/my-team" element={<MyTeamPage />} />
+                <Route path="/my-team/:employeeId" element={<MyTeamEmployeePage />} />
+              </Route>
+              <Route
+                element={
+                  <ProtectedRoute allowedRoles={['ADMIN', 'SALES_MANAGER', 'MANAGER']} />
+                }
+              >
+                <Route path="/sales-hierarchy" element={<SalesHierarchyPage />} />
+              </Route>
 
               {/* WA QUOTES & INVOICES Section Routes */}
               {/* blockBd keeps the Business Development department out of the

@@ -33,6 +33,7 @@ from services.hierarchy_service import (
     DEPT_SALES,
     DEPT_SUPPORT,
     ROLE_SALES_MANAGER,
+    ROLE_SALES_LEAD,
     ROLE_SUPPORT_MANAGER,
     get_department_for_role,
     get_team_employee_ids_from_user,
@@ -47,7 +48,7 @@ from utils.support_status import (
 )
 
 ADMIN_DEPARTMENTS: Sequence[str] = (DEPT_SALES, DEPT_SUPPORT)
-ADMIN_MANAGER_ROLES = {"SALES_MANAGER", "MANAGER", "SUPPORT_MANAGER"}
+ADMIN_MANAGER_ROLES = {"SALES_MANAGER", "MANAGER", "SALES_LEAD", "SUPPORT_MANAGER"}
 ADMIN_EXECUTIVE_ROLES = {"SALES_EXECUTIVE", "SALES", "EMPLOYEE", "SUPPORT_EXECUTIVE", "SUPPORT"}
 
 DEPARTMENT_LABELS = {
@@ -202,6 +203,7 @@ def get_department_performance_employee_ids(
 
     if scope == "team" or normalize_role(user.role) in {
         ROLE_SALES_MANAGER,
+        ROLE_SALES_LEAD,
         ROLE_SUPPORT_MANAGER,
     } or (user.role or "").strip().upper() == "MANAGER":
         team_ids = set(get_team_employee_ids_from_user(user, db))

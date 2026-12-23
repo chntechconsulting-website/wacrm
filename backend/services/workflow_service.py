@@ -1650,6 +1650,7 @@ class WorkflowService:
             normalize_role,
             ROLE_ADMIN,
             ROLE_SALES_MANAGER,
+            ROLE_SALES_LEAD,
             ROLE_SALES_EXECUTIVE,
             get_team_employee_ids_from_user,
         )
@@ -1722,9 +1723,17 @@ class WorkflowService:
         emp = db.query(Employee).filter(Employee.user_id == current_user.id).first()
         if role == ROLE_ADMIN:
             pass
-        elif role == ROLE_SALES_MANAGER:
+        elif role in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD):
             team_ids = get_team_employee_ids_from_user(current_user, db)
-            if lead.assigned_to and lead.assigned_to not in team_ids:
+            if role == ROLE_SALES_LEAD:
+                # A Sales Lead is strictly limited to leads assigned to their
+                # own team; unassigned Sales leads stay with Admin/Manager.
+                if not lead.assigned_to or lead.assigned_to not in team_ids:
+                    raise PermissionError(
+                        "Only the responsible Sales team or an Admin can convert "
+                        "this WON deal to Support."
+                    )
+            elif lead.assigned_to and lead.assigned_to not in team_ids:
                 raise PermissionError(
                     "Only the responsible Sales team or an Admin can convert "
                     "this WON deal to Support."
