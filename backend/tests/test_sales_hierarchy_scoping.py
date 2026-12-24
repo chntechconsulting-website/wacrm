@@ -32,6 +32,8 @@ from models.finance import Payment
 from models.followup import Followup
 from models.lead import Lead
 from models.quotation import Quotation
+from models.role import Role, RolePermission
+from models.sales_target import SalesTarget
 from models.user import User
 from routers import auth as auth_router
 from routers import call_notes as call_notes_router
@@ -52,6 +54,11 @@ from routers.reports import (
     sales_revenue_report,
 )
 from routers.sales_lead import sales_lead_team
+from routers.sales_targets import (
+    get_employee_achievements,
+    get_my_target,
+    get_targets,
+)
 from routers.users import build_user_detail, list_users
 from services.auth import build_user_out, hash_password
 from services.permission_service import seed_default_roles_if_needed
@@ -268,6 +275,27 @@ class SalesHierarchyScopingTests(unittest.TestCase):
         self.db.add(payment)
         self.db.flush()
         return invoice
+
+    def _target(
+        self,
+        employee,
+        amount,
+        *,
+        year=2026,
+        month=10,
+        period_type="monthly",
+    ):
+        target = SalesTarget(
+            employee_id=employee.id,
+            target_amount=float(amount),
+            period_type=period_type,
+            period_month=month,
+            period_year=year,
+            created_by=self.admin_user.id,
+        )
+        self.db.add(target)
+        self.db.flush()
+        return target
 
     def _seed(self):
         # Sales hierarchy: mgr1 has leads 1 & 2, lead2 has exec3 and the
@@ -562,6 +590,19 @@ class SalesHierarchyScopingTests(unittest.TestCase):
                 datetime(2026, 11, 6, 8, 25, 48),
             ),
         }
+        self.targets = {
+            "mgr1": self._target(self.mgr1, 100000.0),
+            "mgr2": self._target(self.mgr2, 110000.0),
+            "lead1": self._target(self.lead1, 50000.0),
+            "lead2": self._target(self.lead2, 52000.0),
+            "lead3": self._target(self.lead3, 53000.0),
+            "exec1": self._target(self.exec1, 30000.0),
+            "exec2": self._target(self.exec2, 20000.0),
+            "exec3": self._target(self.exec3, 40000.0),
+            "exec4": self._target(self.exec4, 25000.0),
+            "exec5": self._target(self.exec5, 35000.0),
+            "generic_sales": self._target(self.generic_sales, 15000.0),
+        }
         self.db.commit()
 
     # ------------------------------------------------------------------
@@ -722,6 +763,166 @@ class SalesHierarchyScopingTests(unittest.TestCase):
             db=self.db,
             current_user=user,
         )
+
+    def _my_target(self, user, *, year=2026, month=10, period_type="monthly"):
+        return get_my_target(
+            period_year=year,
+            period_month=month,
+            period_type=period_type,
+            db=self.db,
+            current_user=user,
+        )
+
+    def _achievements(
+        self,
+        user,
+        *,
+        year=2026,
+        month=10,
+        period_type="monthly",
+        department=None,
+        employee_id=None,
+    ):
+        return get_employee_achievements(
+            period_year=year,
+            period_month=month,
+            period_type=period_type,
+            department=department,
+            employee_id=employee_id,
+            db=self.db,
+            current_user=user,
+        )
+
+    def _targets(
+        self,
+        user,
+        *,
+        year=2026,
+        month=10,
+        period_type="monthly",
+        employee_id=None,
+    ):
+        return get_targets(
+            period_year=year,
+            period_month=month,
+            period_type=period_type,
+            employee_id=employee_id,
+            db=self.db,
+            current_user=user,
+        )
+
+    def _set_role_module_scope(
+        self,
+        role_name,
+        modules,
+        view_scope,
+        *,
+        has_access=True,
+    ):
+        role = self.db.query(Role).filter(Role.name == role_name).one()
+        for module in modules:
+            permission = (
+                self.db.query(RolePermission)
+                .filter(
+                    RolePermission.role_id == role.id,
+                    RolePermission.module == module,
+                )
+                .one()
+            )
+            permission.has_access = has_access
+            permission.can_view = has_access
+            permission.view_scope = view_scope
+        self.db.commit()
+        self.db.expire_all()
+
+    def _scoped_access_snapshot(self, user):
+        dashboard = self._dashboard(user)
+        overview = self._overview(user)
+        revenue = self._revenue(user)
+        target = self._my_target(user)
+        return {
+            "dashboard": (
+                dashboard["dashboard_type"],
+                dashboard["role"],
+                dashboard["department"],
+                dashboard["total_leads"],
+                dashboard["converted_leads"],
+                dashboard["total_customers"],
+                dashboard["connected_calls"],
+                tuple(sorted(
+                    (
+                        row["name"],
+                        row["leads"],
+                        row["calls"],
+                        row["followups"],
+                        row["converted"],
+                        row["revenue"],
+                    )
+                    for row in dashboard["team_performance"]
+                )),
+                tuple(sorted(
+                    (row["employee_name"], row["count"])
+                    for row in dashboard["employee_lead_counts"]
+                )),
+                tuple(sorted(
+                    row["notes"] for row in dashboard["upcoming_followups"]
+                )),
+                tuple(sorted(
+                    row["notes"] for row in dashboard["overdue_followups"]
+                )),
+                tuple(sorted(
+                    row["notes"] for row in dashboard["today_followup_items"]
+                )),
+                tuple(sorted(
+                    row["title"] for row in dashboard["today_activities"]
+                )),
+            ),
+            "leads": tuple(sorted(self._lead_ids(user))),
+            "calls": tuple(sorted(self._ids(self._call_rows(user).items))),
+            "activities": tuple(sorted(self._ids(self._activities(user)))),
+            "customers": tuple(sorted(self._ids(self._customers(user)))),
+            "followups": tuple(sorted(self._ids(self._followups(user)))),
+            "overview": (
+                overview["kpis"]["total_leads"]["value"],
+                overview["kpis"]["won_deals"]["value"],
+                overview["kpis"]["total_revenue"]["value"],
+                tuple(sorted(
+                    row["name"] for row in overview["top_salespersons"]
+                )),
+                tuple(sorted(
+                    row["id"]
+                    for row in overview["filter_options"]["salespersons"]
+                    if row["id"] != 0
+                )),
+            ),
+            "revenue": (
+                revenue["kpis"]["total_revenue"]["payments_count"],
+                revenue["kpis"]["total_revenue"]["transactions_count"],
+                revenue["kpis"]["total_revenue"]["raw_val"],
+                tuple(sorted(
+                    row["invoice_id"]
+                    for row in revenue["deals_details"]
+                    if row.get("invoice_id") is not None
+                )),
+                tuple(sorted(
+                    row["name"] for row in revenue["revenue_by_salesperson"]
+                )),
+            ),
+            "targets": tuple(sorted(
+                row.employee_id for row in self._targets(user)
+            )),
+            "achievements": tuple(sorted(
+                (row.employee_id, row.assigned_target, row.actual_revenue)
+                for row in self._achievements(user)
+            )),
+            "my_target": (
+                target.employee_id,
+                target.has_target,
+                target.assigned_target,
+                target.actual_revenue,
+                target.confirmed_invoices_count,
+            ),
+        }
 
     # ------------------------------------------------------------------
     # Directories + My Team
@@ -1152,20 +1353,425 @@ class SalesHierarchyScopingTests(unittest.TestCase):
                     spec["team_names"],
                 )
 
-        # Sales Leads receive the dedicated strict Sales Lead dashboard payload.
+        # Sales Leads receive the common Sales dashboard payload scoped to
+        # their own reporting branch (never separate/legacy dashboard data).
         lead1_dash = self._dashboard(self.lead1_user)
-        self.assertEqual(lead1_dash["dashboard_type"], "sales_lead")
+        self.assertEqual(lead1_dash["dashboard_type"], "sales")
+        self.assertEqual(lead1_dash["role"], "SALES_LEAD")
+        self.assertEqual(lead1_dash["department"], "SALES")
         self.assertEqual(lead1_dash["total_leads"], 3)
+        self.assertEqual(lead1_dash["converted_leads"], 2)
+        self.assertEqual(lead1_dash["total_customers"], 3)
         self.assertEqual(lead1_dash["connected_calls"], 2)
-        lead1_summary = lead1_dash["sales_lead"]["summary"]
-        self.assertEqual(lead1_summary["total_leads"], 3)
-        self.assertEqual(lead1_summary["won_leads"], 2)
-        self.assertEqual(lead1_summary["connected_calls"], 2)
-        self.assertEqual(lead1_summary["total_employees"], 2)
         self.assertEqual(
-            {row["name"] for row in lead1_dash["sales_lead"]["team_performance"]},
-            {self.exec1.name, self.exec2.name},
+            {row["name"] for row in lead1_dash["team_performance"]},
+            {self.lead1.name, self.exec1.name, self.exec2.name},
         )
+        self.assertEqual(
+            {
+                row["name"]: {
+                    key: row[key]
+                    for key in ("leads", "calls", "followups", "converted", "revenue")
+                }
+                for row in lead1_dash["team_performance"]
+            },
+            {
+                self.lead1.name: {
+                    "leads": 1,
+                    "calls": 0,
+                    "followups": 1,
+                    "converted": 0,
+                    "revenue": 0.0,
+                },
+                self.exec1.name: {
+                    "leads": 1,
+                    "calls": 1,
+                    "followups": 1,
+                    "converted": 1,
+                    "revenue": 10000.0,
+                },
+                self.exec2.name: {
+                    "leads": 1,
+                    "calls": 1,
+                    "followups": 1,
+                    "converted": 1,
+                    "revenue": 15000.0,
+                },
+            },
+        )
+        self.assertEqual(
+            {
+                row["employee_name"]: row["count"]
+                for row in lead1_dash["employee_lead_counts"]
+            },
+            {self.lead1.name: 1, self.exec1.name: 1, self.exec2.name: 1},
+        )
+        self.assertEqual(
+            {row["notes"] for row in lead1_dash["upcoming_followups"]},
+            {
+                "Hierarchy follow-up lead1",
+                "Hierarchy follow-up e1",
+                "Hierarchy follow-up e2",
+            },
+        )
+        self.assertEqual(
+            [row["notes"] for row in lead1_dash["upcoming_followups"]],
+            [
+                "Hierarchy follow-up e1",
+                "Hierarchy follow-up e2",
+                "Hierarchy follow-up lead1",
+            ],
+        )
+        self.assertEqual(
+            {row["title"] for row in lead1_dash["today_activities"]},
+            {
+                "Hierarchy activity lead1",
+                "Hierarchy activity e1",
+                "Hierarchy activity e2",
+            },
+        )
+        self.assertNotIn("sales_lead", lead1_dash)
+        self.assertNotIn("support", lead1_dash)
+        self.assertNotIn("bd", lead1_dash)
+
+    def test_custom_role_permission_scopes_never_widen_sales_hierarchy(self):
+        actors = {
+            "lead1": self.lead1_user,
+            "exec1": self.exec1_user,
+            "mgr1": self.mgr1_user,
+            "admin": self.admin_user,
+        }
+        baseline = {
+            label: self._scoped_access_snapshot(user)
+            for label, user in actors.items()
+        }
+
+        # Explicit branch expectations for the fixture: no cross-branch,
+        # Support, BD, or unassigned leakage.
+        self.assertEqual(
+            set(baseline["lead1"]["leads"]),
+            {self.leads["lead1"].id, self.leads["e1"].id, self.leads["e2"].id},
+        )
+        self.assertEqual(
+            set(baseline["lead1"]["followups"]),
+            {
+                self.followups["lead1"].id,
+                self.followups["e1"].id,
+                self.followups["e2"].id,
+            },
+        )
+        self.assertEqual(
+            set(baseline["lead1"]["activities"]),
+            {
+                self.activities["lead1"].id,
+                self.activities["e1"].id,
+                self.activities["e2"].id,
+            },
+        )
+        self.assertEqual(set(baseline["lead1"]["targets"]), self.lead1_ids)
+        self.assertEqual(set(baseline["mgr1"]["targets"]), self.mgr1_ids)
+        self.assertEqual(set(baseline["exec1"]["targets"]), {self.exec1.id})
+        self.assertEqual(set(baseline["admin"]["targets"]), self.sales_all_ids)
+
+        for label in ("lead1", "exec1", "mgr1"):
+            with self.subTest(actor=label):
+                snapshot = baseline[label]
+                self.assertNotIn(self.bd.id, snapshot["customers"])
+                self.assertNotIn(self.support.id, snapshot["customers"])
+                self.assertNotIn(self.followups["support"].id, snapshot["followups"])
+                self.assertNotIn(self.followups["bd"].id, snapshot["followups"])
+                self.assertNotIn(self.activities["support"].id, snapshot["activities"])
+                self.assertNotIn(self.activities["bd"].id, snapshot["activities"])
+                self.assertNotIn(self.leads["support"].id, snapshot["leads"])
+                self.assertNotIn(self.leads["bd"].id, snapshot["leads"])
+        self.assertNotIn(self.bd.id, baseline["admin"]["targets"])
+        self.assertNotIn(self.support.id, baseline["admin"]["targets"])
+
+        # A custom company-wide role scope must not widen any Sales hierarchy
+        # role beyond its reporting branch.
+        widen_modules = [
+            "dashboard",
+            "leads",
+            "calls",
+            "followups",
+            "customers",
+            "activities",
+            "reports",
+        ]
+        for role_name in ("SALES_LEAD", "SALES_MANAGER", "SALES_EXECUTIVE"):
+            self._set_role_module_scope(role_name, widen_modules, "company")
+
+        widened = {
+            label: self._scoped_access_snapshot(user)
+            for label, user in actors.items()
+        }
+        for label in actors:
+            with self.subTest(scope="company", actor=label):
+                self.assertEqual(widened[label], baseline[label])
+
+        # Narrowing custom scopes may hide records inside the branch, but must
+        # still preserve the normalized hierarchy dashboard, follow-up,
+        # activity, team, target, and revenue boundaries.
+        narrow_modules = [
+            "dashboard",
+            "leads",
+            "calls",
+            "followups",
+            "customers",
+            "activities",
+        ]
+        self._set_role_module_scope("SALES_LEAD", narrow_modules, "own")
+        self._set_role_module_scope("SALES_MANAGER", narrow_modules, "own")
+        self._set_role_module_scope("SALES_EXECUTIVE", narrow_modules, "team")
+
+        narrowed = {
+            label: self._scoped_access_snapshot(user)
+            for label, user in actors.items()
+        }
+        for label in actors:
+            with self.subTest(scope="narrowed", actor=label):
+                self.assertEqual(
+                    narrowed[label]["dashboard"], baseline[label]["dashboard"]
+                )
+                for key in (
+                    "calls",
+                    "activities",
+                    "customers",
+                    "followups",
+                    "overview",
+                    "revenue",
+                    "targets",
+                    "achievements",
+                    "my_target",
+                ):
+                    self.assertEqual(
+                        narrowed[label][key],
+                        baseline[label][key],
+                        f"{label} {key}",
+                    )
+                self.assertTrue(
+                    set(narrowed[label]["leads"]).issubset(
+                        set(baseline[label]["leads"])
+                    )
+                )
+
+    def test_sales_targets_and_achievements_follow_hierarchy_scope(self):
+        target_users = {
+            "mgr1": self.mgr1_user,
+            "mgr2": self.mgr2_user,
+            "lead1": self.lead1_user,
+            "exec1": self.exec1_user,
+            "admin": self.admin_user,
+        }
+        expected_target_ids = {
+            "mgr1": self.mgr1_ids,
+            "mgr2": self.mgr2_ids,
+            "lead1": self.lead1_ids,
+            "exec1": {self.exec1.id},
+            "admin": self.sales_all_ids,
+        }
+        for label, expected_ids in expected_target_ids.items():
+            with self.subTest(actor=label, endpoint="targets"):
+                rows = self._targets(target_users[label])
+                self.assertEqual({row.employee_id for row in rows}, expected_ids)
+                self.assertEqual(len(rows), len(expected_ids))
+
+        self.assertEqual(
+            {
+                row.employee_id
+                for row in self._targets(
+                    self.lead1_user, employee_id=self.exec1.id
+                )
+            },
+            {self.exec1.id},
+        )
+        self.assertEqual(
+            {
+                row.employee_id
+                for row in self._targets(
+                    self.mgr1_user, employee_id=self.lead2.id
+                )
+            },
+            {self.lead2.id},
+        )
+        for user, employee_id in (
+            (self.lead1_user, self.exec3.id),
+            (self.mgr1_user, self.exec4.id),
+            (self.exec1_user, self.exec2.id),
+            (self.mgr2_user, self.lead1.id),
+        ):
+            with self.subTest(user=user.username, employee_id=employee_id):
+                self._assert_http_error(
+                    403, self._targets, user, employee_id=employee_id
+                )
+
+        expected_achievements = {
+            "mgr1": {
+                self.mgr1.id: (100000.0, 0.0, 100000.0, 0.0, 0),
+                self.lead1.id: (50000.0, 0.0, 50000.0, 0.0, 0),
+                self.lead2.id: (52000.0, 0.0, 52000.0, 0.0, 0),
+                self.exec1.id: (30000.0, 10000.0, 20000.0, 33.3, 1),
+                self.exec2.id: (20000.0, 15000.0, 5000.0, 75.0, 1),
+                self.exec3.id: (40000.0, 0.0, 40000.0, 0.0, 0),
+                self.exec5.id: (35000.0, 0.0, 35000.0, 0.0, 0),
+                self.generic_sales.id: (15000.0, 0.0, 15000.0, 0.0, 0),
+            },
+            "lead1": {
+                self.lead1.id: (50000.0, 0.0, 50000.0, 0.0, 0),
+                self.exec1.id: (30000.0, 10000.0, 20000.0, 33.3, 1),
+                self.exec2.id: (20000.0, 15000.0, 5000.0, 75.0, 1),
+            },
+            "exec1": {
+                self.exec1.id: (30000.0, 10000.0, 20000.0, 33.3, 1),
+            },
+        }
+        for label, expected_rows in expected_achievements.items():
+            with self.subTest(actor=label, endpoint="achievements"):
+                rows = self._achievements(target_users[label])
+                self.assertEqual(
+                    {row.employee_id for row in rows}, set(expected_rows)
+                )
+                by_id = {row.employee_id: row for row in rows}
+                for employee_id, values in expected_rows.items():
+                    row = by_id[employee_id]
+                    self.assertEqual(
+                        (
+                            row.assigned_target,
+                            row.actual_revenue,
+                            row.remaining_target,
+                            row.achievement_percentage,
+                            row.confirmed_invoices_count,
+                        ),
+                        values,
+                    )
+                    self.assertEqual(row.department, "SALES")
+
+        admin_rows = self._achievements(self.admin_user)
+        self.assertEqual(
+            {row.employee_id for row in admin_rows}, self.sales_all_ids
+        )
+        self.assertNotIn(
+            self.support.id, {row.employee_id for row in admin_rows}
+        )
+        self.assertNotIn(self.bd.id, {row.employee_id for row in admin_rows})
+        admin_by_id = {row.employee_id: row for row in admin_rows}
+        self.assertEqual(admin_by_id[self.exec1.id].actual_revenue, 10000.0)
+        self.assertEqual(admin_by_id[self.exec2.id].actual_revenue, 15000.0)
+        self.assertEqual(admin_by_id[self.exec4.id].actual_revenue, 20000.0)
+        self.assertEqual(admin_by_id[self.exec4.id].assigned_target, 25000.0)
+        self.assertEqual(sum(row.actual_revenue for row in admin_rows), 45000.0)
+
+        self.assertEqual(
+            {
+                row.employee_id
+                for row in self._achievements(
+                    self.lead1_user, employee_id=self.exec1.id
+                )
+            },
+            {self.exec1.id},
+        )
+        for user, employee_id in (
+            (self.lead1_user, self.exec3.id),
+            (self.mgr1_user, self.exec4.id),
+            (self.exec1_user, self.exec2.id),
+        ):
+            with self.subTest(user=user.username, employee_id=employee_id):
+                self._assert_http_error(
+                    403,
+                    self._achievements,
+                    user,
+                    employee_id=employee_id,
+                )
+
+        # The unassigned November invoice never leaks into a Sales user's
+        # achievement or own-target revenue.
+        november_rows = self._achievements(self.lead1_user, month=11)
+        self.assertEqual(
+            {row.employee_id for row in november_rows}, self.lead1_ids
+        )
+        for row in november_rows:
+            self.assertEqual(row.actual_revenue, 0.0)
+            self.assertEqual(row.confirmed_invoices_count, 0)
+            self.assertEqual(row.assigned_target, 0.0)
+        november_own = self._my_target(self.lead1_user, month=11)
+        self.assertFalse(november_own.has_target)
+        self.assertEqual(november_own.assigned_target, 0.0)
+        self.assertEqual(november_own.actual_revenue, 0.0)
+
+        own_targets = {
+            "mgr1": (
+                self.mgr1.id,
+                self.mgr1.name,
+                True,
+                100000.0,
+                0.0,
+                100000.0,
+                0.0,
+                0,
+            ),
+            "mgr2": (
+                self.mgr2.id,
+                self.mgr2.name,
+                True,
+                110000.0,
+                0.0,
+                110000.0,
+                0.0,
+                0,
+            ),
+            "lead1": (
+                self.lead1.id,
+                self.lead1.name,
+                True,
+                50000.0,
+                0.0,
+                50000.0,
+                0.0,
+                0,
+            ),
+            "exec1": (
+                self.exec1.id,
+                self.exec1.name,
+                True,
+                30000.0,
+                10000.0,
+                20000.0,
+                33.3,
+                1,
+            ),
+            "admin": (
+                self.admin_emp.id,
+                self.admin_emp.name,
+                False,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0,
+            ),
+        }
+        for label, values in own_targets.items():
+            with self.subTest(actor=label, endpoint="my-target"):
+                summary = self._my_target(target_users[label])
+                self.assertEqual(
+                    (
+                        summary.employee_id,
+                        summary.employee_name,
+                        summary.has_target,
+                        summary.assigned_target,
+                        summary.actual_revenue,
+                        summary.remaining_target,
+                        summary.achievement_percentage,
+                        summary.confirmed_invoices_count,
+                    ),
+                    values,
+                )
+
+        for denied_user in (self.support_user, self.bd_user):
+            with self.subTest(user=denied_user.username):
+                self._assert_http_error(403, self._my_target, denied_user)
+                self._assert_http_error(403, self._achievements, denied_user)
+                self._assert_http_error(403, self._targets, denied_user)
 
     def test_sales_overview_and_revenue_reports_scope_and_unassigned_rules(self):
         branch_names = {

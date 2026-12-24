@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc, or_, case, select
+from sqlalchemy import and_, func, desc, or_, case, select
 from typing import List, Optional, Dict, Any
 from datetime import date, datetime, timedelta
 
@@ -43,6 +43,7 @@ from services.business_development_service import (
     apply_related_lead_department_scope,
     build_bd_dashboard,
     is_bd_special_admin,
+    non_bd_lead_clause,
     user_is_bd,
 )
 from services.finance_service import FinanceService
@@ -59,6 +60,10 @@ from services.permission_service import (
     user_has_permission, 
     get_user_view_scope, 
     get_authorized_call_employee_ids
+)
+from services.activity_visibility_service import (
+    apply_activity_visibility_filter,
+    apply_admin_activity_department_filter,
 )
 from services.followup_reminder_owner_service import apply_reminder_owner_filter
 from services.followup_visibility_service import (
@@ -535,7 +540,7 @@ def get_dashboard_context(user: User, employee: Optional[Employee], db: Session)
 
     if is_sales_lead:
         return {
-            "dashboard_type": "sales_lead",
+            "dashboard_type": "sales",
             "role": ROLE_SALES_LEAD,
             "department": DEPT_SALES,
         }
@@ -943,55 +948,6 @@ def dashboard_stats(
     current_emp = get_employee_for_user(current_user, db)
     dashboard_context = get_dashboard_context(current_user, current_emp, db)
 
-    # Sales Leads get their own strictly scoped dashboard payload. They never
-    # receive the broader Sales Manager report surface.
-    if dashboard_context["dashboard_type"] == "sales_lead":
-        from services.sales_lead_service import get_sales_lead_dashboard
-
-        sales_lead_payload = get_sales_lead_dashboard(
-            current_user,
-            db,
-            period_type=period_type,
-            period_year=period_year,
-            period_month=period_month,
-            start_date=start_date,
-            end_date=end_date,
-        )
-        lead_summary = sales_lead_payload.get("summary", {})
-        return {
-            "dashboard_type": "sales_lead",
-            "role": dashboard_context["role"],
-            "department": dashboard_context["department"],
-            "sales_lead": sales_lead_payload,
-            "total_leads": lead_summary.get("total_leads", 0),
-            "new_leads": lead_summary.get("new_leads", 0),
-            "contacted_leads": lead_summary.get("contacted_leads", 0),
-            "interested_leads": lead_summary.get("interested_leads", 0),
-            "connected_calls": lead_summary.get("connected_calls", 0),
-            "upcoming_followups": sales_lead_payload.get("upcoming_followups", []),
-            "overdue_followups": sales_lead_payload.get("overdue_followups", []),
-            "today_followup_items": sales_lead_payload.get("today_followup_items", []),
-            "followup_summary": sales_lead_payload.get("followup_summary", {}),
-            "reminder_followup_summary": sales_lead_payload.get(
-                "reminder_followup_summary", {}
-            ),
-            "reminder_today_followups": sales_lead_payload.get(
-                "reminder_today_followups", 0
-            ),
-            "reminder_overdue_follow_ups": sales_lead_payload.get(
-                "reminder_overdue_follow_ups", 0
-            ),
-            "reminder_overdue_followups": sales_lead_payload.get(
-                "reminder_overdue_followups", []
-            ),
-            "reminder_today_followup_items": sales_lead_payload.get(
-                "reminder_today_followup_items", []
-            ),
-            "reminder_upcoming_followups": sales_lead_payload.get(
-                "reminder_upcoming_followups", []
-            ),
-        }
-
     # Business Development has its own dashboard payload. BD users never
     # receive Sales, Support or Finance metrics from this endpoint.
     if dashboard_context["dashboard_type"] == "bd":
@@ -1046,6 +1002,14 @@ def dashboard_stats(
     if scope == "none":
         scope = get_user_view_scope(current_user, "leads", db)
 
+    # Effective Sales hierarchy roles always use their reporting branch
+    # regardless of a custom role permission scope.
+    sales_hierarchy_role = resolve_sales_hierarchy_role(current_user, db=db)
+    if sales_hierarchy_role in (ROLE_SALES_MANAGER, ROLE_SALES_LEAD):
+        scope = "team"
+    elif sales_hierarchy_role == ROLE_SALES_EXECUTIVE:
+        scope = "own"
+
     # Use the same department half of lead visibility as the default Leads
     # list so a BD lead can never enter the Sales total through the unassigned
     # bucket or a stale Sales assignment.
@@ -1057,11 +1021,29 @@ def dashboard_stats(
         db, current_user, DEPT_SALES
     )
     sales_employee_id_set = set(sales_employee_ids)
-    sales_hierarchy_role = resolve_sales_hierarchy_role(current_user, db=db)
     strict_sales_team_scope = sales_hierarchy_role in (
         ROLE_SALES_LEAD,
         ROLE_SALES_EXECUTIVE,
     )
+
+    def scope_sales_followups(query):
+        query = apply_followup_visibility_filter(query, current_user, db)
+        query = apply_admin_followup_department_filter(query, db, DEPT_SALES)
+        if sales_hierarchy_role in (
+            ROLE_SALES_MANAGER,
+            ROLE_SALES_LEAD,
+            ROLE_SALES_EXECUTIVE,
+        ):
+            if not sales_employee_ids:
+                return query.filter(Followup.id == -1)
+            lead_scope = [Lead.assigned_to.in_(sales_employee_ids)]
+            if sales_hierarchy_role == ROLE_SALES_MANAGER:
+                lead_scope.append(Lead.assigned_to.is_(None))
+            query = query.filter(
+                Followup.assigned_to.in_(sales_employee_ids),
+                or_(*lead_scope),
+            )
+        return query
 
     if scope == "own" and current_emp:
         lead_query = lead_query.filter(Lead.assigned_to == current_emp.id)
@@ -1231,19 +1213,25 @@ def dashboard_stats(
     if active_employee_ids:
         lead_counts = dict(
             db.query(Lead.assigned_to, func.count(Lead.id))
-            .filter(Lead.assigned_to.in_(active_employee_ids))
+            .filter(
+                Lead.assigned_to.in_(active_employee_ids),
+                non_bd_lead_clause(),
+            )
             .group_by(Lead.assigned_to)
             .all()
         )
         call_counts = dict(
-            db.query(CallLog.employee_id, func.count(CallLog.id))
+            call_query.with_entities(CallLog.employee_id, func.count(CallLog.id))
             .filter(CallLog.employee_id.in_(active_employee_ids))
             .group_by(CallLog.employee_id)
             .all()
         )
         followup_counts = dict(
-            db.query(Followup.assigned_to, func.count(Followup.id))
-            .filter(Followup.assigned_to.in_(active_employee_ids))
+            scope_sales_followups(
+                db.query(Followup.assigned_to, func.count(Followup.id))
+                .join(Lead, Followup.lead_id == Lead.id)
+                .filter(Followup.assigned_to.in_(active_employee_ids))
+            )
             .group_by(Followup.assigned_to)
             .all()
         )
@@ -1271,6 +1259,8 @@ def dashboard_stats(
 
     # Real Today Activities (Role & Scope Enforced)
     act_query = db.query(LeadActivity).outerjoin(Lead, LeadActivity.lead_id == Lead.id)
+    act_query = apply_activity_visibility_filter(act_query, current_user, db)
+    act_query = apply_admin_activity_department_filter(act_query, db, DEPT_SALES)
     if scope == "own" and current_emp:
         act_query = act_query.filter(
             or_(
@@ -1322,7 +1312,13 @@ def dashboard_stats(
     else:
         emp_counts = (
             db.query(Employee, func.count(Lead.id))
-            .outerjoin(Lead, Lead.assigned_to == Employee.id)
+            .outerjoin(
+                Lead,
+                and_(
+                    Lead.assigned_to == Employee.id,
+                    non_bd_lead_clause(),
+                ),
+            )
             .filter(Employee.id.in_(sales_employee_ids))
             .group_by(Employee.id)
             .all()
@@ -1388,10 +1384,9 @@ def dashboard_stats(
     # Overdue rows are separated so an old follow-up is never presented as
     # upcoming work; today's rows remain in the upcoming list.
     f_query = db.query(Followup).join(Lead, Followup.lead_id == Lead.id).filter(Followup.status == "Pending")
-    f_query = apply_followup_visibility_filter(f_query, current_user, db)
     # Sales dashboard must not borrow Support follow-ups when an Admin or a
     # company-scope permission would otherwise expose every department.
-    f_query = apply_admin_followup_department_filter(f_query, db, DEPT_SALES)
+    f_query = scope_sales_followups(f_query)
 
     followup_sections = build_dashboard_followup_sections(f_query)
     reminder_sections = build_creator_reminder_sections(

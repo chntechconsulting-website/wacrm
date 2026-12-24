@@ -135,7 +135,7 @@ class PaymentConfirmedWonConversionTests(unittest.TestCase):
         self.db.refresh(employee)
         return user, employee
 
-    def _make_lead(self, status="NEW", assigned_to=None):
+    def _make_lead(self, status="NEW", assigned_to=None, department_id=None):
         self._phone_counter += 1
         lead = Lead(
             name=f"Payment Won Lead {self._phone_counter}",
@@ -145,6 +145,7 @@ class PaymentConfirmedWonConversionTests(unittest.TestCase):
             source="MANUAL",
             status=status,
             assigned_to=assigned_to,
+            department_id=department_id,
         )
         self.db.add(lead)
         self.db.commit()
@@ -797,6 +798,104 @@ class PaymentConfirmedWonConversionTests(unittest.TestCase):
             .count(),
             1,
         )
+
+    # ------------------------------------------------------------------
+    # 10. Sales Lead pending-conversion queue follows the reporting branch
+    # ------------------------------------------------------------------
+    def test_10_sales_lead_pending_conversion_queue_is_branch_scoped(self):
+        sales_lead_user, sales_lead_emp = self._make_person(
+            "pcw_sales_lead",
+            "SALES_LEAD",
+            "SALES",
+            manager_emp=self.sales_manager_emp,
+        )
+        lead_exec_user, lead_exec_emp = self._make_person(
+            "pcw_lead_sales_exec",
+            "SALES_EXECUTIVE",
+            "SALES",
+            manager_emp=sales_lead_emp,
+        )
+        bd_user, bd_emp = self._make_person(
+            "pcw_bd_exec",
+            "BD_EXECUTIVE",
+            "BUSINESS_DEVELOPMENT",
+        )
+
+        def confirmed_lead(assigned_to, *, department_id=None):
+            lead = self._make_lead(
+                assigned_to=assigned_to,
+                department_id=department_id,
+            )
+            self._confirm(lead)
+            return lead
+
+        own_lead = confirmed_lead(sales_lead_emp.id)
+        subordinate_lead = confirmed_lead(lead_exec_emp.id)
+        existing_exec_lead = confirmed_lead(self.sales_exec_emp.id)
+        sibling_lead = confirmed_lead(self.other_sales_exec_emp.id)
+        manager_lead = confirmed_lead(self.sales_manager_emp.id)
+        unassigned_lead = confirmed_lead(None)
+        bd_lead = confirmed_lead(
+            bd_emp.id, department_id="BUSINESS_DEVELOPMENT"
+        )
+
+        self.db.expire_all()
+        lead_ids = {
+            "own": own_lead.id,
+            "subordinate": subordinate_lead.id,
+            "existing_exec": existing_exec_lead.id,
+            "sibling": sibling_lead.id,
+            "manager": manager_lead.id,
+            "unassigned": unassigned_lead.id,
+            "bd": bd_lead.id,
+        }
+        manager_branch_ids = {
+            lead_ids["own"],
+            lead_ids["subordinate"],
+            lead_ids["existing_exec"],
+            lead_ids["sibling"],
+            lead_ids["manager"],
+            lead_ids["unassigned"],
+        }
+
+        def queue_ids(user):
+            return {
+                row["lead_id"]
+                for row in list_pending_support_conversions(
+                    db=self.db, current_user=user
+                )
+            }
+
+        self.assertEqual(
+            queue_ids(sales_lead_user),
+            {lead_ids["own"], lead_ids["subordinate"]},
+        )
+        self.assertEqual(
+            queue_ids(lead_exec_user), {lead_ids["subordinate"]}
+        )
+        self.assertEqual(
+            queue_ids(self.sales_exec_user), {lead_ids["existing_exec"]}
+        )
+        self.assertEqual(
+            queue_ids(self.other_sales_exec_user), {lead_ids["sibling"]}
+        )
+        self.assertEqual(queue_ids(self.sales_manager_user), manager_branch_ids)
+        self.assertEqual(queue_ids(self.admin_user), manager_branch_ids)
+        self.assertNotIn(lead_ids["bd"], queue_ids(self.admin_user))
+        self.assertNotIn(lead_ids["bd"], queue_ids(self.sales_manager_user))
+        self.assertNotIn(lead_ids["bd"], queue_ids(sales_lead_user))
+
+        for denied_user in (
+            self.support_manager_user,
+            self.support_exec_user,
+            bd_user,
+        ):
+            with self.subTest(user=denied_user.username):
+                with self.assertRaises(HTTPException) as ctx:
+                    list_pending_support_conversions(
+                        db=self.db, current_user=denied_user
+                    )
+                self.assertEqual(ctx.exception.status_code, 403)
 
 
 if __name__ == "__main__":

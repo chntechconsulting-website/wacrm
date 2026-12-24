@@ -32,7 +32,6 @@ import PingoEmptyState from '../../components/Common/PingoEmptyState';
 import SupportDashboard from './SupportDashboard';
 import FinanceDashboard from './FinanceDashboard';
 import BdDashboard from '../BusinessDevelopment/BdDashboard';
-import SalesLeadDashboard from '../SalesLead/SalesLeadDashboard';
 import ConvertToSupportDialog from '../../components/Sales/ConvertToSupportDialog';
 import PingoPopupService from '../../services/pingoPopupService';
 import CallFollowupModal from '../../components/Followups/CallFollowupModal';
@@ -189,7 +188,7 @@ const Dashboard = () => {
 
       // The backend is the single source of truth for which dashboard this
       // employee may see. Frontend role labels are never used for this decision.
-      const backendType = ['sales', 'support', 'finance', 'bd', 'both', 'sales_lead'].includes(dashboardData.dashboard_type)
+      const backendType = ['sales', 'support', 'finance', 'bd', 'both'].includes(dashboardData.dashboard_type)
         ? dashboardData.dashboard_type
         : 'sales';
       setDashboardType(backendType);
@@ -200,8 +199,8 @@ const Dashboard = () => {
         return backendType;
       });
 
-      // Support, Finance and Sales Lead users must not trigger Sales-only data
-      // requests (recent leads / company-wide lead counts).
+      // Non-Sales dashboards (Support, Finance, BD) must not trigger
+      // Sales-only data requests (recent leads / company-wide lead counts).
       if (backendType === 'sales' || backendType === 'both') {
         const employeeView = String(user?.role || '').toUpperCase() === 'EMPLOYEE';
         // The Sales dashboard is Sales-owned plus unassigned. Employees only
@@ -359,7 +358,6 @@ const Dashboard = () => {
   const isSupportDashboard = dashboardType === 'support' || (dashboardType === 'both' && activeDashboard === 'support');
   const isFinanceDashboard = dashboardType === 'finance' || (dashboardType === 'both' && activeDashboard === 'finance');
   const isBdDashboard = dashboardType === 'bd';
-  const isSalesLeadDashboard = dashboardType === 'sales_lead';
 
   useEffect(() => {
     if (isSalesDashboard) {
@@ -574,8 +572,6 @@ const Dashboard = () => {
                 ? "Here's what's happening with your support queue today."
                 : isBdDashboard
                 ? "Here's what's happening with your Business Development pipeline today."
-                : isSalesLeadDashboard
-                ? "Here's what's happening with your sales team today."
                 : "Here's what's happening with your CRM today."}
             </p>
           </div>
@@ -717,8 +713,6 @@ const Dashboard = () => {
         <SupportDashboard data={stats?.support} onFollowupChanged={refreshFollowupQueues} />
       ) : isFinanceDashboard ? (
         <FinanceDashboard data={stats?.finance} onRefresh={fetchDashboardData} />
-      ) : isSalesLeadDashboard ? (
-        <SalesLeadDashboard initialData={stats?.sales_lead} />
       ) : (
         <>
       {/* 1.5. EMPLOYEE SALES TARGET MANAGEMENT SECTION */}

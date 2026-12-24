@@ -1684,7 +1684,7 @@ class SalesLeadWorkspaceTest(unittest.TestCase):
         cases = [
             (self.admin_user, None, "both", "ADMIN"),
             (self.mgr1_user, self.mgr1, "sales", "SALES_MANAGER"),
-            (self.lead1_user, self.lead1, "sales_lead", "SALES_LEAD"),
+            (self.lead1_user, self.lead1, "sales", "SALES_LEAD"),
             (self.exec1_user, self.exec1, "sales", "SALES_EXECUTIVE"),
             (self.support_user, self.support_emp, "support", "SUPPORT_EXECUTIVE"),
             (self.finance_user, self.finance_emp, "finance", "FINANCE"),
@@ -1706,22 +1706,64 @@ class SalesLeadWorkspaceTest(unittest.TestCase):
         )
         self.assertEqual(generic_support["dashboard_type"], "support")
 
-        # Sales Lead dashboard_stats shape.
+        # Sales Leads receive the common Sales dashboard payload restricted to
+        # their own reporting branch, never the legacy dedicated payload.
         stats = reports.dashboard_stats(db=self.db, current_user=self.lead1_user)
-        self.assertEqual(stats["dashboard_type"], "sales_lead")
+        self.assertEqual(stats["dashboard_type"], "sales")
         self.assertEqual(stats["role"], "SALES_LEAD")
         self.assertEqual(stats["department"], "SALES")
         self.assertEqual(stats["total_leads"], 7)
         self.assertEqual(stats["new_leads"], 2)
         self.assertEqual(stats["contacted_leads"], 6)
-        self.assertEqual(stats["interested_leads"], 2)
-        self.assertEqual(stats["connected_calls"], 1)
-        self.assertEqual(stats["sales_lead"]["scope"]["include_unassigned"], False)
+        self.assertEqual(stats["qualified_leads"], 1)
+        self.assertEqual(stats["converted_leads"], 1)
+        self.assertEqual(stats["lost_leads"], 1)
+        self.assertEqual(stats["connected_calls"], 2)
+        self.assertEqual(stats["total_customers"], 0)
         self.assertEqual(
-            set(stats["sales_lead"]["scope"]["scope_ids"]),
-            {self.lead1.id, self.exec1.id, self.exec2.id, self.exec5.id},
+            {
+                (row["employee_name"], row["count"])
+                for row in stats["employee_lead_counts"]
+            },
+            {
+                (self.lead1.name, 1),
+                (self.exec1.name, 5),
+                (self.exec2.name, 1),
+                (self.exec5.name, 0),
+            },
         )
-        self.assertEqual(stats["sales_lead"]["my_performance"]["total_leads"], 1)
+        self.assertEqual(
+            {row["name"] for row in stats["team_performance"]},
+            {self.lead1.name, self.exec1.name, self.exec2.name},
+        )
+        self.assertEqual(
+            stats["followup_summary"],
+            {"today": 1, "overdue": 1, "upcoming": 2},
+        )
+        self.assertEqual(
+            {row["notes"] for row in stats["upcoming_followups"]},
+            {"Today follow-up from Lead", "Upcoming E2 follow-up"},
+        )
+        self.assertEqual(
+            {row["notes"] for row in stats["overdue_followups"]},
+            {"Overdue E1 follow-up"},
+        )
+        self.assertEqual(
+            {row["notes"] for row in stats["today_followup_items"]},
+            {"Today follow-up from Lead"},
+        )
+        # E3 belongs to another Sales Lead and must never leak into the count,
+        # follow-up queue, or today's activities.
+        self.assertNotIn("E3 follow-up", {
+            row["notes"]
+            for key in (
+                "upcoming_followups",
+                "overdue_followups",
+                "today_followup_items",
+            )
+            for row in stats[key]
+        })
+        self.assertNotIn("sales_lead", stats)
         self.assertNotIn("bd", stats)
         self.assertNotIn("support", stats)
 
