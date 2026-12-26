@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  PhoneCall,
   Plus,
   RefreshCw,
   Search,
@@ -21,12 +22,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import VoiceGatewayAdminPanel from './voiceGateway/VoiceGatewayAdminPanel';
 import './AdminPanelPage.css';
 
 const TABS = [
   { key: 'departments', label: 'Departments', icon: Building2 },
   { key: 'employees', label: 'Employees', icon: Users },
   { key: 'teams', label: 'Teams', icon: ShieldCheck },
+  { key: 'voice-gateway', label: 'Voice Gateway', icon: PhoneCall },
   { key: 'handovers', label: 'Handovers', icon: ArrowRightLeft },
   { key: 'reports', label: 'Reports', icon: BarChart3 },
 ];
@@ -1814,6 +1817,7 @@ const AdminPanelPage = () => {
       {activeTab === 'departments' ? renderDepartmentCards() : null}
       {activeTab === 'employees' ? renderEmployeesTab() : null}
       {activeTab === 'teams' ? renderTeamsTab() : null}
+      {activeTab === 'voice-gateway' ? <VoiceGatewayAdminPanel /> : null}
       {activeTab === 'handovers' ? renderHandoversTab() : null}
       {activeTab === 'reports' ? renderReportsTab() : null}
     </div>
