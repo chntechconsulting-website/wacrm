@@ -70,6 +70,7 @@ from routers import (
     sales_targets,
     office_sim,
     mobile_calls,
+    voice_gateway,
     team_insights,
     admin,
     finance,
@@ -389,6 +390,7 @@ app.include_router(sales_targets.router, prefix=settings.API_V1_STR)
 app.include_router(sales_lead.router, prefix=settings.API_V1_STR)
 app.include_router(office_sim.router, prefix=settings.API_V1_STR)
 app.include_router(mobile_calls.router, prefix=settings.API_V1_STR)
+app.include_router(voice_gateway.router, prefix=settings.API_V1_STR)
 app.include_router(doocti.router, prefix=settings.API_V1_STR)
 app.include_router(support.router, prefix=settings.API_V1_STR)
 app.include_router(doocti.router, prefix="/api") # Allow /api/doocti/... paths
@@ -1646,6 +1648,17 @@ async def startup_db_client():
         print("Remote Mobile SIM call expiry scheduler launched.")
     except Exception as ex:
         print(f"Failed to start mobile call expiry scheduler: {ex}")
+
+    # Launch Voice Gateway state sweep (stale gateway/channel heartbeats,
+    # browser softphone presence and unconfirmed/stale call sessions).
+    try:
+        import asyncio
+        from services.voice_gateway_service import start_voice_gateway_scheduler
+
+        asyncio.create_task(start_voice_gateway_scheduler())
+        print("Voice Gateway state sweep scheduler launched.")
+    except Exception as ex:
+        print(f"Failed to start Voice Gateway scheduler: {ex}")
 
     # Launch DooCTI recording auto-link scheduler (links freshly uploaded recordings)
     try:

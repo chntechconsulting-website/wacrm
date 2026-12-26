@@ -535,7 +535,8 @@ def build_call_log_response(
     is_connected = status_upper in ["ANSWERED", "CONNECTED", "COMPLETED"]
 
     provider_upper = str(call.provider or "").upper()
-    is_device_dial = provider_upper in ("MOBILE_SIM", "DIRECT_DIAL")
+    is_gateway_call = provider_upper == "VOICE_GATEWAY"
+    is_device_dial = provider_upper in ("MOBILE_SIM", "DIRECT_DIAL", "VOICE_GATEWAY")
     call_source = "MOBILE" if is_device_dial else "DOOCTI"
 
     from services.doocti_recording_service import DooctiRecordingService
@@ -590,7 +591,7 @@ def build_call_log_response(
             RECORDING_STATUS_VERIFICATION_FAILED,
         ):
             rec_status = stored_status
-        elif is_device_dial:
+        elif is_device_dial and not is_gateway_call:
             # OEM/dialer recordings are imported only with user authorisation.
             # A recent connected call may still be pending on the device; an
             # older call is simply unavailable unless a file was uploaded.
@@ -1318,36 +1319,94 @@ async def upload_mobile_call_recording(
             )
 
     provider_upper = str(call.provider or "").upper()
-    if provider_upper not in ("MOBILE_SIM", "DIRECT_DIAL"):
+    if provider_upper not in ("MOBILE_SIM", "DIRECT_DIAL", "VOICE_GATEWAY"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                "Recordings can only be attached to Mobile SIM or direct-dial "
-                "calls. DooCTI recordings are resolved automatically."
+                "Recordings can only be attached to Mobile SIM, direct-dial or "
+                "Voice Gateway calls. DooCTI recordings are resolved automatically."
             ),
         )
 
     # Recording upload is also fail-closed: a recording may only be attached to
     # a call that the registered Office SIM actually handled. The SIM identity
     # is stored on the call row when it is first synchronized.
-    office_sim = get_office_sim_mapping(db, call.employee_id)
-    if office_sim is not None and provider_upper in ("MOBILE_SIM", "DIRECT_DIAL"):
-        if (office_sim.status or "").upper() != STATUS_VERIFIED:
+    if provider_upper == "VOICE_GATEWAY":
+        # Voice Gateway calls are verified against the gateway-confirmed call
+        # session, its channel/SIM identity and the owning employee. Office SIM
+        # (Android) mapping is not involved in this call path.
+        from models.voice_gateway import VoiceCallSession
+
+        session = (
+            db.query(VoiceCallSession)
+            .filter(VoiceCallSession.call_log_id == call.id)
+            .first()
+        )
+        if session is None and call.provider_call_id:
+            session = (
+                db.query(VoiceCallSession)
+                .filter(VoiceCallSession.session_id == call.provider_call_id)
+                .first()
+            )
+        if session is None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
-                    "The Office SIM mapping requires verification. Recording "
-                    "import is paused until the SIM is re-verified."
+                    "No gateway-confirmed call session is linked to this call, "
+                    "so a recording cannot be attached."
                 ),
             )
-        if not sim_identity_matches(office_sim, call.sim_account_id):
+        if (
+            call.employee_id is None
+            or int(session.employee_id or 0) != int(call.employee_id)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This recording cannot be attached to another employee's gateway call.",
+            )
+        if session.gateway_confirmed_at is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "The gateway did not confirm this call, so its recording "
+                    "cannot be imported."
+                ),
+            )
+        if (
+            session.channel_id
+            and call.sim_account_id
+            and str(session.channel_id) != str(call.sim_account_id)
+        ) or (
+            session.sim_slot is not None
+            and call.sim_slot is not None
+            and int(session.sim_slot) != int(call.sim_slot)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=(
-                    "This call was not handled by the registered Office SIM, so "
-                    "its recording cannot be imported."
+                    "This call's SIM/channel identity does not match the linked "
+                    "gateway session, so its recording cannot be imported."
                 ),
             )
+    else:
+        office_sim = get_office_sim_mapping(db, call.employee_id)
+        if office_sim is not None:
+            if (office_sim.status or "").upper() != STATUS_VERIFIED:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "The Office SIM mapping requires verification. Recording "
+                        "import is paused until the SIM is re-verified."
+                    ),
+                )
+            if not sim_identity_matches(office_sim, call.sim_account_id):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        "This call was not handled by the registered Office SIM, so "
+                        "its recording cannot be imported."
+                    ),
+                )
 
     recording_source = str(source or "UPLOAD").strip().upper()
     if recording_source not in ("UPLOAD", "DEVICE"):
@@ -1570,10 +1629,10 @@ def update_call_recording_status(
                 detail="Access denied: you cannot update this call's recording status.",
             )
 
-    if str(call.provider or "").upper() not in ("MOBILE_SIM", "DIRECT_DIAL"):
+    if str(call.provider or "").upper() not in ("MOBILE_SIM", "DIRECT_DIAL", "VOICE_GATEWAY"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Recording sync status is only tracked for device calls.",
+            detail="Recording sync status is only tracked for device/gateway calls.",
         )
 
     new_status = _canonical_recording_status(body.status)

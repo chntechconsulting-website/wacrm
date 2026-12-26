@@ -454,6 +454,7 @@ class IVRService:
         native_call_reference: Optional[str] = None,
         call_origin: Optional[str] = None,
         remote_call_request_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> CallLog:
         """
         Logs a direct or manual phone call (device fallback / mobile SIM dial).
@@ -500,13 +501,16 @@ class IVRService:
         if native_ref and not client_call_id:
             client_call_id = native_ref
 
+        call_source_upper = str(call_source or "").strip().upper()
+        is_voice_gateway = call_source_upper == "VOICE_GATEWAY"
         is_mobile_sim = (
-            str(call_source or "").strip().upper() == "MOBILE_SIM"
+            call_source_upper == "MOBILE_SIM"
             or bool(native_ref)
             or bool(sim_account_id or sim_label)
             or sim_subscription_id is not None
             or sim_slot is not None
-        )
+        ) and not is_voice_gateway
+        is_device_like = is_mobile_sim or is_voice_gateway
 
         requested_direction = str(call_direction or "").strip().upper()
         if requested_direction not in ("INBOUND", "OUTBOUND"):
@@ -514,7 +518,7 @@ class IVRService:
         # Never invent a direction for a device call. An existing row keeps its
         # stored (native) direction; a new device row must supply one. Only
         # non-device legacy/manual calls retain the historical OUTBOUND default.
-        direction = requested_direction or ("OUTBOUND" if not is_mobile_sim else None)
+        direction = requested_direction or ("OUTBOUND" if not is_device_like else None)
 
         status = str(call_status or "COMPLETED").strip().upper().replace(" ", "_")
         if status == "UNANSWERED":
@@ -524,7 +528,7 @@ class IVRService:
             status = "COMPLETED"
         if status not in ATTEMPT_STATUSES and status not in TERMINAL_STATUSES:
             # Never invent a completed call for a device flow we cannot verify.
-            status = "FAILED" if is_mobile_sim else "COMPLETED"
+            status = "FAILED" if is_device_like else "COMPLETED"
 
         is_attempt = status in ATTEMPT_STATUSES
 
@@ -588,7 +592,12 @@ class IVRService:
             emp_phone = "+919876500000"
 
         def validate_existing(existing: CallLog) -> None:
-            if (existing.provider or "").upper() not in ("MOBILE_SIM", "DIRECT_DIAL"):
+            allowed_providers = (
+                ("VOICE_GATEWAY",)
+                if is_voice_gateway
+                else ("MOBILE_SIM", "DIRECT_DIAL")
+            )
+            if (existing.provider or "").upper() not in allowed_providers:
                 raise ValueError("This call id is already used by another telephony record.")
             if (
                 current_employee_id is not None
@@ -888,20 +897,28 @@ class IVRService:
                 if activity_lead_id and existing_is_attempt and not is_attempt:
                     dur_msg = f" (Duration: {duration_seconds}s)" if duration_seconds else ""
                     sim_msg = f" via {sim_label or existing.sim_label}" if (sim_label or existing.sim_label) else ""
-                    db.add(LeadActivity(
+                    activity_row = LeadActivity(
                         lead_id=activity_lead_id,
                         performed_by=current_employee_id,
                         activity_type="CALL_LOGGED",
                         description=(
-                            f"Mobile SIM call{sim_msg} to {target_phone or existing.to_number} - "
-                            f"Status: {status}{dur_msg}."
+                            (
+                                f"Voice Gateway call{sim_msg} to {target_phone or existing.to_number} - "
+                                f"Status: {status}{dur_msg}."
+                                if is_voice_gateway
+                                else f"Mobile SIM call{sim_msg} to {target_phone or existing.to_number} - "
+                                f"Status: {status}{dur_msg}."
+                            )
                         ),
-                    ))
+                    )
+                    if tenant_id:
+                        activity_row.tenant_id = tenant_id
+                    db.add(activity_row)
                     db.commit()
 
                 return existing
 
-        if is_mobile_sim and requested_direction is None:
+        if is_device_like and requested_direction is None:
             # No native/device direction: refuse to create a row. Silently
             # defaulting to OUTBOUND is what mislabels incoming calls.
             raise ValueError(
@@ -912,7 +929,11 @@ class IVRService:
         if not target_phone:
             raise ValueError("Customer phone number is required to log a call.")
 
-        provider_name = "MOBILE_SIM" if is_mobile_sim else "DIRECT_DIAL"
+        provider_name = (
+            "VOICE_GATEWAY"
+            if is_voice_gateway
+            else ("MOBILE_SIM" if is_mobile_sim else "DIRECT_DIAL")
+        )
         provider_call_id = client_call_id or f"DIRECT_{uuid.uuid4().hex[:10].upper()}"
 
         if is_attempt:
@@ -934,7 +955,13 @@ class IVRService:
             else:
                 answered_dt = None
 
-        if is_mobile_sim:
+        if is_voice_gateway:
+            default_note = "Voice Gateway call routed through the configured office SIM."
+            if sim_label:
+                default_note = f"Voice Gateway call via {sim_label}."
+            if is_attempt:
+                default_note = "Voice Gateway call attempt in progress."
+        elif is_mobile_sim:
             default_note = "Mobile SIM call from device dialer."
             if sim_label:
                 default_note = f"Mobile SIM call via {sim_label}."
@@ -970,6 +997,8 @@ class IVRService:
             ),
             notes=notes or default_note
         )
+        if tenant_id:
+            call_log.tenant_id = tenant_id
         db.add(call_log)
         try:
             db.commit()
@@ -1008,7 +1037,14 @@ class IVRService:
         if lead_id and not is_attempt:
             dur_msg = f" (Duration: {duration_seconds}s)" if duration_seconds else ""
             note_msg = f" Notes: {notes}" if notes else ""
-            if is_mobile_sim:
+            if is_voice_gateway:
+                sim_msg = f" via {sim_label}" if sim_label else ""
+                description = (
+                    f"Voice Gateway call{sim_msg} to {target_phone} - "
+                    f"Status: {status}{dur_msg}.{note_msg}"
+                )
+                activity_type = "CALL_LOGGED"
+            elif is_mobile_sim:
                 sim_msg = f" via {sim_label}" if sim_label else ""
                 description = (
                     f"Mobile SIM call{sim_msg} to {target_phone} - "
@@ -1027,6 +1063,8 @@ class IVRService:
                 activity_type=activity_type,
                 description=description
             )
+            if tenant_id:
+                activity.tenant_id = tenant_id
             db.add(activity)
             db.commit()
 

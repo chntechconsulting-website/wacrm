@@ -213,6 +213,63 @@ class Settings(BaseSettings):
         os.getenv("MOBILE_DEVICE_CALL_STALE_SECONDS", "14400")
     )
 
+    # ------------------------------------------------------------------
+    # Voice Gateway + SIP/WebRTC calling (Option B)
+    # ------------------------------------------------------------------
+    # A GSM/VoLTE gateway (registered as an authenticated CRM device) and a
+    # SIP/WebRTC PBX carry the cellular leg. The browser softphone talks SIP
+    # over WSS to the PBX. Raw gateway tokens, webhook secrets and SIP
+    # passwords are never returned in admin listings or stored in plaintext.
+    VOICE_GATEWAY_PAIRING_CODE_TTL_SECONDS: int = int(
+        os.getenv("VOICE_GATEWAY_PAIRING_CODE_TTL_SECONDS", "900")
+    )
+    VOICE_GATEWAY_HEARTBEAT_INTERVAL_SECONDS: int = int(
+        os.getenv("VOICE_GATEWAY_HEARTBEAT_INTERVAL_SECONDS", "30")
+    )
+    # A gateway is treated as offline when no authenticated heartbeat/webhook
+    # has been seen for this many seconds.
+    VOICE_GATEWAY_OFFLINE_SECONDS: int = int(
+        os.getenv("VOICE_GATEWAY_OFFLINE_SECONDS", "90")
+    )
+    VOICE_GATEWAY_SWEEP_SECONDS: int = int(
+        os.getenv("VOICE_GATEWAY_SWEEP_SECONDS", "10")
+    )
+    # Signed webhook timestamps outside this window are rejected (replay guard).
+    VOICE_GATEWAY_WEBHOOK_MAX_SKEW_SECONDS: int = int(
+        os.getenv("VOICE_GATEWAY_WEBHOOK_MAX_SKEW_SECONDS", "300")
+    )
+    # A browser-created session that never reaches the gateway is cancelled
+    # after this many seconds and never creates a call log.
+    VOICE_GATEWAY_SESSION_START_TIMEOUT_SECONDS: int = int(
+        os.getenv("VOICE_GATEWAY_SESSION_START_TIMEOUT_SECONDS", "90")
+    )
+    # Active gateway sessions with no terminal webhook are closed by the sweep.
+    VOICE_GATEWAY_SESSION_STALE_SECONDS: int = int(
+        os.getenv("VOICE_GATEWAY_SESSION_STALE_SECONDS", "14400")
+    )
+    # Gateway-confirmed ringing with no answer/end webhook after this long is
+    # closed as NO_ANSWER so inbound/outbound ringing sessions cannot hang.
+    VOICE_GATEWAY_RINGING_TIMEOUT_SECONDS: int = int(
+        os.getenv("VOICE_GATEWAY_RINGING_TIMEOUT_SECONDS", "180")
+    )
+    # Browser softphone presence heartbeat; older presence is shown offline.
+    VOICE_GATEWAY_SOFTPHONE_OFFLINE_SECONDS: int = int(
+        os.getenv("VOICE_GATEWAY_SOFTPHONE_OFFLINE_SECONDS", "90")
+    )
+    VOICE_GATEWAY_BROWSER_HEARTBEAT_INTERVAL_SECONDS: int = int(
+        os.getenv("VOICE_GATEWAY_BROWSER_HEARTBEAT_INTERVAL_SECONDS", "20")
+    )
+    # SIP/WebRTC endpoint. VOICE_GATEWAY_SIP_WS_URL must be wss:// in
+    # non-development environments; plain ws:// is only allowed when
+    # VOICE_GATEWAY_SIP_ALLOW_INSECURE_WS is explicitly enabled for local
+    # development/testing.
+    VOICE_GATEWAY_SIP_WS_URL: str = os.getenv("VOICE_GATEWAY_SIP_WS_URL", "")
+    VOICE_GATEWAY_SIP_DOMAIN: str = os.getenv("VOICE_GATEWAY_SIP_DOMAIN", "")
+    VOICE_GATEWAY_SIP_ALLOW_INSECURE_WS: bool = (
+        os.getenv("VOICE_GATEWAY_SIP_ALLOW_INSECURE_WS", "false").lower()
+        == "true"
+    )
+
     # WA HRMS Channel Partner Integration (server-to-server only).
     # The API key and webhook signing secret must never reach the browser.
     WAHRMS_CHANNEL_PARTNER_BASE_URL: str = os.getenv(

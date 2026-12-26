@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Clock,
   FileText,
+  Headphones,
   Loader2,
   Minus,
   PhoneCall,
@@ -29,6 +30,8 @@ import {
   registerMobileDialOpener,
   subscribeDialRegistry
 } from '../../utils/dialHandlerRegistry';
+import { useVoiceGatewaySoftphone } from './useVoiceGatewaySoftphone';
+import VoiceGatewayPanel from './VoiceGatewayPanel';
 import './MobileSimCallWidget.css';
 
 const TERMINAL_STATUSES = new Set([
@@ -489,6 +492,30 @@ const DetailRow = ({ label, value, sub, badge, badgeTone }) => {
 
 const MobileSimCallWidget = () => {
   const navigate = useNavigate();
+  const gateway = useVoiceGatewaySoftphone();
+  const applyGatewayVoiceCallStatus = gateway.applyVoiceCallStatus;
+  const applyGatewayStatus = gateway.applyVoiceGatewayStatus;
+  const recoverGatewayFromServer = gateway.recoverFromServer;
+  const gatewayConnectBusy =
+    gateway.connectState === 'connecting' ||
+    gateway.connectState === 'reconnecting';
+  const gatewayActionBusy = Boolean(
+    gateway.startingCall ||
+      gatewayConnectBusy ||
+      gateway.cancelling ||
+      gateway.ending ||
+      gateway.answering ||
+      gateway.rejecting ||
+      gateway.holding ||
+      gateway.dtmfSending
+  );
+  const gatewaySessionId = gateway.session?.session_id || null;
+  const gatewayActivationKey = gateway.pendingIncoming?.callId
+    ? `incoming:${gateway.pendingIncoming.callId}`
+    : gatewaySessionId
+      ? `session:${gatewaySessionId}`
+      : null;
+  const gatewayActivationKeyRef = useRef(null);
 
   // ---------------------------------------------------------------------
   // Call-method chooser (opened by global call icons)
@@ -608,15 +635,40 @@ const MobileSimCallWidget = () => {
     setChooser(null);
   }, []);
 
+  // A newly created/attached gateway call (outbound or incoming) takes over
+  // the dialer window and unminimizes it. Tracking the activation key avoids
+  // reopening the window after a manual or automatic dismissal.
+  useEffect(() => {
+    const previousKey = gatewayActivationKeyRef.current;
+    if (gatewayActivationKey && gatewayActivationKey !== previousKey) {
+      if (gateway.liveNow || gatewaySessionId) {
+        resetChooser();
+        setPopupMinimized(false);
+      }
+    }
+    gatewayActivationKeyRef.current = gatewayActivationKey;
+  }, [
+    gatewayActivationKey,
+    gateway.liveNow,
+    gatewaySessionId,
+    resetChooser
+  ]);
+
   const handleCancelChooser = useCallback(() => {
-    if (startInFlightRef.current) return;
+    if (
+      startInFlightRef.current ||
+      gateway.startingCall ||
+      gatewayConnectBusy
+    ) {
+      return;
+    }
     resetChooser();
     // With no call in progress, cancelling tucks the dialer back into its pill.
     // If a call display is active, closing the chooser returns to that display.
     if (!activeRequestRef.current && !activeDeviceCallRef.current) {
       setPopupMinimized(true);
     }
-  }, [resetChooser]);
+  }, [gateway.startingCall, gatewayConnectBusy, resetChooser]);
 
   const openChooser = useCallback((phone, contact) => {
     if (!phone) return;
@@ -874,9 +926,14 @@ const MobileSimCallWidget = () => {
           applyRequest(message.request);
         } else if (message?.type === 'mobile_device_call' && message.call) {
           applyDeviceCall(message.call);
+        } else if (message?.type === 'voice_call_status' && message.session) {
+          applyGatewayVoiceCallStatus(message.session);
+        } else if (message?.type === 'voice_gateway_status') {
+          applyGatewayStatus(message);
         } else if (message?.type === 'connected') {
           recoverActiveRequest();
           recoverActiveDeviceCall();
+          recoverGatewayFromServer();
         }
       };
       currentSocket.onclose = () => {
@@ -905,7 +962,15 @@ const MobileSimCallWidget = () => {
         socket = null;
       }
     };
-  }, [applyDeviceCall, applyRequest, recoverActiveDeviceCall, recoverActiveRequest]);
+  }, [
+    applyDeviceCall,
+    applyGatewayStatus,
+    applyGatewayVoiceCallStatus,
+    applyRequest,
+    recoverActiveDeviceCall,
+    recoverActiveRequest,
+    recoverGatewayFromServer
+  ]);
 
   // Recover in-progress calls after refresh/reconnect and catch requests created
   // in another tab if the WebSocket is unavailable.
@@ -1110,8 +1175,49 @@ const MobileSimCallWidget = () => {
     loadContext(chooser.phone, chooser.contact);
   };
 
+  const handleSelectVoiceGateway = () => {
+    if (!chooser) return;
+    setStartError(null);
+    setChooserStep('voice_gateway');
+    gateway.refreshContext();
+    gateway.refreshDevices();
+  };
+
+  const handleStartGatewayCall = async () => {
+    if (!chooser || startInFlightRef.current) return;
+    if (gateway.startingCall || gatewayConnectBusy) return;
+    startInFlightRef.current = true;
+    try {
+      const started = await gateway.startOutboundCall({
+        phone: chooser.phone,
+        contact: chooser.contact,
+        notes
+      });
+      if (started) {
+        resetChooser();
+        setPopupMinimized(false);
+      }
+    } catch {
+      // The gateway hook reports failures through its action error state.
+    } finally {
+      startInFlightRef.current = false;
+    }
+  };
+
+  const handleShowGatewayCall = () => {
+    if (!gateway.busy) return;
+    resetChooser();
+    setPopupMinimized(false);
+  };
+
   const handleBackToMethods = () => {
-    if (startInFlightRef.current) return;
+    if (
+      startInFlightRef.current ||
+      gateway.startingCall ||
+      gatewayConnectBusy
+    ) {
+      return;
+    }
     contextSeqRef.current += 1;
     pendingAttemptRef.current = null;
     setHasPendingAttempt(false);
@@ -1644,14 +1750,51 @@ const MobileSimCallWidget = () => {
     activeDeviceCall?.outcome_label ||
     (deviceOutcome ? deviceOutcome.replace(/_/g, ' ') : '');
 
+  const gatewaySession = gateway.session || null;
+  const gatewayTerminal = Boolean(gateway.terminalSession);
+  const gatewayStatusLabel = gatewaySession
+    ? gatewaySession.status_label ||
+      gateway.statusMeta?.label ||
+      String(gatewaySession.status || '').replace(/_/g, ' ')
+    : gateway.pendingIncoming
+      ? 'Incoming call'
+      : '';
+  const gatewayHeaderTone = gatewaySession
+    ? gateway.statusMeta?.tone || 'is-pending'
+    : 'is-dialing';
+
+  let gatewayDisplayDurationSeconds = null;
+  if (gatewaySession) {
+    const gatewayStatus = String(gatewaySession.status || '').toUpperCase();
+    if (!gatewayTerminal && gatewayStatus === 'CONNECTED') {
+      const answeredDate = parseServerDate(gatewaySession.answered_at);
+      if (answeredDate) {
+        gatewayDisplayDurationSeconds = Math.max(
+          0,
+          Math.floor((gateway.nowTick - answeredDate.getTime()) / 1000)
+        );
+      }
+    } else if (gatewayTerminal) {
+      const finalDuration = Number(gatewaySession.duration_seconds);
+      if (Number.isFinite(finalDuration) && finalDuration > 0) {
+        gatewayDisplayDurationSeconds = Math.floor(finalDuration);
+      }
+    }
+  }
+  const showGatewayDuration = gatewayDisplayDurationSeconds !== null;
+
   const requestLive = Boolean(activeRequest && !activeTerminal);
   let displayMode = 'chooser';
   if (chooser) {
     displayMode = 'chooser';
+  } else if (gateway.activeSession || gateway.pendingIncoming) {
+    displayMode = 'gateway';
   } else if (requestLive) {
     displayMode = 'request';
   } else if (activeDeviceCall) {
     displayMode = 'device';
+  } else if (gateway.session) {
+    displayMode = 'gateway';
   } else if (activeRequest) {
     displayMode = 'request';
   }
@@ -1688,6 +1831,16 @@ const MobileSimCallWidget = () => {
         ? ` · ${formatDuration(deviceDisplayDurationSeconds)}`
         : ''
     }`;
+  } else if (displayMode === 'gateway' && gatewaySession) {
+    pillDotTone = gatewayHeaderTone;
+    pillSubtitle = `${gatewayStatusLabel}${
+      showGatewayDuration
+        ? ` · ${formatDuration(gatewayDisplayDurationSeconds)}`
+        : ''
+    }`;
+  } else if (displayMode === 'gateway' && gateway.pendingIncoming) {
+    pillDotTone = 'is-dialing';
+    pillSubtitle = 'Incoming gateway call';
   } else if (chooser) {
     pillDotTone = 'is-pending';
     pillSubtitle =
@@ -1695,13 +1848,22 @@ const MobileSimCallWidget = () => {
         ? 'Choose calling method'
         : effectiveChooserStep === 'manual'
           ? 'Enter customer number'
-          : 'Checking Mobile SIM…';
+          : effectiveChooserStep === 'voice_gateway'
+            ? 'Voice Gateway calling'
+            : 'Checking Mobile SIM…';
   }
 
   // DooCTI-capable accounts keep their own floating window in the same corner;
-  // only surface Mobile SIM for an explicit chooser, a live call request or a
-  // live device-originated call.
-  if (dooctiWidgetMounted && !chooser && !activeRequest && !activeDeviceCall) {
+  // only surface Mobile SIM for an explicit chooser, a live call request, a
+  // live device-originated call or a Voice Gateway call.
+  if (
+    dooctiWidgetMounted &&
+    !chooser &&
+    !activeRequest &&
+    !activeDeviceCall &&
+    !gateway.liveNow &&
+    !gateway.session
+  ) {
     return null;
   }
 
@@ -1752,14 +1914,18 @@ const MobileSimCallWidget = () => {
                   showLiveCallWindow
                     ? displayMode === 'request'
                       ? activeMeta?.tone || 'is-pending'
-                      : activeDeviceMeta?.tone || 'is-pending'
+                      : displayMode === 'gateway'
+                        ? gatewayHeaderTone
+                        : activeDeviceMeta?.tone || 'is-pending'
                     : ''
                 }`}
               >
                 {showLiveCallWindow
                   ? displayMode === 'request'
                     ? activeStatusLabel
-                    : activeDeviceStatusLabel
+                    : displayMode === 'gateway'
+                      ? gatewayStatusLabel
+                      : activeDeviceStatusLabel
                   : 'Office SIM'}
               </span>
             </div>
@@ -1769,7 +1935,7 @@ const MobileSimCallWidget = () => {
                   type="button"
                   className="msc-header-btn"
                   onClick={handleCancelChooser}
-                  disabled={startingCall}
+                  disabled={startingCall || gatewayActionBusy}
                   aria-label="Close calling method chooser"
                   title="Close"
                 >
@@ -1798,11 +1964,27 @@ const MobileSimCallWidget = () => {
                   <X size={16} />
                 </button>
               ) : null}
+              {displayMode === 'gateway' && gateway.terminalSession ? (
+                <button
+                  type="button"
+                  className="msc-header-btn"
+                  onClick={() =>
+                    gateway.dismissSession(gateway.terminalSession.session_id)
+                  }
+                  disabled={gatewayActionBusy}
+                  aria-label="Close Voice Gateway call status"
+                  title="Dismiss call status"
+                >
+                  <X size={16} />
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="msc-header-btn msc-header-minimize"
                 onClick={() => setPopupMinimized(true)}
-                disabled={Boolean(chooser) && startingCall}
+                disabled={
+                  Boolean(chooser) && (startingCall || gatewayActionBusy)
+                }
                 aria-label="Minimize Mobile SIM Dialer"
                 title="Minimize"
               >
@@ -1820,12 +2002,16 @@ const MobileSimCallWidget = () => {
                     <span className="msc-kicker">
                       {effectiveChooserStep === 'mobile_sim'
                         ? 'Call via Mobile SIM'
-                        : 'Outbound call'}
+                        : effectiveChooserStep === 'voice_gateway'
+                          ? 'Call via Voice Gateway'
+                          : 'Outbound call'}
                     </span>
                     <h3 id="msc-chooser-title">
                       {effectiveChooserStep === 'method'
                         ? 'Choose calling method'
-                        : 'Call via Mobile SIM'}
+                        : effectiveChooserStep === 'voice_gateway'
+                          ? 'Call via Voice Gateway'
+                          : 'Call via Mobile SIM'}
                     </h3>
                     {effectiveChooserStep === 'manual' ? (
                       <p className="msc-customer-line">
@@ -1941,11 +2127,38 @@ const MobileSimCallWidget = () => {
                       </small>
                     </span>
                   </button>
+
+                  <button
+                    type="button"
+                    className="msc-method-card"
+                    onClick={handleSelectVoiceGateway}
+                  >
+                    <span className="msc-method-icon is-gateway">
+                      <Headphones size={20} />
+                    </span>
+                    <span className="msc-method-text">
+                      <strong>Call via Voice Gateway</strong>
+                      <small>
+                        Call from this browser softphone (WebRTC/SIP) through your assigned Voice Gateway and its configured Office SIM.
+                      </small>
+                    </span>
+                  </button>
                 </div>
                 <p className="msc-hint">
-                  DooCTI calling works exactly as before. Mobile SIM requires the WA Plus CRM app signed in on your registered Android phone with the Office SIM verified.
+                  DooCTI calling works exactly as before. Mobile SIM requires the WA Plus CRM app signed in on your registered Android phone with the Office SIM verified. Voice Gateway requires an admin-assigned gateway channel with its Office SIM paired and reachable.
                 </p>
               </div>
+            ) : effectiveChooserStep === 'voice_gateway' ? (
+              <VoiceGatewayPanel
+                mode="setup"
+                gateway={gateway}
+                chooser={chooser}
+                notes={notes}
+                onNotesChange={setNotes}
+                onBack={handleBackToMethods}
+                onStartCall={handleStartGatewayCall}
+                onShowActiveCall={handleShowGatewayCall}
+              />
             ) : (
               <div className="msc-body">
                 <button
@@ -2755,6 +2968,11 @@ const MobileSimCallWidget = () => {
             <span>Source: {activeRequest.call_origin || 'Web to Mobile SIM'}</span>
           </div>
               </>
+            ) : null}
+
+            {/* Live Voice Gateway call display (WebRTC/SIP softphone + gateway SIM) */}
+            {displayMode === 'gateway' ? (
+              <VoiceGatewayPanel mode="live" gateway={gateway} />
             ) : null}
 
             {/* Live device-originated call display (incoming / native dialler / mobile app) */}
