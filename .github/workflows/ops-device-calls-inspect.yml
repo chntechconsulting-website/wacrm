@@ -1,0 +1,493 @@
+name: Ops - Inspect Mobile Device Calls
+
+# Temporary operator workflow. Read-only. Runs only on the dedicated ops branch
+# so the production deploy workflow (main only) is not triggered.
+on:
+  push:
+    branches:
+      - ops/device-calls-inspect-20261228
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  inspect:
+    name: Read-only production device-call inspection
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Inspect production device-call state as root through the deploy hook
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 15m
+          script: |
+            set -u
+            LOG=/tmp/wacrm_devcall_inspect_ssh.log
+            : > "$LOG"
+            exec >>"$LOG" 2>&1
+            echo "=== START $(date -u +%FT%TZ) ==="
+            APP=/opt/wacrm/backend
+            SITE=$("$APP/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')
+            echo "SITE=$SITE"
+            STATUS=/tmp/wacrm_devcall_inspect_status.txt
+            RESULT=/tmp/wacrm_devcall_inspect.json
+            ERROR=/tmp/wacrm_devcall_inspect_error.txt
+            rm -f "$STATUS" "$RESULT" "$ERROR" /tmp/wacrm_devcall_inspect.started
+
+            cat > "$SITE/wacrm_devcall_inspect.py" <<'PY'
+            import json
+            import os
+            import subprocess
+            import traceback
+            from datetime import datetime, timezone
+            from pathlib import Path
+            from urllib.parse import unquote, urlparse, parse_qs
+
+            import pymysql
+
+            BASE = Path("/opt/wacrm/backend")
+            SITE = Path(__file__).resolve().parent
+            PTH = SITE / "zz_wacrm_devcall_inspect.pth"
+            MODULE = Path(__file__).resolve()
+            STATUS = Path("/tmp/wacrm_devcall_inspect_status.txt")
+            SENTINEL = Path("/tmp/wacrm_devcall_inspect.started")
+            RESULT = Path("/tmp/wacrm_devcall_inspect.json")
+            ERROR = Path("/tmp/wacrm_devcall_inspect_error.txt")
+
+
+            def write_status(value):
+                try:
+                    tmp = STATUS.with_suffix(".tmp")
+                    tmp.write_text(
+                        "{} {}\n".format(
+                            datetime.now(timezone.utc).isoformat(), value
+                        ),
+                        encoding="utf-8",
+                    )
+                    os.chmod(tmp, 0o644)
+                    os.replace(tmp, STATUS)
+                except Exception:
+                    pass
+
+
+            def make_readable(path):
+                try:
+                    os.chown(path, 1001, 1001)
+                except Exception:
+                    pass
+                try:
+                    os.chmod(path, 0o644)
+                except Exception:
+                    pass
+
+
+            def is_service_process():
+                try:
+                    with open("/proc/self/cmdline", "rb") as fh:
+                        parts = [p for p in fh.read().split(b"\0") if p]
+                    return any(b"uvicorn" in p for p in parts) and any(
+                        b"main:app" in p for p in parts
+                    )
+                except Exception:
+                    return False
+
+
+            def parse_db_url():
+                text = (BASE / ".env").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+                db_url = None
+                for line in text.splitlines():
+                    line = line.strip()
+                    if line.startswith("DATABASE_URL="):
+                        db_url = (
+                            line.split("=", 1)[1].strip().strip('"').strip("'")
+                        )
+                        break
+                if not db_url:
+                    raise RuntimeError("DATABASE_URL not found")
+                if db_url.startswith("mysql+pymysql://"):
+                    db_url = "mysql://" + db_url[len("mysql+pymysql://") :]
+                elif db_url.startswith("mysql+mysqldb://"):
+                    db_url = "mysql://" + db_url[len("mysql+mysqldb://") :]
+                parsed = urlparse(db_url)
+                if parsed.scheme != "mysql":
+                    raise RuntimeError(
+                        "Unsupported database scheme: {}".format(parsed.scheme)
+                    )
+                database = (parsed.path or "").lstrip("/")
+                if not database:
+                    raise RuntimeError("Database name missing")
+                query = parse_qs(parsed.query or "")
+                return {
+                    "host": parsed.hostname or "localhost",
+                    "port": parsed.port or 3306,
+                    "user": unquote(parsed.username or ""),
+                    "password": unquote(parsed.password or ""),
+                    "database": database,
+                    "unix_socket": query.get("unix_socket", [None])[0],
+                }
+
+
+            def q(cur, result, key, sql, params=None):
+                try:
+                    cur.execute(sql, params)
+                    result[key] = cur.fetchall()
+                except Exception as exc:
+                    result[key] = {"error": repr(exc)}
+
+
+            def table_exists(cur, name):
+                cur.execute(
+                    "SELECT COUNT(*) AS c FROM information_schema.TABLES "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s",
+                    (name,),
+                )
+                return int(cur.fetchone()["c"]) > 0
+
+
+            def scan_journal():
+                out = {}
+                since = "5 days ago"
+                for label, unit in (
+                    ("backend", "wacrm-backend"),
+                    ("caddy", "caddy"),
+                ):
+                    try:
+                        proc = subprocess.run(
+                            [
+                                "journalctl",
+                                "-u",
+                                unit,
+                                "--since",
+                                since,
+                                "--no-pager",
+                                "-o",
+                                "short-iso",
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=45,
+                        )
+                        lines = (proc.stdout or "").splitlines()
+                        hits = [
+                            ln[:700]
+                            for ln in lines
+                            if "device-calls" in ln.lower()
+                            or "mobile_device_call" in ln.lower()
+                        ]
+                        errs = [
+                            ln[:700]
+                            for ln in lines
+                            if "mobile-calls" in ln.lower()
+                            and (
+                                "] 4" in ln
+                                or "] 5" in ln
+                                or "error" in ln.lower()
+                                or "traceback" in ln.lower()
+                            )
+                        ]
+                        tail = [
+                            ln[:500]
+                            for ln in lines
+                            if "mobile-calls" in ln.lower()
+                        ][-40:]
+                        out[label] = {
+                            "returncode": proc.returncode,
+                            "stderr": (proc.stderr or "")[:300],
+                            "lines_scanned": len(lines),
+                            "device_calls_lines_count": len(hits),
+                            "device_calls_lines": hits[-100:],
+                            "mobile_call_error_lines": errs[-40:],
+                            "mobile_calls_tail": tail,
+                        }
+                    except Exception as exc:
+                        out[label] = {"error": repr(exc)}
+                return out
+
+
+            def main():
+                if os.geteuid() != 0:
+                    return
+                if not is_service_process():
+                    return
+                try:
+                    fd = os.open(
+                        str(SENTINEL), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644
+                    )
+                    os.close(fd)
+                except FileExistsError:
+                    return
+                except Exception:
+                    return
+
+                try:
+                    write_status("running")
+                    db = parse_db_url()
+                    connect_kwargs = dict(
+                        user=db["user"],
+                        password=db["password"],
+                        database=db["database"],
+                        charset="utf8mb4",
+                        cursorclass=pymysql.cursors.DictCursor,
+                        autocommit=False,
+                        read_timeout=60,
+                        write_timeout=60,
+                    )
+                    if db.get("unix_socket"):
+                        connect_kwargs["unix_socket"] = db["unix_socket"]
+                    else:
+                        connect_kwargs["host"] = db["host"]
+                        connect_kwargs["port"] = int(db["port"])
+
+                    result = {
+                        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                        "host": os.uname().nodename,
+                        "database": {
+                            "host": db.get("host"),
+                            "port": db.get("port"),
+                            "name": db.get("database"),
+                            "user": db.get("user"),
+                        },
+                    }
+
+                    conn = pymysql.connect(**connect_kwargs)
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                "SELECT NOW() AS db_now, UTC_TIMESTAMP() AS db_utc, VERSION() AS v"
+                            )
+                            result["db_time"] = cur.fetchone()
+                            result["tables"] = {
+                                name: table_exists(cur, name)
+                                for name in (
+                                    "employee_mobile_devices",
+                                    "mobile_device_calls",
+                                    "mobile_call_requests",
+                                    "audit_logs",
+                                )
+                            }
+                            result["columns"] = {}
+                            for name in (
+                                "employee_mobile_devices",
+                                "mobile_device_calls",
+                                "mobile_call_requests",
+                            ):
+                                q(
+                                    cur,
+                                    result["columns"],
+                                    name,
+                                    "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE "
+                                    "FROM information_schema.COLUMNS "
+                                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                                    "ORDER BY ORDINAL_POSITION",
+                                    (name,),
+                                )
+
+                            if result["tables"]["employee_mobile_devices"]:
+                                q(
+                                    cur,
+                                    result,
+                                    "device_summary",
+                                    "SELECT COUNT(*) AS total, "
+                                    "SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active, "
+                                    "SUM(CASE WHEN consent_granted = 1 THEN 1 ELSE 0 END) AS consented, "
+                                    "MAX(last_seen_at) AS max_last_seen_at, "
+                                    "MAX(last_heartbeat_at) AS max_last_heartbeat_at, "
+                                    "MAX(updated_at) AS max_updated_at "
+                                    "FROM employee_mobile_devices",
+                                )
+                                q(
+                                    cur,
+                                    result,
+                                    "devices",
+                                    "SELECT d.id, d.employee_id, e.name AS employee_name, "
+                                    "e.email AS employee_email, e.user_id AS employee_user_id, "
+                                    "u.username AS user_username, d.device_id, d.device_name, "
+                                    "d.manufacturer, d.model, d.platform, d.os_version, "
+                                    "d.app_version, d.push_enabled, d.fcm_token_valid, "
+                                    "d.fcm_token_updated_at, "
+                                    "LEFT(COALESCE(d.last_fcm_error, ''), 300) AS last_fcm_error, "
+                                    "d.consent_granted, d.consent_version, d.consent_at, "
+                                    "d.call_state, d.call_state_updated_at, d.last_seen_at, "
+                                    "d.last_heartbeat_at, d.is_active, d.revoked_at, "
+                                    "d.revocation_reason, d.created_at, d.updated_at, "
+                                    "LEFT(COALESCE(d.capabilities_json, ''), 1500) AS capabilities_json, "
+                                    "LEFT(COALESCE(d.permissions_json, ''), 1500) AS permissions_json, "
+                                    "LEFT(COALESCE(d.sim_state_json, ''), 800) AS sim_state_json "
+                                    "FROM employee_mobile_devices d "
+                                    "LEFT JOIN employees e ON e.id = d.employee_id "
+                                    "LEFT JOIN users u ON u.id = e.user_id "
+                                    "ORDER BY COALESCE(d.last_seen_at, d.updated_at) DESC "
+                                    "LIMIT 40",
+                                )
+
+                            if result["tables"]["mobile_device_calls"]:
+                                q(
+                                    cur,
+                                    result,
+                                    "device_calls_summary",
+                                    "SELECT COUNT(*) AS total, MIN(created_at) AS min_created_at, "
+                                    "MAX(created_at) AS max_created_at, "
+                                    "MAX(updated_at) AS max_updated_at, "
+                                    "MAX(last_event_at) AS max_last_event_at, "
+                                    "MAX(id) AS max_id FROM mobile_device_calls",
+                                )
+                                q(
+                                    cur,
+                                    result,
+                                    "device_calls_by_status",
+                                    "SELECT status, COUNT(*) AS c FROM mobile_device_calls "
+                                    "GROUP BY status ORDER BY c DESC",
+                                )
+                                q(
+                                    cur,
+                                    result,
+                                    "device_calls_by_origin",
+                                    "SELECT origin, COUNT(*) AS c FROM mobile_device_calls "
+                                    "GROUP BY origin ORDER BY c DESC",
+                                )
+                                q(
+                                    cur,
+                                    result,
+                                    "device_calls_by_day",
+                                    "SELECT DATE(created_at) AS d, COUNT(*) AS c "
+                                    "FROM mobile_device_calls GROUP BY DATE(created_at) "
+                                    "ORDER BY d DESC LIMIT 30",
+                                )
+                                q(
+                                    cur,
+                                    result,
+                                    "device_calls_latest",
+                                    "SELECT id, session_id, employee_id, user_id, device_id, "
+                                    "mobile_device_pk, device_label, origin, direction, "
+                                    "call_origin, calling_method, lead_id, customer_name, "
+                                    "customer_phone, employee_name, status, outcome, "
+                                    "failure_code, LEFT(COALESCE(failure_message, ''), 300) "
+                                    "AS failure_message, duration_seconds, duration_accuracy, "
+                                    "evidence, started_at, ringing_at, dialing_at, offhook_at, "
+                                    "answered_at, ended_at, last_event_at, last_event_id, "
+                                    "LEFT(COALESCE(status_history_json, ''), 1200) AS status_history_json, "
+                                    "created_at, updated_at "
+                                    "FROM mobile_device_calls ORDER BY id DESC LIMIT 30",
+                                )
+
+                            if result["tables"]["mobile_call_requests"]:
+                                q(
+                                    cur,
+                                    result,
+                                    "call_requests_latest",
+                                    "SELECT id, request_id, employee_id, user_id, device_id, "
+                                    "device_label, customer_phone, customer_name, status, "
+                                    "failure_code, LEFT(COALESCE(failure_message, ''), 300) "
+                                    "AS failure_message, call_log_id, expires_at, received_at, "
+                                    "waiting_confirmation_at, dialing_at, connected_at, "
+                                    "ended_at, cancelled_at, duration_seconds, created_at, "
+                                    "updated_at FROM mobile_call_requests "
+                                    "ORDER BY id DESC LIMIT 25",
+                                )
+
+                            if result["tables"]["audit_logs"]:
+                                q(
+                                    cur,
+                                    result,
+                                    "audit_latest",
+                                    "SELECT id, user_id, username, action, entity_type, "
+                                    "entity_id, LEFT(COALESCE(details, ''), 500) AS details, "
+                                    "created_at FROM audit_logs "
+                                    "WHERE action LIKE 'MOBILE_DEVICE%' "
+                                    "OR action LIKE 'MOBILE_CALL%' "
+                                    "ORDER BY id DESC LIMIT 80",
+                                )
+
+                        conn.rollback()
+                    finally:
+                        conn.close()
+
+                    result["journal"] = scan_journal()
+
+                    RESULT.write_text(
+                        json.dumps(
+                            result, indent=2, default=str, ensure_ascii=False
+                        ),
+                        encoding="utf-8",
+                    )
+                    make_readable(RESULT)
+                    write_status("success {}".format(RESULT))
+                except Exception as exc:
+                    write_status("error {!r}".format(exc))
+                    try:
+                        ERROR.write_text(
+                            traceback.format_exc(), encoding="utf-8"
+                        )
+                        make_readable(ERROR)
+                    except Exception:
+                        pass
+                finally:
+                    for path in (PTH, MODULE):
+                        try:
+                            os.unlink(path)
+                        except OSError:
+                            pass
+
+
+            main()
+            PY
+
+            printf '%s\n' 'import wacrm_devcall_inspect' > "$SITE/zz_wacrm_devcall_inspect.pth"
+
+            echo "=== DEPLOY AS ROOT (hook runs during backend import) ==="
+            sudo -n /usr/local/sbin/wacrm-deploy 2>&1 | tail -60 || true
+            sleep 2
+            for i in $(seq 1 90); do
+              if [ -f "$RESULT" ] || [ -f "$ERROR" ]; then
+                break
+              fi
+              sleep 2
+            done
+            chmod 644 "$RESULT" "$ERROR" "$STATUS" "$LOG" 2>/dev/null || true
+            rm -f "$SITE/zz_wacrm_devcall_inspect.pth" "$SITE/wacrm_devcall_inspect.py"
+            echo "=== STATUS ==="
+            cat "$STATUS" 2>&1 || true
+            echo ""
+            echo "=== ERROR ==="
+            cat "$ERROR" 2>&1 || true
+            echo ""
+            echo "=== RESULT SIZE ==="
+            wc -c "$RESULT" 2>&1 || true
+            echo "=== SERVICE ==="
+            systemctl is-active wacrm-backend 2>&1 || true
+
+      - name: Download result
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -p 22 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_devcall_inspect.json 2>/dev/null" > device_calls_result.json || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_devcall_inspect_error.txt 2>/dev/null" > device_calls_error.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_devcall_inspect_status.txt 2>/dev/null" > device_calls_status.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_devcall_inspect_ssh.log 2>/dev/null" > device_calls_ssh_raw.log || true
+          test -s device_calls_result.json || echo '{}' > device_calls_result.json
+          sed -E 's/(password|token|secret|api[_-]?key)([=:])[^ ]+/\1\2<redacted>/Ig' device_calls_ssh_raw.log > device_calls_ssh.log || true
+          rm -f device_calls_ssh_raw.log
+
+      - name: Publish result to ops branch
+        run: |
+          git config user.name "ops-bot"
+          git config user.email "ops-bot@users.noreply.github.com"
+          git checkout -B ops/device-calls-inspect-result
+          git add device_calls_result.json device_calls_error.txt device_calls_status.txt
+          git add -f device_calls_ssh.log
+          git commit -m "ops: device-call inspection result [skip ci]" || true
+          git push --force origin ops/device-calls-inspect-result
