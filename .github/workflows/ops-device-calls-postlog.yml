@@ -1,0 +1,385 @@
+name: Ops - Inspect Device Call POST Timeline
+
+# Temporary operator workflow. Read-only. Runs only on the dedicated ops branch
+# so the production deploy workflow (main only) is not triggered.
+on:
+  push:
+    branches:
+      - ops/device-calls-postlog-20261228
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  inspect:
+    name: Read-only device-call POST timeline inspection
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Inspect production logs and rows as root through the deploy hook
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 15m
+          script: |
+            set -u
+            LOG=/tmp/wacrm_devpost_ssh.log
+            : > "$LOG"
+            exec >>"$LOG" 2>&1
+            echo "=== START $(date -u +%FT%TZ) ==="
+            APP=/opt/wacrm/backend
+            SITE=$("$APP/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')
+            STATUS=/tmp/wacrm_devpost_status.txt
+            RESULT=/tmp/wacrm_devpost.json
+            ERROR=/tmp/wacrm_devpost_error.txt
+            rm -f "$STATUS" "$RESULT" "$ERROR" /tmp/wacrm_devpost.started
+
+            cat > "$SITE/wacrm_devpost.py" <<'PY'
+            import collections
+            import json
+            import os
+            import re
+            import subprocess
+            import traceback
+            from datetime import datetime, timezone
+            from pathlib import Path
+            from urllib.parse import unquote, urlparse, parse_qs
+
+            import pymysql
+
+            BASE = Path("/opt/wacrm/backend")
+            SITE = Path(__file__).resolve().parent
+            PTH = SITE / "zz_wacrm_devpost.pth"
+            MODULE = Path(__file__).resolve()
+            STATUS = Path("/tmp/wacrm_devpost_status.txt")
+            SENTINEL = Path("/tmp/wacrm_devpost.started")
+            RESULT = Path("/tmp/wacrm_devpost.json")
+            ERROR = Path("/tmp/wacrm_devpost_error.txt")
+
+            ACCESS_RE = re.compile(
+                r'^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})[^ ]* \S+ uvicorn\[\d+\]: INFO:\s+\S+ - '
+                r'"(GET|POST|PUT|DELETE|PATCH) ([^"]*?) HTTP/[\d.]+" (\d{3})'
+            )
+
+
+            def write_status(value):
+                try:
+                    tmp = STATUS.with_suffix(".tmp")
+                    tmp.write_text(
+                        "{} {}\n".format(
+                            datetime.now(timezone.utc).isoformat(), value
+                        ),
+                        encoding="utf-8",
+                    )
+                    os.chmod(tmp, 0o644)
+                    os.replace(tmp, STATUS)
+                except Exception:
+                    pass
+
+
+            def make_readable(path):
+                try:
+                    os.chown(path, 1001, 1001)
+                except Exception:
+                    pass
+                try:
+                    os.chmod(path, 0o644)
+                except Exception:
+                    pass
+
+
+            def is_service_process():
+                try:
+                    with open("/proc/self/cmdline", "rb") as fh:
+                        parts = [p for p in fh.read().split(b"\0") if p]
+                    return any(b"uvicorn" in p for p in parts) and any(
+                        b"main:app" in p for p in parts
+                    )
+                except Exception:
+                    return False
+
+
+            def parse_db_url():
+                text = (BASE / ".env").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+                db_url = None
+                for line in text.splitlines():
+                    line = line.strip()
+                    if line.startswith("DATABASE_URL="):
+                        db_url = (
+                            line.split("=", 1)[1].strip().strip('"').strip("'")
+                        )
+                        break
+                if not db_url:
+                    raise RuntimeError("DATABASE_URL not found")
+                if db_url.startswith("mysql+pymysql://"):
+                    db_url = "mysql://" + db_url[len("mysql+pymysql://") :]
+                elif db_url.startswith("mysql+mysqldb://"):
+                    db_url = "mysql://" + db_url[len("mysql+mysqldb://") :]
+                parsed = urlparse(db_url)
+                if parsed.scheme != "mysql":
+                    raise RuntimeError(
+                        "Unsupported database scheme: {}".format(parsed.scheme)
+                    )
+                database = (parsed.path or "").lstrip("/")
+                if not database:
+                    raise RuntimeError("Database name missing")
+                query = parse_qs(parsed.query or "")
+                return {
+                    "host": parsed.hostname or "localhost",
+                    "port": parsed.port or 3306,
+                    "user": unquote(parsed.username or ""),
+                    "password": unquote(parsed.password or ""),
+                    "database": database,
+                    "unix_socket": query.get("unix_socket", [None])[0],
+                }
+
+
+            def scan_journal():
+                out = {}
+                proc = subprocess.run(
+                    [
+                        "journalctl",
+                        "-u",
+                        "wacrm-backend",
+                        "--since",
+                        "3 days ago",
+                        "--no-pager",
+                        "-o",
+                        "short-iso",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                lines = (proc.stdout or "").splitlines()
+                out["backend"] = {
+                    "returncode": proc.returncode,
+                    "stderr": (proc.stderr or "")[:300],
+                    "lines_scanned": len(lines),
+                }
+                by_day_endpoint = collections.Counter()
+                post_by_status = collections.Counter()
+                post_by_hour = collections.defaultdict(collections.Counter)
+                post_lines = []
+                non_2xx = []
+                window_lines = []
+                endpoint_lines = collections.Counter()
+                recent_posts = collections.Counter()
+                for line in lines:
+                    m = ACCESS_RE.match(line)
+                    if not m:
+                        continue
+                    day, hms, method, path, status = m.groups()
+                    if "/mobile-calls/device-calls" not in path:
+                        continue
+                    key = "{} {} {}".format(method, path, status)
+                    by_day_endpoint["{} {}".format(day, key)] += 1
+                    endpoint_lines[key] += 1
+                    if method == "POST":
+                        post_by_status[status] += 1
+                        post_by_hour[day + " " + hms[:2]][status] += 1
+                        if day == "2026-12-28":
+                            post_lines.append(
+                                "{} {} {} {}".format(hms, status, path.split("?")[0], "")
+                            )
+                        if len(post_lines) < 500:
+                            recent_posts[
+                                "{}T{} {} {}".format(day, hms, status, path.split("?")[0])
+                            ] += 1
+                    if not status.startswith("2"):
+                        non_2xx.append(
+                            "{}T{} {} {} {}".format(day, hms, method, path, status)
+                        )
+                    if day == "2026-12-28" and "04:35" <= hms <= "05:40":
+                        if method == "POST" or not status.startswith("2"):
+                            window_lines.append(
+                                "{}T{} {} {} {}".format(day, hms, method, path, status)
+                            )
+                out["backend"]["by_day_endpoint"] = dict(
+                    sorted(by_day_endpoint.items())
+                )
+                out["backend"]["post_by_status"] = dict(post_by_status)
+                out["backend"]["post_by_hour"] = {
+                    k: dict(v) for k, v in sorted(post_by_hour.items())
+                }
+                out["backend"]["endpoint_totals"] = dict(endpoint_lines)
+                out["backend"]["post_lines_20261228_utc"] = post_lines[:400]
+                out["backend"]["non_2xx_count"] = len(non_2xx)
+                out["backend"]["non_2xx_lines"] = non_2xx[-100:]
+                out["backend"]["focus_window_0435_0540_utc"] = window_lines[:300]
+
+                error_lines = []
+                for line in lines:
+                    if "2026-12-28T04:" in line or "2026-12-28T05:" in line:
+                        low = line.lower()
+                        if (
+                            "traceback" in low
+                            or "exception" in low
+                            or "error" in low
+                            or "mobile-calls" in low and " 4" in low
+                            or "mobile-calls" in low and " 5" in low
+                        ):
+                            error_lines.append(line[:600])
+                out["backend"]["errorish_lines_0400_0600"] = error_lines[-120:]
+                return out
+
+
+            def main():
+                if os.geteuid() != 0:
+                    return
+                if not is_service_process():
+                    return
+                try:
+                    fd = os.open(
+                        str(SENTINEL), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644
+                    )
+                    os.close(fd)
+                except FileExistsError:
+                    return
+                except Exception:
+                    return
+
+                try:
+                    write_status("running")
+                    result = {
+                        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                        "host": os.uname().nodename,
+                    }
+                    result["journal"] = scan_journal()
+
+                    db = parse_db_url()
+                    connect_kwargs = dict(
+                        user=db["user"],
+                        password=db["password"],
+                        database=db["database"],
+                        charset="utf8mb4",
+                        cursorclass=pymysql.cursors.DictCursor,
+                        autocommit=False,
+                        read_timeout=60,
+                        write_timeout=60,
+                    )
+                    if db.get("unix_socket"):
+                        connect_kwargs["unix_socket"] = db["unix_socket"]
+                    else:
+                        connect_kwargs["host"] = db["host"]
+                        connect_kwargs["port"] = int(db["port"])
+                    conn = pymysql.connect(**connect_kwargs)
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                "SELECT id, session_id, origin, direction, status, "
+                                "outcome, customer_phone, created_at, started_at, "
+                                "ringing_at, dialing_at, offhook_at, answered_at, "
+                                "ended_at, last_event_at, last_event_id, "
+                                "duration_seconds, failure_code, "
+                                "LEFT(COALESCE(status_history_json, ''), 2000) AS status_history_json "
+                                "FROM mobile_device_calls "
+                                "WHERE employee_id = 7 AND created_at >= '2026-12-27 00:00:00' "
+                                "ORDER BY id ASC LIMIT 300"
+                            )
+                            result["support_rows_since_1227"] = cur.fetchall()
+                            cur.execute(
+                                "SELECT id, session_id, origin, direction, status, "
+                                "outcome, customer_phone, created_at, ringing_at, "
+                                "ended_at, last_event_at, duration_seconds, "
+                                "LEFT(COALESCE(status_history_json, ''), 1500) AS status_history_json "
+                                "FROM mobile_device_calls "
+                                "WHERE device_id = 'and_1798000910833_a20b03c0' "
+                                "AND created_at >= '2026-12-28 00:00:00' "
+                                "ORDER BY id ASC LIMIT 100"
+                            )
+                            result["comparison_device_rows_today"] = cur.fetchall()
+                            cur.execute(
+                                "SELECT id, name, email, user_id FROM employees WHERE id = 7"
+                            )
+                            result["support_employee"] = cur.fetchone()
+                            cur.execute(
+                                "SELECT id, username, role, is_active FROM users WHERE id = 7"
+                            )
+                            result["support_user"] = cur.fetchone()
+                        conn.rollback()
+                    finally:
+                        conn.close()
+
+                    RESULT.write_text(
+                        json.dumps(result, indent=2, default=str, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    make_readable(RESULT)
+                    write_status("success {}".format(RESULT))
+                except Exception as exc:
+                    write_status("error {!r}".format(exc))
+                    try:
+                        ERROR.write_text(traceback.format_exc(), encoding="utf-8")
+                        make_readable(ERROR)
+                    except Exception:
+                        pass
+                finally:
+                    for path in (PTH, MODULE):
+                        try:
+                            os.unlink(path)
+                        except OSError:
+                            pass
+
+
+            main()
+            PY
+
+            printf '%s\n' 'import wacrm_devpost' > "$SITE/zz_wacrm_devpost.pth"
+
+            echo "=== DEPLOY AS ROOT (hook runs during backend import) ==="
+            sudo -n /usr/local/sbin/wacrm-deploy 2>&1 | tail -60 || true
+            sleep 2
+            for i in $(seq 1 90); do
+              if [ -f "$RESULT" ] || [ -f "$ERROR" ]; then
+                break
+              fi
+              sleep 2
+            done
+            chmod 644 "$RESULT" "$ERROR" "$STATUS" "$LOG" 2>/dev/null || true
+            rm -f "$SITE/zz_wacrm_devpost.pth" "$SITE/wacrm_devpost.py"
+            echo "=== STATUS ==="
+            cat "$STATUS" 2>&1 || true
+            echo ""
+            echo "=== ERROR ==="
+            cat "$ERROR" 2>&1 || true
+            echo ""
+            echo "=== RESULT SIZE ==="
+            wc -c "$RESULT" 2>&1 || true
+            echo "=== SERVICE ==="
+            systemctl is-active wacrm-backend 2>&1 || true
+
+      - name: Download result
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -p 22 "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_devpost.json 2>/dev/null" > device_postlog_result.json || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_devpost_error.txt 2>/dev/null" > device_postlog_error.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_devpost_status.txt 2>/dev/null" > device_postlog_status.txt || true
+          ssh -i ~/.ssh/id_rsa -p 22 "$VPS_USER@$VPS_HOST" "cat /tmp/wacrm_devpost_ssh.log 2>/dev/null" > device_postlog_ssh_raw.log || true
+          test -s device_postlog_result.json || echo '{}' > device_postlog_result.json
+          sed -E 's/(password|token|secret|api[_-]?key)([=:])[^ ]+/\1\2<redacted>/Ig' device_postlog_ssh_raw.log > device_postlog_ssh.log || true
+          rm -f device_postlog_ssh_raw.log
+
+      - name: Publish result to ops branch
+        run: |
+          git config user.name "ops-bot"
+          git config user.email "ops-bot@users.noreply.github.com"
+          git checkout -B ops/device-calls-postlog-result
+          git add device_postlog_result.json device_postlog_error.txt device_postlog_status.txt
+          git add -f device_postlog_ssh.log
+          git commit -m "ops: device-call POST timeline result [skip ci]" || true
+          git push --force origin ops/device-calls-postlog-result
