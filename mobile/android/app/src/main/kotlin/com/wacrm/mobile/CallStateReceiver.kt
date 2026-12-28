@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.telephony.TelephonyManager
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -20,7 +21,31 @@ class CallStateReceiver : BroadcastReceiver() {
         private const val PREFS = "wacrm_call_state"
         private const val KEY_SAW_CALL = "saw_call"
         // Safety net below the BroadcastReceiver goAsync() ~10s limit.
-        private const val RECEIVER_TIMEOUT_MS = 9_000L
+        private const val RECEIVER_TIMEOUT_MS = 8_500L
+        // Held while the goAsync() live-event flush runs; slightly longer than
+        // the receiver safety timeout so the CPU is not suspended mid-POST on
+        // OEM builds that freeze background receivers aggressively.
+        private const val RECEIVER_WAKE_LOCK_TIMEOUT_MS = 9_500L
+
+        private fun acquireWakeLock(appContext: Context): PowerManager.WakeLock? = try {
+            val power = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            power?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "wacrm:call-state-receiver",
+            )?.apply {
+                setReferenceCounted(false)
+                acquire(RECEIVER_WAKE_LOCK_TIMEOUT_MS)
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        private fun releaseWakeLock(lock: PowerManager.WakeLock?) {
+            try {
+                if (lock != null && lock.isHeld) lock.release()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -54,24 +79,53 @@ class CallStateReceiver : BroadcastReceiver() {
         // gated by the same consent/registration/auth config as remote calling.
         val config = try {
             RemoteCallRuntime.getStore(appContext).loadConfig()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DeviceCallDiagnostics.record(
+                appContext,
+                "cfg_err",
+                "${error.javaClass.simpleName}:${error.message.orEmpty().take(120)}",
+            )
             null
         }
-        if (config == null || !config.canReportDeviceCalls) return
-
         val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+        val reportable = config != null && config.canReportDeviceCalls
+        DeviceCallDiagnostics.record(
+            appContext,
+            "rx",
+            "$state report=${if (reportable) 1 else 0} " +
+                "num=${if (incomingNumber.isNullOrBlank()) 0 else 1} " +
+                "net=${DeviceCallDiagnostics.networkDetailShort(appContext)}",
+        )
+        if (!reportable) return
+
         val pendingResult = try {
             goAsync()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            DeviceCallDiagnostics.record(
+                appContext,
+                "goasync_err",
+                "${error.javaClass.simpleName}:${error.message.orEmpty().take(120)}",
+            )
             null
         }
         if (pendingResult == null) {
+            DeviceCallDiagnostics.record(appContext, "no_async", state)
+            val wakeLock = acquireWakeLock(appContext)
             try {
-                DeviceCallLiveReporter.handlePhoneState(appContext, state, incomingNumber) {}
+                val scheduled = DeviceCallLiveReporter.handlePhoneState(
+                    appContext,
+                    state,
+                    incomingNumber,
+                ) {
+                    releaseWakeLock(wakeLock)
+                }
+                if (!scheduled) releaseWakeLock(wakeLock)
             } catch (_: Exception) {
+                releaseWakeLock(wakeLock)
             }
             return
         }
+        val wakeLock = acquireWakeLock(appContext)
         val finished = AtomicBoolean(false)
         val mainHandler = Handler(Looper.getMainLooper())
         val finish = {
@@ -80,6 +134,7 @@ class CallStateReceiver : BroadcastReceiver() {
                     mainHandler.removeCallbacksAndMessages(null)
                 } catch (_: Exception) {
                 }
+                releaseWakeLock(wakeLock)
                 try {
                     pendingResult.finish()
                 } catch (_: Exception) {

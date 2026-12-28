@@ -22,6 +22,7 @@ import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 
 /**
@@ -30,9 +31,9 @@ import java.util.concurrent.locks.ReentrantLock
  *
  * It is strictly best-effort and never creates CRM call-log history: the
  * existing Android call-log sync remains responsible for history rows. Events
- * are persisted in a coalescing queue keyed by session id and retried until
- * acknowledged (or rejected with a non-retryable 4xx), and only ever posted
- * when the native consent/auth/registration config is valid.
+ * are persisted in a FIFO queue and retried until acknowledged (or rejected
+ * with a non-retryable 4xx), and only ever posted when the native
+ * consent/auth/registration config is valid.
  *
  * The receiver path works in a background BroadcastReceiver process:
  * - RINGING starts an incoming session (phone from EXTRA_INCOMING_NUMBER when
@@ -71,19 +72,30 @@ object DeviceCallLiveReporter {
     private const val RINGING_DUPLICATE_WINDOW_MS = 15_000L
 
     // The phone-state receiver keeps its goAsync() PendingResult open until the
-    // live event has been POSTed (or the short bounded attempt gives up). These
-    // timeouts keep that wait comfortably inside the ~10s broadcast budget.
-    private const val RECEIVER_FLUSH_CONNECT_TIMEOUT_MS = 2_000
+    // live event has been POSTed (or the bounded attempt gives up). The budget
+    // stays comfortably below the ~10s broadcast limit; CallStateReceiver's own
+    // safety timeout is 8.5s and its wake lock timeout is 9.5s.
+    private const val RECEIVER_FLUSH_CONNECT_TIMEOUT_MS = 3_000
     private const val RECEIVER_FLUSH_READ_TIMEOUT_MS = 3_000
-    private const val RECEIVER_FLUSH_BUDGET_MS = 5_000L
-    private const val RECEIVER_FLUSH_LOCK_WAIT_MS = 500L
+    private const val RECEIVER_FLUSH_BUDGET_MS = 7_500L
+    private const val RECEIVER_RETRY_DELAY_MS = 250L
+    private const val RECEIVER_MIN_ATTEMPT_MS = 700L
+    private const val RECEIVER_MAX_ATTEMPTS_PER_EVENT = 4
+
+    private const val ASYNC_FLUSH_CONNECT_TIMEOUT_MS = 3_500
+    private const val ASYNC_FLUSH_READ_TIMEOUT_MS = 5_000
 
     private val stateWorker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "wacrm-device-call-state").apply { isDaemon = true }
     }
+    private val receiverFlushWorker: ExecutorService = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "wacrm-device-call-rx-flush").apply { isDaemon = true }
+    }
     private val flushWorker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "wacrm-device-call-flush").apply { isDaemon = true }
     }
+    private val asyncFlushRunning = AtomicBoolean(false)
+    private val asyncFlushPending = AtomicBoolean(false)
     private val flushLock = ReentrantLock()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val answerGuard = Any()
@@ -190,6 +202,24 @@ object DeviceCallLiveReporter {
         val cachedName: String?,
     )
 
+    private data class TerminalJob(
+        val session: ReceiverSession,
+        val endedAt: Long,
+    )
+
+    private class FinishOnce(private val onFinished: () -> Unit) {
+        private val done = AtomicBoolean(false)
+
+        fun invoke() {
+            if (done.compareAndSet(false, true)) {
+                try {
+                    onFinished()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------
     // BroadcastReceiver entry point
     // ------------------------------------------------------------------
@@ -214,46 +244,84 @@ object DeviceCallLiveReporter {
         val app = context.applicationContext
         try {
             val config = RemoteCallRuntime.getStore(app).loadConfig()
-            if (!config.canReportDeviceCalls) return false
+            if (!config.canReportDeviceCalls) {
+                DeviceCallDiagnostics.record(app, "rx_skip", "$state reporting_disabled")
+                return false
+            }
         } catch (_: Exception) {
             return false
         }
         val phone = normalizeIncomingNumber(incomingNumber)
         return try {
             stateWorker.execute {
-                var flushed = false
+                val finishOnce = FinishOnce(onFinished)
                 try {
+                    val deadline = SystemClock.elapsedRealtime() + RECEIVER_FLUSH_BUDGET_MS
+                    var terminalJob: TerminalJob? = null
                     try {
-                        processReceiverState(app, state, phone)
+                        terminalJob = processReceiverState(app, state, phone)
                     } catch (_: Exception) {
                         // A malformed state must never crash the receiver process.
                     }
-                    val deadline = SystemClock.elapsedRealtime() + RECEIVER_FLUSH_BUDGET_MS
-                    flushed = flushPendingInternal(
-                        context = app,
-                        connectTimeoutMs = RECEIVER_FLUSH_CONNECT_TIMEOUT_MS,
-                        readTimeoutMs = RECEIVER_FLUSH_READ_TIMEOUT_MS,
-                        deadlineElapsedMs = deadline,
-                        lockWaitMs = RECEIVER_FLUSH_LOCK_WAIT_MS,
-                    )
-                } catch (_: Exception) {
-                    flushed = false
-                } finally {
-                    // If the bounded wait could not finish the flush (offline
-                    // or another flush in progress), keep retrying while this
-                    // process is still alive. Scheduled before releasing the
-                    // receiver so the attempt starts while the process still
-                    // has foreground broadcast priority.
-                    if (!flushed) {
+                    val job = terminalJob
+                    try {
+                        receiverFlushWorker.execute {
+                            try {
+                                if (job != null) {
+                                    try {
+                                        enqueueTerminal(app, job)
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                val drained = flushPendingInternal(
+                                    context = app,
+                                    trigger = "rx",
+                                    connectTimeoutMs = RECEIVER_FLUSH_CONNECT_TIMEOUT_MS,
+                                    readTimeoutMs = RECEIVER_FLUSH_READ_TIMEOUT_MS,
+                                    deadlineElapsedMs = deadline,
+                                    retriesUntilDeadline = true,
+                                )
+                                if (!drained) scheduleFlush(app)
+                            } catch (_: Exception) {
+                                try {
+                                    scheduleFlush(app)
+                                } catch (_: Exception) {
+                                }
+                            } finally {
+                                finishOnce.invoke()
+                            }
+                        }
+                    } catch (_: Exception) {
+                        // Could not hand off to the flush worker: persist the
+                        // terminal event and make one bounded inline attempt
+                        // before releasing the receiver.
+                        if (job != null) {
+                            try {
+                                enqueueTerminal(app, job)
+                            } catch (_: Exception) {
+                            }
+                        }
                         try {
-                            scheduleFlush(app)
+                            val drained = flushPendingInternal(
+                                context = app,
+                                trigger = "rx",
+                                connectTimeoutMs = RECEIVER_FLUSH_CONNECT_TIMEOUT_MS,
+                                readTimeoutMs = RECEIVER_FLUSH_READ_TIMEOUT_MS,
+                                deadlineElapsedMs = deadline,
+                                retriesUntilDeadline = true,
+                            )
+                            if (!drained) scheduleFlush(app)
                         } catch (_: Exception) {
+                            try {
+                                scheduleFlush(app)
+                            } catch (_: Exception) {
+                            }
+                        } finally {
+                            finishOnce.invoke()
                         }
                     }
-                    try {
-                        onFinished()
-                    } catch (_: Exception) {
-                    }
+                } catch (_: Exception) {
+                    finishOnce.invoke()
                 }
             }
             true
@@ -262,20 +330,37 @@ object DeviceCallLiveReporter {
         }
     }
 
-    private fun processReceiverState(app: Context, state: String, phone: String?) {
+    /**
+     * Applies the local state transition on [stateWorker] (fast, persisted
+     * synchronously) and returns a deferred terminal job for IDLE so CallLog
+     * evidence lookup happens on the receiver flush worker instead of blocking
+     * the state worker (which would delay a back-to-back RINGING).
+     */
+    private fun processReceiverState(
+        app: Context,
+        state: String,
+        phone: String?,
+    ): TerminalJob? {
         val store = RemoteCallRuntime.getStore(app)
         val config = store.loadConfig()
         val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (!config.canReportDeviceCalls) {
             // Logged out / consent revoked / not registered: never report.
             clearReceiverSession(prefs)
-            return
+            return null
         }
         val now = System.currentTimeMillis()
-        when (state) {
-            TelephonyManager.EXTRA_STATE_RINGING -> handleRinging(app, store, prefs, phone, now)
-            TelephonyManager.EXTRA_STATE_OFFHOOK -> handleOffhook(app, store, prefs, phone, now)
+        return when (state) {
+            TelephonyManager.EXTRA_STATE_RINGING -> {
+                handleRinging(app, store, prefs, phone, now)
+                null
+            }
+            TelephonyManager.EXTRA_STATE_OFFHOOK -> {
+                handleOffhook(app, store, prefs, phone, now)
+                null
+            }
             TelephonyManager.EXTRA_STATE_IDLE -> handleIdle(app, store, prefs, now)
+            else -> null
         }
     }
 
@@ -449,7 +534,7 @@ object DeviceCallLiveReporter {
         store: RemoteCallStore,
         prefs: SharedPreferences,
         now: Long,
-    ) {
+    ): TerminalJob? {
         val managed = loadValidManagedMarker(store, now)
         val managedTracked = managed != null && isManagedSessionTracked(managed)
         var effectiveManaged: RemoteCallStore.ManagedDeviceCall? = managed
@@ -472,27 +557,18 @@ object DeviceCallLiveReporter {
             ) {
                 clearReceiverSession(prefs)
             }
-            return
+            return null
         }
 
         if (session == null && effectiveManaged != null) {
             // Detached managed call that ended before/without an OFFHOOK we saw.
             session = receiverSessionFromManaged(effectiveManaged, now)
         }
-        if (session == null) return
+        if (session == null) return null
 
         val matchesManaged =
             effectiveManaged != null && effectiveManaged.sessionId == session.sessionId
         val endedSession = session.copy(endedAt = now)
-        val row = queryCallLogWithRetry(app, endedSession, now)
-        val payload = buildTerminalPayload(app, endedSession, row, now)
-        enqueuePayload(
-            app,
-            store,
-            endedSession.sessionId,
-            payload,
-            scheduleAsyncFlush = false,
-        )
         clearReceiverSession(prefs)
         if (matchesManaged || endedSession.origin == ORIGIN_MOBILE_APP) {
             store.clearManagedDeviceCall(endedSession.sessionId)
@@ -500,6 +576,22 @@ object DeviceCallLiveReporter {
             // Stale marker from an older managed call; never leave it behind.
             store.clearManagedDeviceCall(effectiveManaged.sessionId)
         }
+        return TerminalJob(endedSession, now)
+    }
+
+    private fun enqueueTerminal(app: Context, job: TerminalJob) {
+        val store = RemoteCallRuntime.getStore(app)
+        val config = store.loadConfig()
+        if (!config.canReportDeviceCalls) return
+        val row = queryCallLogWithRetry(app, job.session, job.endedAt)
+        val payload = buildTerminalPayload(app, job.session, row, job.endedAt)
+        enqueuePayload(
+            app,
+            store,
+            job.session.sessionId,
+            payload,
+            scheduleAsyncFlush = false,
+        )
     }
 
     private fun receiverSessionFromManaged(
@@ -976,90 +1068,242 @@ object DeviceCallLiveReporter {
         }
     }
 
+    /**
+     * Coalesced async flush scheduler. At most one async drain runs at a time;
+     * calls while it is running collapse into at most one follow-up pass
+     * instead of piling up executor tasks (which previously let stale flushes
+     * run long after the broadcast was over).
+     */
     private fun scheduleFlush(app: Context) {
         try {
+            if (asyncFlushRunning.compareAndSet(false, true)) {
+                startAsyncFlushLoop(app)
+            } else {
+                asyncFlushPending.set(true)
+            }
+        } catch (_: Exception) {
+            asyncFlushRunning.set(false)
+        }
+    }
+
+    private fun startAsyncFlushLoop(app: Context) {
+        try {
             flushWorker.execute {
+                var lastDrained = false
                 try {
-                    flushPendingInternal(app)
-                } catch (_: Exception) {
+                    while (true) {
+                        asyncFlushPending.set(false)
+                        lastDrained = try {
+                            flushPendingInternal(
+                                context = app,
+                                trigger = "async",
+                                connectTimeoutMs = ASYNC_FLUSH_CONNECT_TIMEOUT_MS,
+                                readTimeoutMs = ASYNC_FLUSH_READ_TIMEOUT_MS,
+                            )
+                        } catch (_: Exception) {
+                            false
+                        }
+                        // Only loop while the previous pass succeeded and
+                        // another trigger arrived mid-flight. When offline the
+                        // queue stays persisted and the next trigger retries.
+                        if (!lastDrained || !asyncFlushPending.get()) break
+                    }
+                } finally {
+                    asyncFlushRunning.set(false)
+                    // Lost-wakeup guard: a trigger that arrived between the
+                    // loop observing "no pending work" and clearing the running
+                    // flag must not be dropped.
+                    if (asyncFlushPending.get() && lastDrained) {
+                        scheduleFlush(app)
+                    }
                 }
             }
         } catch (_: Exception) {
+            asyncFlushRunning.set(false)
+            asyncFlushPending.set(false)
         }
     }
 
     /**
-     * Drains the persistent event queue oldest-first.
+     * Drains the persistent FIFO event queue oldest-first in a single locked
+     * pass, looping until no queued events remain so events appended while an
+     * HTTP attempt was in flight are also delivered.
      *
-     * When [lockWaitMs] is set (receiver path) a concurrent flush is not waited
-     * on indefinitely: that other flush is already delivering the same queue,
-     * and the BroadcastReceiver must finish inside its timeout. A set
-     * [deadlineElapsedMs] bounds the number of queued events attempted within
-     * one receiver broadcast.
+     * The receiver path sets [deadlineElapsedMs] and
+     * [retriesUntilDeadline] = true: it waits for a concurrent flush up to the
+     * same deadline, retries transient failures with per-attempt timeouts
+     * capped to the remaining budget, and gives up without dropping the queue
+     * when the broadcast deadline is reached. The async path performs one pass
+     * with short timeouts and leaves anything pending for the next trigger.
      *
      * Returns true when the queue was drained (or reporting is disabled),
      * false when events remain pending (network error, deadline, lock busy).
      */
     private fun flushPendingInternal(
         context: Context,
-        connectTimeoutMs: Int = 3_000,
-        readTimeoutMs: Int = 5_000,
+        trigger: String,
+        connectTimeoutMs: Int = ASYNC_FLUSH_CONNECT_TIMEOUT_MS,
+        readTimeoutMs: Int = ASYNC_FLUSH_READ_TIMEOUT_MS,
         deadlineElapsedMs: Long = Long.MAX_VALUE,
-        lockWaitMs: Long? = null,
+        retriesUntilDeadline: Boolean = false,
     ): Boolean {
+        val hasDeadline = deadlineElapsedMs != Long.MAX_VALUE
         var locked = false
         try {
-            locked = if (lockWaitMs != null) {
-                flushLock.tryLock(lockWaitMs, TimeUnit.MILLISECONDS)
+            locked = if (hasDeadline) {
+                val remaining = deadlineElapsedMs - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) return false
+                // Another receiver/async flush may be mid-POST; wait for it up
+                // to the same receiver deadline instead of bailing out early.
+                flushLock.tryLock(remaining, TimeUnit.MILLISECONDS)
             } else {
-                flushLock.lock()
-                true
+                // Never block the single async worker indefinitely behind a
+                // receiver broadcast; that flush drains the shared queue itself.
+                flushLock.tryLock(2_000L, TimeUnit.MILLISECONDS)
             }
             if (!locked) return false
             val store = RemoteCallRuntime.getStore(context)
-            var config = store.loadConfig()
-            if (!config.canReportDeviceCalls) return true
-            val events = store.listPendingDeviceCallEvents()
-            for (event in events) {
-                if (SystemClock.elapsedRealtime() >= deadlineElapsedMs) return false
-                config = store.loadConfig()
+            val attemptsPerEvent = mutableMapOf<String, Int>()
+            while (true) {
+                var config = store.loadConfig()
                 if (!config.canReportDeviceCalls) return true
-                val payload = try {
-                    JSONObject(event.payload.toString())
-                } catch (_: Exception) {
-                    store.removePendingDeviceCallEvent(event.sessionId, event.eventId)
-                    continue
-                }
-                if (payload.optString("event_id", "").isBlank()) {
-                    payload.put("event_id", event.eventId)
-                }
-                val response = RemoteCallApi.postDeviceCallEvent(
-                    config = config,
-                    payload = payload,
-                    connectTimeoutMs = connectTimeoutMs,
-                    readTimeoutMs = readTimeoutMs,
-                )
-                val code = response.statusCode
-                when {
-                    code in 200..299 -> {
-                        // Accepted, stale or already terminal: the server has
-                        // processed this exact event id, so it can leave the queue.
-                        store.removePendingDeviceCallEvent(event.sessionId, event.eventId)
+                val events = store.listPendingDeviceCallEvents()
+                if (events.isEmpty()) return true
+                for (event in events) {
+                    if (
+                        hasDeadline &&
+                        deadlineElapsedMs - SystemClock.elapsedRealtime() <= 0L
+                    ) {
+                        DeviceCallDiagnostics.record(
+                            context,
+                            "flush_deadline",
+                            "$trigger pending=${store.listPendingDeviceCallEvents().size}",
+                        )
+                        return false
                     }
-                    code in 400..499 && code != 401 && code != 408 && code != 429 -> {
-                        // Non-retryable rejection (revoked device, session id
-                        // collision, validation). Drop only this exact event.
+                    config = store.loadConfig()
+                    if (!config.canReportDeviceCalls) return true
+                    val payload = try {
+                        JSONObject(event.payload.toString())
+                    } catch (_: Exception) {
                         store.removePendingDeviceCallEvent(event.sessionId, event.eventId)
+                        continue
                     }
-                    else -> {
-                        // 0/network, 401, 408, 429 and 5xx stay queued for retry.
+                    if (payload.optString("event_id", "").isBlank()) {
+                        payload.put("event_id", event.eventId)
+                    }
+                    val status = payload.optString("status", "?").ifBlank { "?" }
+                    val eventKey = "${event.sessionId}|${event.eventId}"
+                    var eventDone = false
+                    var lastCode = 0
+                    var lastError: String? = null
+                    var attempts = 0
+                    while (true) {
+                        val attempt = (attemptsPerEvent[eventKey] ?: 0) + 1
+                        attemptsPerEvent[eventKey] = attempt
+                        attempts = attempt
+                        var attemptConnect = connectTimeoutMs
+                        var attemptRead = readTimeoutMs
+                        if (hasDeadline) {
+                            val remaining =
+                                deadlineElapsedMs - SystemClock.elapsedRealtime()
+                            if (remaining < RECEIVER_MIN_ATTEMPT_MS) {
+                                lastError = lastError ?: "deadline"
+                                break
+                            }
+                            attemptConnect =
+                                minOf(connectTimeoutMs.toLong(), remaining)
+                                    .toInt()
+                                    .coerceAtLeast(1)
+                            attemptRead =
+                                minOf(readTimeoutMs.toLong(), remaining)
+                                    .toInt()
+                                    .coerceAtLeast(1)
+                        }
+                        val response = RemoteCallApi.postDeviceCallEvent(
+                            config = config,
+                            payload = payload,
+                            connectTimeoutMs = attemptConnect,
+                            readTimeoutMs = attemptRead,
+                        )
+                        val code = response.statusCode
+                        lastCode = code
+                        lastError = response.error
+                        when {
+                            code in 200..299 -> {
+                                // Accepted, stale or already terminal: the
+                                // server processed this exact event id.
+                                store.removePendingDeviceCallEvent(
+                                    event.sessionId,
+                                    event.eventId,
+                                )
+                                DeviceCallDiagnostics.record(
+                                    context,
+                                    "post_ok",
+                                    "$status $code try=$attempt $trigger",
+                                )
+                                eventDone = true
+                            }
+                            code in 400..499 &&
+                                code != 401 && code != 408 && code != 429 -> {
+                                // Non-retryable rejection (revoked device,
+                                // validation): drop only this exact event.
+                                store.removePendingDeviceCallEvent(
+                                    event.sessionId,
+                                    event.eventId,
+                                )
+                                DeviceCallDiagnostics.record(
+                                    context,
+                                    "post_drop",
+                                    "$status $code try=$attempt $trigger",
+                                )
+                                eventDone = true
+                            }
+                            else -> {
+                                val retry = retriesUntilDeadline &&
+                                    attempt < RECEIVER_MAX_ATTEMPTS_PER_EVENT &&
+                                    (
+                                        deadlineElapsedMs - SystemClock.elapsedRealtime()
+                                        ) > RECEIVER_MIN_ATTEMPT_MS
+                                if (retry) {
+                                    try {
+                                        Thread.sleep(RECEIVER_RETRY_DELAY_MS)
+                                    } catch (_: InterruptedException) {
+                                        Thread.currentThread().interrupt()
+                                        break
+                                    }
+                                    // Refresh config (token/registration can
+                                    // change between attempts).
+                                    config = store.loadConfig()
+                                    if (!config.canReportDeviceCalls) return true
+                                    continue
+                                }
+                            }
+                        }
+                        break
+                    }
+                    if (!eventDone) {
+                        val codeText = if (lastCode > 0) {
+                            lastCode.toString()
+                        } else {
+                            lastError ?: "error"
+                        }
+                        DeviceCallDiagnostics.record(
+                            context,
+                            "post_err",
+                            "$status $codeText try=$attempts $trigger " +
+                                "net=${DeviceCallDiagnostics.networkDetailShort(context)}",
+                        )
+                        // Preserve FIFO order: never skip a failed event and
+                        // post later states out of order.
                         return false
                     }
                 }
             }
-            return true
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
+            return false
+        } catch (_: Exception) {
             return false
         } finally {
             if (locked) flushLock.unlock()
@@ -1077,6 +1321,11 @@ object DeviceCallLiveReporter {
         if (eventId.isEmpty()) return
         payload.put("session_id", sessionId)
         store.putPendingDeviceCallEvent(sessionId, eventId, payload)
+        DeviceCallDiagnostics.record(
+            app,
+            "enq",
+            "${payload.optString("status", "?").ifBlank { "?" }} sid=${sessionId.takeLast(6)}",
+        )
         if (scheduleAsyncFlush) scheduleFlush(app)
     }
 

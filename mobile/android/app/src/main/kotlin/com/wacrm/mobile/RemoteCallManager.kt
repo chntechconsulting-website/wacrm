@@ -191,6 +191,7 @@ class RemoteCallManager(
             "osVersion" to Build.VERSION.RELEASE.orEmpty(),
             "sdkInt" to Build.VERSION.SDK_INT,
             "appVersion" to appVersion,
+            "versionCode" to versionCode(),
             "callState" to telephonyCallState(),
             "callActive" to isDeviceOnCall(),
             "canEndCall" to canEndCall(),
@@ -203,8 +204,21 @@ class RemoteCallManager(
             "pushPermission" to pushPermission,
             "notificationPermission" to pushPermission,
             "batteryOptimizationIgnored" to isIgnoringBatteryOptimizations(),
+            "diagnostics" to DeviceCallDiagnostics.summary(activity),
             "permissions" to permissionMap(),
         )
+    }
+
+    private fun versionCode(): Long = try {
+        val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    } catch (_: Exception) {
+        0L
     }
 
     private fun stableDeviceId(): String {
@@ -383,6 +397,21 @@ class RemoteCallManager(
     }
 
     private fun openBatteryOptimizationSettings(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isIgnoringBatteryOptimizations()) {
+            // Direct system prompt to allow unrestricted background activity
+            // instead of only opening the settings list for manual navigation.
+            try {
+                val request = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${activity.packageName}"),
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                activity.startActivity(request)
+                result.success(true)
+                return
+            } catch (_: Exception) {
+                // Fall through to the battery optimization list.
+            }
+        }
         try {
             val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

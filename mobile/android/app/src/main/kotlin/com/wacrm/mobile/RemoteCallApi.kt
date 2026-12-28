@@ -1,5 +1,6 @@
 package com.wacrm.mobile
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.net.HttpURLConnection
@@ -16,6 +17,7 @@ object RemoteCallApi {
         val statusCode: Int,
         val body: String?,
         val json: JSONObject?,
+        val error: String? = null,
     ) {
         val isSuccessful: Boolean
             get() = statusCode in 200..299
@@ -62,8 +64,13 @@ object RemoteCallApi {
                 null
             }
             Response(code, body, json)
-        } catch (_: Exception) {
-            Response(0, null, null)
+        } catch (error: Exception) {
+            Response(
+                0,
+                null,
+                null,
+                "${error.javaClass.simpleName}:${error.message.orEmpty().take(140)}",
+            )
         } finally {
             try {
                 connection?.disconnect()
@@ -160,12 +167,34 @@ object RemoteCallApi {
         config: RemoteCallStore.Config,
         appVersion: String?,
         callState: String?,
+        diagnostics: Map<String, Any?>? = null,
     ): Response {
         val body = JSONObject().apply {
             put("device_id", config.deviceId)
             if (!appVersion.isNullOrBlank()) put("app_version", appVersion.take(60))
             if (!callState.isNullOrBlank()) put("call_state", callState.take(20))
+            if (diagnostics != null && diagnostics.isNotEmpty()) {
+                val wrapped = wrapJson(diagnostics)
+                if (wrapped is JSONObject) put("diagnostics", wrapped)
+            }
         }
         return postJson(config, "/mobile-calls/devices/heartbeat", body)
+    }
+
+    private fun wrapJson(value: Any?): Any? = when (value) {
+        null, JSONObject.NULL -> JSONObject.NULL
+        is JSONObject, is JSONArray, is String, is Number, is Boolean -> value
+        is Map<*, *> -> JSONObject().apply {
+            value.forEach { (key, item) ->
+                if (key != null) put(key.toString(), wrapJson(item))
+            }
+        }
+        is Iterable<*> -> JSONArray().apply {
+            value.forEach { put(wrapJson(it)) }
+        }
+        is Array<*> -> JSONArray().apply {
+            value.forEach { put(wrapJson(it)) }
+        }
+        else -> value.toString()
     }
 }

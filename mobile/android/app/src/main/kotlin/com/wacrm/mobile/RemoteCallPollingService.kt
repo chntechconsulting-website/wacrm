@@ -60,9 +60,10 @@ class RemoteCallPollingService : Service() {
                 } else {
                     app.startService(intent)
                 }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 // Background foreground-service start can be rejected on newer
                 // Android versions; retried from foreground lifecycle hooks.
+                DeviceCallDiagnostics.markPollingStartFailed(app, error)
             }
         }
 
@@ -88,12 +89,21 @@ class RemoteCallPollingService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        ensureChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        try {
+            ensureChannel()
+            startForeground(NOTIFICATION_ID, buildNotification())
+        } catch (error: Exception) {
+            DeviceCallDiagnostics.record(
+                this,
+                "poll_fgs_err",
+                "${error.javaClass.simpleName}:${error.message.orEmpty().take(120)}",
+            )
+        }
         acquireWakeLock()
         executor = Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "wacrm-remote-poll").apply { isDaemon = true }
         }
+        DeviceCallDiagnostics.markPollingStarted(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -110,6 +120,7 @@ class RemoteCallPollingService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        DeviceCallDiagnostics.markPollingStopped(this)
         scheduled.set(false)
         try {
             executor?.shutdownNow()
@@ -157,6 +168,7 @@ class RemoteCallPollingService : Service() {
     private fun pollOnce() {
         if (!isRunning) return
         val app = applicationContext
+        DeviceCallDiagnostics.recordPollingTick(app)
         // Device-originated live events can be queued while the app is closed;
         // flush them on every polling tick, even while Flutter is foregrounded.
         try {
@@ -177,8 +189,10 @@ class RemoteCallPollingService : Service() {
                 config = config,
                 appVersion = appVersion(),
                 callState = currentCallState(),
+                diagnostics = DeviceCallDiagnostics.summary(app),
             )
             val code = response.statusCode
+            DeviceCallDiagnostics.recordPollingHeartbeat(app, code)
             if (code == 401 || code == 403 || code == 404) {
                 RemoteCallRuntime.onPollingStopped(app, code)
                 requestStop()

@@ -40,6 +40,7 @@ from services.mobile_call_service import (
     DEVICE_STATUS_RINGING,
     DIAL_ACTIVE_STATUSES,
     PRE_DIAL_STATUSES,
+    device_capabilities,
     expire_due_requests,
     expire_stale_device_calls,
     revoke_devices,
@@ -305,7 +306,14 @@ def heartbeat_mobile_device(
     if body.push_enabled is not None:
         device.push_enabled = bool(body.push_enabled)
     if body.capabilities is not None:
-        device.capabilities_json = safe_json_dumps(body.capabilities)
+        capabilities = dict(body.capabilities)
+        if body.diagnostics is not None:
+            capabilities["native_diagnostics"] = body.diagnostics
+        device.capabilities_json = safe_json_dumps(capabilities)
+    elif body.diagnostics is not None:
+        capabilities = dict(device_capabilities(device))
+        capabilities["native_diagnostics"] = body.diagnostics
+        device.capabilities_json = safe_json_dumps(capabilities)
     if body.permissions is not None:
         device.permissions_json = safe_json_dumps(body.permissions)
     if body.sim_state is not None:

@@ -2065,6 +2065,18 @@ class MobileRemoteCallService extends ChangeNotifier {
       'call_log_evidence': true,
       'platform': 'android',
       if (_deviceInfo?['sdkInt'] != null) 'sdk_int': _deviceInfo!['sdkInt'],
+      if (_deviceInfo?['versionCode'] != null)
+        'version_code': _deviceInfo!['versionCode'],
+      if (_deviceInfo?['batteryOptimizationIgnored'] != null)
+        'battery_optimization_ignored':
+            _deviceInfo!['batteryOptimizationIgnored'] == true,
+      if (_deviceInfo?['backgroundPollingActive'] != null)
+        'polling_service_running':
+            _deviceInfo!['backgroundPollingActive'] == true,
+      if (_deviceInfo?['diagnostics'] is Map)
+        'diagnostics': Map<String, dynamic>.from(
+          _deviceInfo!['diagnostics'] as Map,
+        ),
     };
   }
 

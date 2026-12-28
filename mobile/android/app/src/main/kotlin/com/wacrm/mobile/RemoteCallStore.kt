@@ -282,10 +282,13 @@ class RemoteCallStore(context: Context) {
     )
 
     /**
-     * Stores the latest pending live event per call session. A newer state for
-     * the same session replaces the older one so reconnecting after a long
-     * offline period only sends the most useful state, while the terminal event
-     * still supersedes everything once the call ends.
+     * Appends a pending live event in FIFO order.
+     *
+     * Events are no longer coalesced per session: when a call goes
+     * RINGING -> IN_CALL -> CALL_ENDED while the network or process is
+     * unavailable, each state keeps its own event id and is delivered in
+     * order on the next flush, so a terminal event can never silently erase
+     * the live RINGING / IN_CALL notification that came before it.
      */
     fun putPendingDeviceCallEvent(
         sessionId: String,
@@ -294,8 +297,7 @@ class RemoteCallStore(context: Context) {
     ) = synchronized(lock) {
         if (sessionId.isBlank() || eventId.isBlank()) return@synchronized
         val now = System.currentTimeMillis()
-        val map = readJsonObject(KEY_PENDING_DEVICE_CALL_EVENTS)
-        prunePendingDeviceCallEvents(map, now)
+        val events = readPendingDeviceCallEventsArray(now)
         val copy = JSONObject(payload.toString())
         copy.put("session_id", sessionId)
         copy.put("event_id", eventId)
@@ -303,47 +305,71 @@ class RemoteCallStore(context: Context) {
             put("payload", copy)
             put("queued_at", now)
         }
-        map.put(sessionId, entry)
-        writeJsonObjectSync(KEY_PENDING_DEVICE_CALL_EVENTS, map)
+        var replaced = false
+        for (i in 0 until events.length()) {
+            val existing = events.optJSONObject(i) ?: continue
+            val existingPayload = existing.optJSONObject("payload") ?: existing
+            if (existingPayload.optString("event_id", "").trim() == eventId) {
+                events.put(i, entry)
+                replaced = true
+                break
+            }
+        }
+        if (!replaced) events.put(entry)
+        val trimmed = JSONArray()
+        val start = (events.length() - MAX_PENDING_DEVICE_CALL_EVENTS).coerceAtLeast(0)
+        for (i in start until events.length()) {
+            trimmed.put(events.opt(i))
+        }
+        writeJsonArraySync(KEY_PENDING_DEVICE_CALL_EVENTS, trimmed)
     }
 
     /**
      * Removes a queued event only when it still matches the exact event id.
-     * A newer event coalesced for the same session must not be deleted by a
-     * late acknowledgement of the older payload.
+     * A late acknowledgement of an older payload must never delete a newer
+     * event for the same session.
      */
     fun removePendingDeviceCallEvent(sessionId: String, eventId: String) = synchronized(lock) {
-        if (sessionId.isBlank()) return@synchronized
-        val map = readJsonObject(KEY_PENDING_DEVICE_CALL_EVENTS)
-        val entry = map.optJSONObject(sessionId) ?: return@synchronized
-        val payload = entry.optJSONObject("payload") ?: entry
-        val storedEventId = payload.optString("event_id", "").trim()
-        if (storedEventId == eventId) {
-            map.remove(sessionId)
-            writeJsonObjectSync(KEY_PENDING_DEVICE_CALL_EVENTS, map)
+        if (sessionId.isBlank() || eventId.isBlank()) return@synchronized
+        val now = System.currentTimeMillis()
+        val events = readPendingDeviceCallEventsArray(now)
+        val next = JSONArray()
+        var changed = false
+        for (i in 0 until events.length()) {
+            val entry = events.optJSONObject(i) ?: continue
+            val payload = entry.optJSONObject("payload") ?: entry
+            val storedEventId = payload.optString("event_id", "").trim()
+            val storedSessionId = payload.optString("session_id", "").trim()
+            if (
+                storedEventId == eventId &&
+                (storedSessionId.isEmpty() || storedSessionId == sessionId)
+            ) {
+                changed = true
+                continue
+            }
+            next.put(entry)
+        }
+        if (changed) {
+            writeJsonArraySync(KEY_PENDING_DEVICE_CALL_EVENTS, next)
         }
     }
 
     fun listPendingDeviceCallEvents(): List<PendingDeviceCallEvent> = synchronized(lock) {
         val now = System.currentTimeMillis()
-        val map = readJsonObject(KEY_PENDING_DEVICE_CALL_EVENTS)
-        var changed = prunePendingDeviceCallEvents(map, now)
+        val events = readPendingDeviceCallEventsArray(now)
         val result = mutableListOf<PendingDeviceCallEvent>()
-        val keys = map.keys()
-        val remove = mutableListOf<String>()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            val entry = map.optJSONObject(key)
+        val valid = JSONArray()
+        var changed = false
+        for (i in 0 until events.length()) {
+            val entry = events.optJSONObject(i)
             val payload = entry?.optJSONObject("payload") ?: entry
-            if (payload == null) {
-                remove.add(key)
+            if (entry == null || payload == null) {
                 changed = true
                 continue
             }
-            val sessionId = payload.optString("session_id", "").trim().ifEmpty { key }
+            val sessionId = payload.optString("session_id", "").trim()
             val eventId = payload.optString("event_id", "").trim()
             if (sessionId.isEmpty() || eventId.isEmpty()) {
-                remove.add(key)
                 changed = true
                 continue
             }
@@ -352,30 +378,62 @@ class RemoteCallStore(context: Context) {
                     sessionId = sessionId,
                     eventId = eventId,
                     payload = payload,
-                    queuedAt = entry?.optLong("queued_at", now) ?: now,
+                    queuedAt = entry.optLong("queued_at", now),
                 ),
             )
+            valid.put(entry)
         }
-        remove.forEach { map.remove(it) }
         if (changed) {
-            writeJsonObjectSync(KEY_PENDING_DEVICE_CALL_EVENTS, map)
+            writeJsonArraySync(KEY_PENDING_DEVICE_CALL_EVENTS, valid)
         }
-        result.sortedBy { it.queuedAt }
+        result
     }
 
-    private fun prunePendingDeviceCallEvents(map: JSONObject, now: Long): Boolean {
-        val keys = map.keys()
-        val remove = mutableListOf<String>()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            val entry = map.optJSONObject(key)
-            val queuedAt = entry?.optLong("queued_at", 0L) ?: 0L
-            if (queuedAt <= 0L || now - queuedAt > DEVICE_CALL_EVENT_RETENTION_MS) {
-                remove.add(key)
+    /**
+     * Reads the FIFO queue. New builds store a JSONArray; older builds stored a
+     * JSONObject map keyed by session id (one coalesced event per session) and
+     * are migrated transparently in queued-time order.
+     */
+    private fun readPendingDeviceCallEventsArray(now: Long): JSONArray {
+        val raw = prefs.getString(KEY_PENDING_DEVICE_CALL_EVENTS, null)
+        val result = JSONArray()
+        if (raw.isNullOrBlank()) return result
+        try {
+            when (val parsed = JSONTokener(raw).nextValue()) {
+                is JSONArray -> {
+                    for (i in 0 until parsed.length()) {
+                        val entry = parsed.optJSONObject(i) ?: continue
+                        if (!isExpiredPendingEvent(entry, now)) result.put(entry)
+                    }
+                }
+                is JSONObject -> {
+                    val legacy = mutableListOf<JSONObject>()
+                    val keys = parsed.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val entry = parsed.optJSONObject(key) ?: continue
+                        val payload = entry.optJSONObject("payload") ?: entry
+                        if (payload.optString("session_id", "").trim().isEmpty()) {
+                            payload.put("session_id", key)
+                        }
+                        val migrated = JSONObject().apply {
+                            put("payload", payload)
+                            put("queued_at", entry.optLong("queued_at", now))
+                        }
+                        if (!isExpiredPendingEvent(migrated, now)) legacy.add(migrated)
+                    }
+                    legacy.sortedBy { it.optLong("queued_at", 0L) }.forEach { result.put(it) }
+                }
+                else -> Unit
             }
+        } catch (_: Exception) {
         }
-        remove.forEach { map.remove(it) }
-        return remove.isNotEmpty()
+        return result
+    }
+
+    private fun isExpiredPendingEvent(entry: JSONObject, now: Long): Boolean {
+        val queuedAt = entry.optLong("queued_at", 0L)
+        return queuedAt <= 0L || now - queuedAt > DEVICE_CALL_EVENT_RETENTION_MS
     }
 
     /**
@@ -461,6 +519,10 @@ class RemoteCallStore(context: Context) {
         prefs.edit().putString(key, value.toString()).commit()
     }
 
+    private fun writeJsonArraySync(key: String, value: JSONArray) {
+        prefs.edit().putString(key, value.toString()).commit()
+    }
+
     private fun pruneOldEntries(map: JSONObject, now: Long) {
         val keys = map.keys()
         val remove = mutableListOf<String>()
@@ -526,6 +588,7 @@ class RemoteCallStore(context: Context) {
         private const val KEY_MANAGED_DEVICE_CALL = "managed_device_call"
         private const val DEDUPE_RETENTION_MS = 24 * 60 * 60 * 1000L
         private const val DEVICE_CALL_EVENT_RETENTION_MS = 24 * 60 * 60 * 1000L
+        private const val MAX_PENDING_DEVICE_CALL_EVENTS = 120
     }
 }
 

@@ -40,6 +40,10 @@ class MobileDeviceHeartbeatRequest(BaseModel):
     sim_state: Optional[Dict[str, Any]] = None
     app_version: Optional[str] = Field(default=None, max_length=60)
     device_name: Optional[str] = Field(default=None, max_length=150)
+    # Bounded native diagnostics snapshot (network/polling/battery/receiver log)
+    # sent by tokenless polling heartbeats; merged under capabilities so the
+    # support device failure point can be inspected remotely.
+    diagnostics: Optional[Dict[str, Any]] = None
 
 
 class MobileDeviceActionRequest(BaseModel):
