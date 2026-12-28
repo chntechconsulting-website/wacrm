@@ -619,16 +619,29 @@ switching SIMs.
       tracking and 8-second one-off history sync scheduling, and additionally
       dispatches live reporting through `goAsync()` only when the native config
       has auth config, `consent=true` and `registered=true`
-      (`RemoteCallStore.Config.canReportDeviceCalls`). Logged-out, consent-less
-      or unregistered devices do not report; the server independently rejects
-      revoked, inactive or consent-less devices (403/404).
+      (`RemoteCallStore.Config.canReportDeviceCalls`). IDLE still reaches live
+      reporting even when the saw-call flag is false, so a session whose
+      earlier broadcast was missed can still be finalized. Logged-out,
+      consent-less or unregistered devices do not report; the server
+      independently rejects revoked, inactive or consent-less devices
+      (403/404).
     - `DeviceCallLiveReporter` uses a persistent coalescing queue keyed by
       device-generated `session_id` with an `event_id`, prunes entries older
       than 24 hours, and replaces an older queued state for the same session
       with the latest state (a terminal event still supersedes everything), so
       reconnecting after an offline period sends the most useful state. Flushes
-      run after receiver events and from native/Flutter lifecycle hooks (config
-      save, app resume, settings, registration and heartbeat/polling).
+      run from native/Flutter lifecycle hooks (config save, app resume,
+      settings, registration and heartbeat/polling).
+    - Phone-state receiver events serialize processing and keep the `goAsync()`
+      `PendingResult` open until a short bounded POST attempt (2s connect / 3s
+      read, 5s per-broadcast budget, 9s safety finish) completes or gives up.
+      This ensures RINGING / IN_CALL normally reach the server while the
+      broadcast still holds foreground process priority instead of being
+      frozen/killed after only a local queue write; a failed attempt remains
+      queued for the next flush. Receiver sessions older than the 15s duplicate
+      window are not treated as the same ringing call, and a managed-call
+      marker only suppresses receiver reporting while the live
+      `MobileSimCallManager` actually tracks that exact session.
     - Flush retry rules: HTTP 2xx (accepted, stale or already terminal) removes
       only that exact `event_id` from the queue; non-retryable 4xx rejections
       (except 401, 408 and 429) drop that event; HTTP 0/network, 401, 408, 429
@@ -969,6 +982,18 @@ directly on the Android phone in the web CRM:
   non-remote in-app calls (skipping `isRemoteCall`), and Flutter lifecycle
   flush hooks in `MobileRemoteCallService` plus the
   `flushPendingDeviceCallEvents` MethodChannel method.
+- **Live incoming-call visibility fix**: the receiver's `goAsync()`
+  `PendingResult` now stays open until the queued device-call event has had a
+  short bounded POST attempt, receiver state handling and queue flushing are
+  serialized per broadcast (so RINGING is not overwritten by a later
+  OFFHOOK/IDLE before it is sent), IDLE live reporting no longer depends on
+  the saw-call flag, stale ringing receiver sessions and untracked managed
+  markers no longer suppress a new incoming call, and receiver socket timeouts
+  are bounded so the broadcast completes inside the Android ~10s limit. This
+  fixes the case where the live call only appeared on the web after the call
+  ended, because the earlier RINGING/OFFHOOK POST had been dropped when the
+  process was background-frozen and only the terminal event (ignored for an
+  unknown session) or later call-log sync arrived.
 - **Web**: `MobileSimCallWidget` tracks device-originated calls separately from
   web requests, listens for `mobile_device_call` WebSocket events, recovers from
   `/device-calls/active` on mount/focus and idle/live polling, shows the dark

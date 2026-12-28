@@ -44,17 +44,55 @@ class AutomaticCallSyncWorker(
         val success: Boolean,
         val retry: Boolean,
         val error: String?,
+        val synced: Int = 0,
+        val recordingsPending: Int = 0,
+        val reason: String? = null,
     )
+
+    private fun Map<*, *>.intValue(key: String): Int =
+        (this[key] as? Number)?.toInt() ?: 0
 
     override fun doWork(): Result {
         val context = applicationContext
+        val folderState = MobileCallRecordingManager.folderStateCode(context)
         if (!hasCallLogPermission(context)) {
             Log.i(TAG, "Skipping background sync: READ_CALL_LOG is not granted.")
+            MobileCallRecordingManager.recordBackgroundSyncResult(
+                context,
+                success = false,
+                retry = false,
+                error = "READ_CALL_LOG_NOT_GRANTED",
+                synced = 0,
+                recordingsPending = 0,
+                folderState = folderState,
+            )
             return Result.success()
         }
         if (!hasStoredSession(context)) {
             Log.i(TAG, "Skipping background sync: no authenticated session.")
+            MobileCallRecordingManager.recordBackgroundSyncResult(
+                context,
+                success = false,
+                retry = false,
+                error = "NOT_AUTHENTICATED",
+                synced = 0,
+                recordingsPending = 0,
+                folderState = folderState,
+            )
             return Result.success()
+        }
+        Log.i(
+            TAG,
+            "Starting background sync " +
+                "(${MobileCallRecordingManager.folderAccessSummary(context)}).",
+        )
+        if (!MobileCallRecordingManager.isIgnoringBatteryOptimizations(context)) {
+            Log.w(
+                TAG,
+                "Android battery optimization is active; OEM battery " +
+                    "restrictions may delay background sync. Allow unrestricted " +
+                    "battery use for WACRM.",
+            )
         }
 
         val completion = CountDownLatch(1)
@@ -90,6 +128,10 @@ class AutomaticCallSyncWorker(
                                 success = map?.get("success") == true,
                                 retry = map?.get("retry") == true,
                                 error = map?.get("error")?.toString(),
+                                synced = map?.intValue("synced") ?: 0,
+                                recordingsPending =
+                                    map?.intValue("recordingsPending") ?: 0,
+                                reason = map?.get("reason")?.toString(),
                             ),
                         )
                         result.success(null)
@@ -135,20 +177,52 @@ class AutomaticCallSyncWorker(
         destroyed.await(5, TimeUnit.SECONDS)
 
         val outcome = outcomeRef.get()
+        val finishedFolderState =
+            MobileCallRecordingManager.folderStateCode(context)
         if (!finished) {
-            Log.w(TAG, "Background sync timed out; WorkManager will retry.")
+            Log.w(
+                TAG,
+                "Background sync timed out after ${TIMEOUT_SECONDS}s; " +
+                    "WorkManager will retry.",
+            )
+            MobileCallRecordingManager.recordBackgroundSyncResult(
+                context,
+                success = false,
+                retry = true,
+                error = "TIMEOUT",
+                synced = outcome.synced,
+                recordingsPending = outcome.recordingsPending,
+                folderState = finishedFolderState,
+            )
             return Result.retry()
         }
+        MobileCallRecordingManager.recordBackgroundSyncResult(
+            context,
+            success = outcome.success,
+            retry = outcome.retry,
+            error = outcome.error
+                ?: if (outcome.retry) "PENDING_QUEUE" else outcome.reason,
+            synced = outcome.synced,
+            recordingsPending = outcome.recordingsPending,
+            folderState = finishedFolderState,
+        )
         if (outcome.retry) {
             Log.i(
                 TAG,
-                "Background sync needs retry: ${outcome.error ?: "pending queue"}",
+                "Background sync needs retry: ${outcome.error ?: "pending queue"} " +
+                    "(synced=${outcome.synced}, " +
+                    "recordingsPending=${outcome.recordingsPending}, " +
+                    "folderState=$finishedFolderState).",
             )
             return Result.retry()
         }
         Log.i(
             TAG,
-            "Background sync finished (success=${outcome.success}).",
+            "Background sync finished (success=${outcome.success}, " +
+                "synced=${outcome.synced}, " +
+                "recordingsPending=${outcome.recordingsPending}, " +
+                "folderState=$finishedFolderState, " +
+                "error=${outcome.error ?: "-"}).",
         )
         return Result.success()
     }

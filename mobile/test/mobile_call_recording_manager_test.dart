@@ -243,6 +243,118 @@ void main() {
       );
       expect(capability.hasAutomaticDiscovery, isFalse);
     });
+
+    test('defaults a configured folder without state fields to accessible', () {
+      final capability = RecordingCapability.fromMap(<String, dynamic>{
+        'manufacturer': 'Samsung',
+        'oemFamily': 'SAMSUNG',
+        'audioPermission': false,
+        'automaticSyncSupported': true,
+        'recordingCapability': 'AUTOMATIC_FOLDER',
+        'recordingsFolderConfigured': true,
+        'recordingsFolderName': 'Call',
+      });
+
+      expect(capability.recordingsFolderAccessible, isTrue);
+      expect(capability.recordingsFolderNeedsReselection, isFalse);
+      expect(capability.recordingsFolderPersisted, isTrue);
+      expect(capability.recordingsFolderPermissionState, 'VALID');
+      expect(capability.hasAutomaticDiscovery, isTrue);
+    });
+
+    test('detects a revoked recordings folder and asks for reselection', () {
+      final capability = RecordingCapability.fromMap(<String, dynamic>{
+        'manufacturer': 'vivo',
+        'oemFamily': 'VIVO',
+        'audioPermission': false,
+        'automaticSyncSupported': false,
+        'recordingCapability': 'MANUAL_IMPORT_ONLY',
+        'recordingsFolderConfigured': true,
+        'recordingsFolderName': 'Call',
+        'recordingsFolderPermissionState': 'REVOKED',
+        'recordingsFolderPersisted': false,
+        'recordingsFolderAccessible': false,
+        'recordingsFolderNeedsReselection': true,
+        'recordingsFolderError':
+            'Android revoked access to the recordings folder. Choose the '
+            'folder again once.',
+      });
+
+      expect(capability.recordingsFolderConfigured, isTrue);
+      expect(capability.recordingsFolderAccessible, isFalse);
+      expect(capability.recordingsFolderNeedsReselection, isTrue);
+      expect(capability.hasAutomaticDiscovery, isFalse);
+      expect(capability.automaticSyncLabel, contains('re-authorization'));
+      expect(capability.recordingsFolderPermissionLabel, contains('Revoked'));
+      expect(capability.recordingsFolderStatusLabel, contains('Call'));
+      expect(capability.recordingsFolderStatusLabel, contains('revoked'));
+    });
+
+    test(
+      'flags session-only folder access when Android did not persist it',
+      () {
+        final capability = RecordingCapability.fromMap(<String, dynamic>{
+          'manufacturer': 'Samsung',
+          'oemFamily': 'SAMSUNG',
+          'audioPermission': false,
+          'automaticSyncSupported': true,
+          'recordingCapability': 'AUTOMATIC_FOLDER',
+          'recordingsFolderConfigured': true,
+          'recordingsFolderName': 'Call',
+          'recordingsFolderPermissionState': 'VALID_TRANSIENT',
+          'recordingsFolderPersisted': false,
+          'recordingsFolderAccessible': true,
+          'recordingsFolderNeedsReselection': false,
+        });
+
+        expect(capability.recordingsFolderAccessible, isTrue);
+        expect(capability.hasAutomaticDiscovery, isTrue);
+        expect(capability.recordingsFolderPermissionLabel, contains('session'));
+        expect(
+          capability.recordingsFolderStatusLabel,
+          contains('session only'),
+        );
+      },
+    );
+
+    test(
+      'parses battery optimization and last background sync diagnostics',
+      () {
+        final capability = RecordingCapability.fromMap(<String, dynamic>{
+          'manufacturer': 'Xiaomi',
+          'oemFamily': 'XIAOMI',
+          'batteryOptimizationIgnored': false,
+          'backgroundRestrictionGuidance':
+              'Battery optimization is active for WACRM. Enable Autostart.',
+          'lastBackgroundSyncAt': 1780300000000,
+          'lastBackgroundSyncSuccess': false,
+          'lastBackgroundSyncRetry': true,
+          'lastBackgroundSyncError': 'PENDING_QUEUE',
+          'lastBackgroundSyncSynced': 2,
+          'lastBackgroundSyncRecordingsPending': 1,
+          'lastBackgroundSyncFolderState': 'VALID',
+        });
+
+        expect(capability.batteryOptimizationIgnored, isFalse);
+        expect(
+          capability.batteryOptimizationStatusLabel,
+          contains('Restricted'),
+        );
+        expect(capability.backgroundRestrictionGuidance, contains('Autostart'));
+        expect(capability.lastBackgroundSyncLabel, contains('failed'));
+        expect(capability.lastBackgroundSyncLabel, contains('synced 2'));
+        expect(
+          capability.lastBackgroundSyncLabel,
+          contains('recordings pending 1'),
+        );
+        expect(capability.lastBackgroundSyncLabel, contains('retry scheduled'));
+        expect(capability.lastBackgroundSyncFolderState, 'VALID');
+
+        final never = RecordingCapability.fromMap(<String, dynamic>{});
+        expect(never.batteryOptimizationIgnored, isTrue);
+        expect(never.lastBackgroundSyncLabel, 'Never run');
+      },
+    );
   });
 
   group('Recording duration matching', () {

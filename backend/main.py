@@ -631,6 +631,40 @@ async def startup_db_client():
         except Exception as ex:
             print(f"Platform company schema check: {ex}")
 
+        # Additive live device-call answer tracking for deployments whose
+        # mobile_device_calls table was created by an earlier release.
+        try:
+            from sqlalchemy import inspect as sa_inspect
+
+            inspector = sa_inspect(engine)
+            if "mobile_device_calls" in inspector.get_table_names():
+                existing_columns = {
+                    column["name"]
+                    for column in inspector.get_columns("mobile_device_calls")
+                }
+                if "answer_requested_at" not in existing_columns:
+                    with engine.connect() as conn:
+                        conn.execute(
+                            text(
+                                "ALTER TABLE mobile_device_calls "
+                                "ADD COLUMN answer_requested_at DATETIME NULL"
+                            )
+                        )
+                        conn.execute(
+                            text(
+                                "CREATE INDEX "
+                                "ix_mobile_device_calls_answer_requested_at "
+                                "ON mobile_device_calls (answer_requested_at)"
+                            )
+                        )
+                        conn.commit()
+                        print(
+                            "Auto-added missing column "
+                            "'answer_requested_at' to 'mobile_device_calls'."
+                        )
+        except Exception as ex:
+            print(f"Mobile device call schema check: {ex}")
+
         with engine.connect() as conn:
             try:
                 result = conn.execute(text("SHOW COLUMNS FROM leads"))

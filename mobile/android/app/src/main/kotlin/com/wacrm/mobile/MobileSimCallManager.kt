@@ -99,6 +99,7 @@ class MobileSimCallManager(
     private var muted = false
     private var speakerOn = false
 
+    @Volatile
     private var activeCall: ActiveCall? = null
     private var phoneStateListener: PhoneStateListener? = null
     private var telephonyCallback: Any? = null
@@ -228,6 +229,19 @@ class MobileSimCallManager(
             pendingEndCallPermissionResult = null
             pending.success(canEndCall())
         }
+    }
+
+    /**
+     * True only while this manager is actively tracking the non-remote call
+     * belonging to [sessionId]. The manager instance can outlive its calls
+     * (for example while MainActivity is alive in the background), so callers
+     * must check the tracked session instead of treating every non-null
+     * [activeInstance] as an active app-managed call.
+     */
+    fun isTrackingManagedCall(sessionId: String): Boolean {
+        if (sessionId.isBlank()) return false
+        val current = activeCall ?: return false
+        return !current.finalized && !current.isRemoteCall && current.callId == sessionId
     }
 
     fun dispose() {

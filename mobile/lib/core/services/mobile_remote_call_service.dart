@@ -127,6 +127,7 @@ class MobileRemoteCallService extends ChangeNotifier {
   final Set<String> _cancelledRequestIds = <String>{};
   final Set<String> _inflightRequestIds = <String>{};
   final Set<String> _handledEndRequestIds = <String>{};
+  final Set<String> _handledAnswerRequestSessionIds = <String>{};
 
   // ------------------------------------------------------------------
   // Public getters (settings / status UI)
@@ -183,6 +184,9 @@ class MobileRemoteCallService extends ChangeNotifier {
   bool get canEndCall =>
       _deviceInfo?['canEndCall'] == true &&
       _permissions?.answerPhoneCalls == true;
+  bool get canAnswerCall =>
+      _deviceInfo?['canAnswerCall'] == true &&
+      _permissions?.answerPhoneCalls == true;
   bool get callActive => _deviceInfo?['callActive'] == true;
   String get callState =>
       (_deviceInfo?['callState'] ?? 'UNKNOWN').toString().toUpperCase();
@@ -207,6 +211,7 @@ class MobileRemoteCallService extends ChangeNotifier {
     _cancelledRequestIds.clear();
     _inflightRequestIds.clear();
     _handledEndRequestIds.clear();
+    _handledAnswerRequestSessionIds.clear();
     await _loadLocalState();
     await _setListenerReady(true);
     notifyListeners();
@@ -765,6 +770,16 @@ class MobileRemoteCallService extends ChangeNotifier {
         if (activeRequest != null) {
           await _handleActiveRequestEnd(activeRequest);
         }
+        final deviceCallActions = map['device_call_actions'];
+        if (_listenerReady &&
+            deviceCallActions is List &&
+            deviceCallActions.isNotEmpty) {
+          for (final item in deviceCallActions) {
+            if (item is! Map) continue;
+            final action = Map<String, dynamic>.from(item);
+            await _handleDeviceCallAnswerAction(action);
+          }
+        }
         final pending = map['pending_requests'];
         if (processPending &&
             _listenerReady &&
@@ -842,6 +857,38 @@ class MobileRemoteCallService extends ChangeNotifier {
       _handledEndRequestIds.remove(requestId);
     } catch (_) {
       _handledEndRequestIds.remove(requestId);
+    }
+  }
+
+  /// Honors a web-requested answer for a ringing incoming device-originated
+  /// call returned on the heartbeat's `device_call_actions` list.
+  ///
+  /// Native code validates the active receiver session and Android telephony
+  /// state before calling TelecomManager.acceptRingingCall(). The service only
+  /// forwards the request once per session and never marks the call answered
+  /// locally; the phone-state broadcast reports OFFHOOK/IN_CALL to the server.
+  Future<void> _handleDeviceCallAnswerAction(
+    Map<String, dynamic> action,
+  ) async {
+    final type = (action['action'] ?? 'ANSWER').toString().trim().toUpperCase();
+    if (type != 'ANSWER') return;
+    final sessionId = (action['session_id'] ?? '').toString().trim();
+    if (sessionId.isEmpty) return;
+    if (!_handledAnswerRequestSessionIds.add(sessionId)) return;
+    try {
+      final handled = await _channel.invokeMethod<bool>(
+        'answerDeviceCall',
+        {'sessionId': sessionId},
+      );
+      if (handled != true) {
+        _handledAnswerRequestSessionIds.remove(sessionId);
+      }
+    } on MissingPluginException {
+      _handledAnswerRequestSessionIds.remove(sessionId);
+    } on PlatformException {
+      _handledAnswerRequestSessionIds.remove(sessionId);
+    } catch (_) {
+      _handledAnswerRequestSessionIds.remove(sessionId);
     }
   }
 
@@ -2008,6 +2055,10 @@ class MobileRemoteCallService extends ChangeNotifier {
       // explicit flag (in addition to can_end_call) before showing/allowing
       // web End Call on this build.
       'web_end_call': true,
+      'can_answer_call': canAnswerCall,
+      // Explicit capability flag for builds that execute web-triggered answer
+      // commands through Android TelecomManager on API 26+.
+      'web_answer_call': true,
       'tap_to_call_fallback': true,
       'background_fcm': fcmAvailable,
       'background_polling': backgroundPollingSupported,

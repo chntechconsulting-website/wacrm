@@ -3,6 +3,8 @@ package com.wacrm.mobile
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.telephony.TelephonyManager
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -17,6 +19,8 @@ class CallStateReceiver : BroadcastReceiver() {
     companion object {
         private const val PREFS = "wacrm_call_state"
         private const val KEY_SAW_CALL = "saw_call"
+        // Safety net below the BroadcastReceiver goAsync() ~10s limit.
+        private const val RECEIVER_TIMEOUT_MS = 9_000L
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -30,14 +34,19 @@ class CallStateReceiver : BroadcastReceiver() {
                 prefs.edit().putBoolean(KEY_SAW_CALL, true).apply()
             }
             TelephonyManager.EXTRA_STATE_IDLE -> {
-                if (!prefs.getBoolean(KEY_SAW_CALL, false)) return
-                prefs.edit().putBoolean(KEY_SAW_CALL, false).apply()
-                // Android writes the finished CallLog row just after IDLE.
-                // A short delay keeps the first read from missing it.
-                AutomaticCallSyncScheduler.scheduleOneOff(
-                    appContext,
-                    delaySeconds = 8L,
-                )
+                // History sync is only needed when this receiver saw the call.
+                // Live reporting still gets IDLE so a session whose RINGING /
+                // OFFHOOK broadcast was missed (or whose saw-call flag was
+                // lost) can still be finalized instead of lingering live.
+                if (prefs.getBoolean(KEY_SAW_CALL, false)) {
+                    prefs.edit().putBoolean(KEY_SAW_CALL, false).apply()
+                    // Android writes the finished CallLog row just after IDLE.
+                    // A short delay keeps the first read from missing it.
+                    AutomaticCallSyncScheduler.scheduleOneOff(
+                        appContext,
+                        delaySeconds = 8L,
+                    )
+                }
             }
         }
 
@@ -64,13 +73,22 @@ class CallStateReceiver : BroadcastReceiver() {
             return
         }
         val finished = AtomicBoolean(false)
+        val mainHandler = Handler(Looper.getMainLooper())
         val finish = {
             if (finished.compareAndSet(false, true)) {
+                try {
+                    mainHandler.removeCallbacksAndMessages(null)
+                } catch (_: Exception) {
+                }
                 try {
                     pendingResult.finish()
                 } catch (_: Exception) {
                 }
             }
+        }
+        try {
+            mainHandler.postDelayed({ finish() }, RECEIVER_TIMEOUT_MS)
+        } catch (_: Exception) {
         }
         val scheduled = try {
             DeviceCallLiveReporter.handlePhoneState(appContext, state, incomingNumber) {

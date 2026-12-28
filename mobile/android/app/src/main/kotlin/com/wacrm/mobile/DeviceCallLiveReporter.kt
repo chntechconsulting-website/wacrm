@@ -6,8 +6,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.CallLog
 import android.provider.Settings
+import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -17,6 +21,8 @@ import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * Reports live calls that start directly on the Android phone (incoming calls,
@@ -44,6 +50,7 @@ import java.util.concurrent.Executors
 object DeviceCallLiveReporter {
     private const val PREFS_NAME = "wacrm_device_call_live"
     private const val KEY_RECEIVER_SESSION = "receiver_session"
+    private const val KEY_ANSWER_CLAIMED_SESSION = "answer_claimed_session"
 
     private const val ORIGIN_DEVICE_INCOMING = "DEVICE_INCOMING"
     private const val ORIGIN_DEVICE_OUTGOING = "DEVICE_OUTGOING"
@@ -61,6 +68,15 @@ object DeviceCallLiveReporter {
     private const val CALL_LOG_RETRY_DELAY_MS = 800L
     private const val RECEIVER_SESSION_STALE_MS = 4 * 60 * 60 * 1000L
     private const val MANAGED_MARKER_MAX_AGE_MS = 24 * 60 * 60 * 1000L
+    private const val RINGING_DUPLICATE_WINDOW_MS = 15_000L
+
+    // The phone-state receiver keeps its goAsync() PendingResult open until the
+    // live event has been POSTed (or the short bounded attempt gives up). These
+    // timeouts keep that wait comfortably inside the ~10s broadcast budget.
+    private const val RECEIVER_FLUSH_CONNECT_TIMEOUT_MS = 2_000
+    private const val RECEIVER_FLUSH_READ_TIMEOUT_MS = 3_000
+    private const val RECEIVER_FLUSH_BUDGET_MS = 5_000L
+    private const val RECEIVER_FLUSH_LOCK_WAIT_MS = 500L
 
     private val stateWorker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "wacrm-device-call-state").apply { isDaemon = true }
@@ -68,6 +84,17 @@ object DeviceCallLiveReporter {
     private val flushWorker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "wacrm-device-call-flush").apply { isDaemon = true }
     }
+    private val flushLock = ReentrantLock()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val answerGuard = Any()
+    private val answerInFlightSessions = mutableSetOf<String>()
+    private val answerHandledSessions = mutableSetOf<String>()
+
+    data class AnswerOutcome(
+        val accepted: Boolean,
+        val alreadyHandled: Boolean = false,
+        val message: String? = null,
+    )
 
     private data class ReceiverSession(
         val sessionId: String,
@@ -168,10 +195,12 @@ object DeviceCallLiveReporter {
     // ------------------------------------------------------------------
 
     /**
-     * Handles one phone-state broadcast on the reporter worker and invokes
-     * [onFinished] exactly once when local session persistence/enqueue is
-     * complete (so a goAsync() PendingResult can finish well inside the
-     * BroadcastReceiver timeout, before any network flush).
+     * Handles one phone-state broadcast on the reporter worker. The event is
+     * persisted first and then flushed with a short bounded HTTP attempt before
+     * [onFinished] is invoked, so the receiver's goAsync() PendingResult stays
+     * alive while RINGING / IN_CALL / terminal reaches the web. Without this
+     * wait the process could be frozen or killed right after the local enqueue,
+     * delaying the update until the next broadcast (often the terminal IDLE).
      *
      * Returns false when reporting is disabled or the work could not be
      * scheduled, in which case the caller should finish immediately.
@@ -192,11 +221,35 @@ object DeviceCallLiveReporter {
         val phone = normalizeIncomingNumber(incomingNumber)
         return try {
             stateWorker.execute {
+                var flushed = false
                 try {
-                    processReceiverState(app, state, phone)
+                    try {
+                        processReceiverState(app, state, phone)
+                    } catch (_: Exception) {
+                        // A malformed state must never crash the receiver process.
+                    }
+                    val deadline = SystemClock.elapsedRealtime() + RECEIVER_FLUSH_BUDGET_MS
+                    flushed = flushPendingInternal(
+                        context = app,
+                        connectTimeoutMs = RECEIVER_FLUSH_CONNECT_TIMEOUT_MS,
+                        readTimeoutMs = RECEIVER_FLUSH_READ_TIMEOUT_MS,
+                        deadlineElapsedMs = deadline,
+                        lockWaitMs = RECEIVER_FLUSH_LOCK_WAIT_MS,
+                    )
                 } catch (_: Exception) {
-                    // A malformed state must never crash the receiver process.
+                    flushed = false
                 } finally {
+                    // If the bounded wait could not finish the flush (offline
+                    // or another flush in progress), keep retrying while this
+                    // process is still alive. Scheduled before releasing the
+                    // receiver so the attempt starts while the process still
+                    // has foreground broadcast priority.
+                    if (!flushed) {
+                        try {
+                            scheduleFlush(app)
+                        } catch (_: Exception) {
+                        }
+                    }
                     try {
                         onFinished()
                     } catch (_: Exception) {
@@ -234,9 +287,10 @@ object DeviceCallLiveReporter {
         now: Long,
     ) {
         val managed = loadValidManagedMarker(store, now)
-        val managerAlive = MobileSimCallManager.activeInstance != null
-        // The in-app manager owns its active session lifecycle.
-        if (managed != null && managerAlive) return
+        // Only an actually tracked in-app call owns the live session. A marker
+        // left behind while MainActivity is still alive (without a tracked
+        // call) must not suppress a genuine incoming call.
+        if (managed != null && isManagedSessionTracked(managed)) return
 
         val existing = loadReceiverSession(prefs)?.takeUnless { isStaleSession(it, now) }
         if (existing != null) {
@@ -245,7 +299,13 @@ object DeviceCallLiveReporter {
                 // not supersede the live session.
                 return
             }
-            if (existing.origin == ORIGIN_DEVICE_INCOMING) {
+            if (
+                existing.origin == ORIGIN_DEVICE_INCOMING &&
+                existing.lastStatus == STATUS_RINGING &&
+                now - existing.startedAt <= RINGING_DUPLICATE_WINDOW_MS
+            ) {
+                // Duplicate RINGING for the same ringing call (e.g. SIM slot
+                // updates): enrich the phone only, never open a second session.
                 if (!phone.isNullOrBlank() && existing.phone.isNullOrBlank()) {
                     val updated = existing.copy(phone = phone)
                     saveReceiverSession(prefs, updated)
@@ -254,15 +314,18 @@ object DeviceCallLiveReporter {
                         store,
                         updated.sessionId,
                         buildLivePayload(updated, STATUS_RINGING),
+                        scheduleAsyncFlush = false,
                     )
                 }
                 return
             }
+            // A stale non-active receiver session (for example an earlier call
+            // whose IDLE broadcast was missed) must not swallow this new call.
         }
 
-        // A leftover detached managed marker is stale when a new incoming call
-        // starts ringing (the app-managed call was outgoing).
-        if (managed != null && !managerAlive) {
+        // Any leftover managed marker that is not actively tracked is stale
+        // when a new incoming call starts ringing.
+        if (managed != null) {
             store.clearManagedDeviceCall(managed.sessionId)
         }
 
@@ -295,6 +358,7 @@ object DeviceCallLiveReporter {
             store,
             session.sessionId,
             buildLivePayload(session, STATUS_RINGING),
+            scheduleAsyncFlush = false,
         )
     }
 
@@ -306,22 +370,28 @@ object DeviceCallLiveReporter {
         now: Long,
     ) {
         val managed = loadValidManagedMarker(store, now)
-        val managerAlive = MobileSimCallManager.activeInstance != null
-        if (managed != null && managerAlive) return
+        if (managed != null && isManagedSessionTracked(managed)) return
+        var effectiveManaged: RemoteCallStore.ManagedDeviceCall? = managed
+        if (managed != null && MobileSimCallManager.activeInstance != null) {
+            // The manager process is alive but no longer tracks this marker:
+            // clear the stale marker so it cannot hijack a real call.
+            store.clearManagedDeviceCall(managed.sessionId)
+            effectiveManaged = null
+        }
 
         var session = loadReceiverSession(prefs)?.takeUnless { isStaleSession(it, now) }
-        if (session == null && managed != null && !managerAlive) {
+        if (session == null && effectiveManaged != null) {
             // Process restarted/detached while an app-managed call was active:
             // continue its session id from CallLog evidence on IDLE.
-            session = receiverSessionFromManaged(managed, now)
+            session = receiverSessionFromManaged(effectiveManaged, now)
         } else if (
             session != null &&
-            managed != null &&
-            session.sessionId != managed.sessionId &&
+            effectiveManaged != null &&
+            session.sessionId != effectiveManaged.sessionId &&
             session.origin != ORIGIN_MOBILE_APP
         ) {
             // A leftover managed marker must not hijack an independent call.
-            store.clearManagedDeviceCall(managed.sessionId)
+            store.clearManagedDeviceCall(effectiveManaged.sessionId)
         }
         if (session == null) {
             // Native dialer / outgoing call. The number is usually only
@@ -370,6 +440,7 @@ object DeviceCallLiveReporter {
             store,
             updated.sessionId,
             buildLivePayload(updated, liveStatus),
+            scheduleAsyncFlush = false,
         )
     }
 
@@ -380,39 +451,54 @@ object DeviceCallLiveReporter {
         now: Long,
     ) {
         val managed = loadValidManagedMarker(store, now)
-        val managerAlive = MobileSimCallManager.activeInstance != null
+        val managedTracked = managed != null && isManagedSessionTracked(managed)
+        var effectiveManaged: RemoteCallStore.ManagedDeviceCall? = managed
+        if (managed != null && MobileSimCallManager.activeInstance != null && !managedTracked) {
+            // Manager is alive but not tracking this marker: it is stale and
+            // must not block finalizing or clearing the receiver session.
+            store.clearManagedDeviceCall(managed.sessionId)
+            effectiveManaged = null
+        }
         var session = loadReceiverSession(prefs)?.takeUnless { isStaleSession(it, now) }
 
-        if (managed != null && managerAlive) {
+        if (effectiveManaged != null && managedTracked) {
             // The in-app manager finalizes its own session. Drop only a stray
             // receiver-side copy if one was created while the manager was
             // detached earlier in the same process.
             if (
                 session != null &&
-                (session.origin == ORIGIN_MOBILE_APP || session.sessionId == managed.sessionId)
+                (session.origin == ORIGIN_MOBILE_APP ||
+                    session.sessionId == effectiveManaged.sessionId)
             ) {
                 clearReceiverSession(prefs)
             }
             return
         }
 
-        if (session == null && managed != null) {
+        if (session == null && effectiveManaged != null) {
             // Detached managed call that ended before/without an OFFHOOK we saw.
-            session = receiverSessionFromManaged(managed, now)
+            session = receiverSessionFromManaged(effectiveManaged, now)
         }
         if (session == null) return
 
-        val matchesManaged = managed != null && managed.sessionId == session.sessionId
+        val matchesManaged =
+            effectiveManaged != null && effectiveManaged.sessionId == session.sessionId
         val endedSession = session.copy(endedAt = now)
         val row = queryCallLogWithRetry(app, endedSession, now)
         val payload = buildTerminalPayload(app, endedSession, row, now)
-        enqueuePayload(app, store, endedSession.sessionId, payload)
+        enqueuePayload(
+            app,
+            store,
+            endedSession.sessionId,
+            payload,
+            scheduleAsyncFlush = false,
+        )
         clearReceiverSession(prefs)
         if (matchesManaged || endedSession.origin == ORIGIN_MOBILE_APP) {
             store.clearManagedDeviceCall(endedSession.sessionId)
-        } else if (managed != null) {
+        } else if (effectiveManaged != null) {
             // Stale marker from an older managed call; never leave it behind.
-            store.clearManagedDeviceCall(managed.sessionId)
+            store.clearManagedDeviceCall(effectiveManaged.sessionId)
         }
     }
 
@@ -571,6 +657,311 @@ object DeviceCallLiveReporter {
     }
 
     // ------------------------------------------------------------------
+    // Web-requested incoming call answer (Android Telecom)
+    // ------------------------------------------------------------------
+
+    /**
+     * Answers a currently ringing incoming call once per session after the web
+     * requests it. The receiver session, native config and telephony state are
+     * validated before invoking TelecomManager.acceptRingingCall() on the main
+     * thread. A successful handoff is claimed persistently; local call state is
+     * never invented here — the normal phone-state broadcast reports OFFHOOK /
+     * IN_CALL back to the server.
+     */
+    fun answerRingingCall(
+        context: Context,
+        sessionId: String,
+        onResult: (AnswerOutcome) -> Unit,
+    ) {
+        val app = context.applicationContext
+        val cleanId = sessionId.trim()
+        if (cleanId.isEmpty()) {
+            deliverAnswer(
+                onResult,
+                AnswerOutcome(false, message = "A call session id is required."),
+            )
+            return
+        }
+        try {
+            stateWorker.execute {
+                try {
+                    val invalid = validateAnswerableSession(app, cleanId)
+                    if (invalid != null) {
+                        deliverAnswer(onResult, invalid)
+                        return@execute
+                    }
+                    val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    val alreadyClaimed = synchronized(answerGuard) {
+                        if (
+                            cleanId in answerHandledSessions ||
+                            cleanId in answerInFlightSessions ||
+                            prefs.getString(KEY_ANSWER_CLAIMED_SESSION, "") == cleanId
+                        ) {
+                            true
+                        } else {
+                            answerInFlightSessions.add(cleanId)
+                            false
+                        }
+                    }
+                    if (alreadyClaimed) {
+                        deliverAnswer(
+                            onResult,
+                            AnswerOutcome(
+                                accepted = true,
+                                alreadyHandled = true,
+                                message = "Answer was already requested for this call.",
+                            ),
+                        )
+                        return@execute
+                    }
+                    val posted = mainHandler.post {
+                        performTelecomAnswer(app, prefs, cleanId, onResult)
+                    }
+                    if (!posted) {
+                        releaseAnswerAttempt(cleanId)
+                        deliverAnswer(
+                            onResult,
+                            AnswerOutcome(
+                                false,
+                                message = "The answer request could not be handled.",
+                            ),
+                        )
+                    }
+                } catch (_: Exception) {
+                    releaseAnswerAttempt(cleanId)
+                    deliverAnswer(
+                        onResult,
+                        AnswerOutcome(
+                            false,
+                            message = "The answer request could not be handled.",
+                        ),
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            releaseAnswerAttempt(cleanId)
+            deliverAnswer(
+                onResult,
+                AnswerOutcome(false, message = "The answer request could not be handled."),
+            )
+        }
+    }
+
+    private fun validateAnswerableSession(app: Context, sessionId: String): AnswerOutcome? {
+        val config = RemoteCallRuntime.getStore(app).loadConfig()
+        if (!config.canReportDeviceCalls) {
+            return AnswerOutcome(
+                false,
+                message = "Remote calling is not enabled on this device.",
+            )
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return AnswerOutcome(
+                false,
+                message = "Answering calls from the web requires Android 8.0 or newer.",
+            )
+        }
+        if (!hasAnswerPermission(app)) {
+            return AnswerOutcome(
+                false,
+                message = "Phone call answering permission is not granted on this device.",
+            )
+        }
+        if (!hasReadPhoneStatePermission(app)) {
+            return AnswerOutcome(
+                false,
+                message = "Phone state permission is required to answer calls from the web.",
+            )
+        }
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val session = loadReceiverSession(prefs)?.takeUnless { isStaleSession(it, now) }
+            ?: return AnswerOutcome(
+                false,
+                message = "There is no active incoming call on this device.",
+            )
+        if (session.sessionId != sessionId) {
+            return AnswerOutcome(
+                false,
+                message = "This call session is no longer active on the device.",
+            )
+        }
+        if (
+            session.origin != ORIGIN_DEVICE_INCOMING ||
+            session.direction != "INCOMING" ||
+            !session.sawRinging ||
+            session.sawOffhook ||
+            session.lastStatus != STATUS_RINGING
+        ) {
+            return AnswerOutcome(
+                false,
+                message = "Only a ringing incoming call can be answered from the web.",
+            )
+        }
+        return null
+    }
+
+    private fun performTelecomAnswer(
+        app: Context,
+        prefs: SharedPreferences,
+        sessionId: String,
+        onResult: (AnswerOutcome) -> Unit,
+    ) {
+        try {
+            // Re-validate on the main thread so a call that ended or moved
+            // OFFHOOK between scheduling and invocation is never touched.
+            val invalid = validateAnswerableSession(app, sessionId)
+            if (invalid != null) {
+                releaseAnswerAttempt(sessionId)
+                deliverAnswer(onResult, invalid)
+                return
+            }
+            val persistedClaim =
+                prefs.getString(KEY_ANSWER_CLAIMED_SESSION, "") == sessionId
+            val inMemoryClaim = synchronized(answerGuard) {
+                sessionId in answerHandledSessions
+            }
+            if (persistedClaim || inMemoryClaim) {
+                finishAnswerAttempt(sessionId, accepted = true)
+                deliverAnswer(
+                    onResult,
+                    AnswerOutcome(
+                        accepted = true,
+                        alreadyHandled = true,
+                        message = "Answer was already requested for this call.",
+                    ),
+                )
+                return
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                releaseAnswerAttempt(sessionId)
+                deliverAnswer(
+                    onResult,
+                    AnswerOutcome(
+                        false,
+                        message = "Answering calls from the web requires Android 8.0 or newer.",
+                    ),
+                )
+                return
+            }
+            val telephony =
+                app.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            @Suppress("DEPRECATION")
+            val callState = try {
+                telephony?.callState
+            } catch (_: Exception) {
+                null
+            }
+            if (callState != TelephonyManager.CALL_STATE_RINGING) {
+                releaseAnswerAttempt(sessionId)
+                deliverAnswer(
+                    onResult,
+                    AnswerOutcome(
+                        false,
+                        message = "The phone is not currently ringing. Answer on the phone instead.",
+                    ),
+                )
+                return
+            }
+            val telecom = app.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            if (telecom == null) {
+                releaseAnswerAttempt(sessionId)
+                deliverAnswer(
+                    onResult,
+                    AnswerOutcome(
+                        false,
+                        message = "Android Telecom is unavailable on this device. Answer on the phone.",
+                    ),
+                )
+                return
+            }
+            telecom.acceptRingingCall()
+            // Persist the per-session claim only after Telecom accepted the
+            // handoff. No local OFFHOOK/IN_CALL state is fabricated.
+            try {
+                prefs.edit().putString(KEY_ANSWER_CLAIMED_SESSION, sessionId).commit()
+            } catch (_: Exception) {
+            }
+            finishAnswerAttempt(sessionId, accepted = true)
+            deliverAnswer(
+                onResult,
+                AnswerOutcome(
+                    accepted = true,
+                    message = "Answer handed to Android Telecom.",
+                ),
+            )
+        } catch (_: SecurityException) {
+            releaseAnswerAttempt(sessionId)
+            deliverAnswer(
+                onResult,
+                AnswerOutcome(
+                    false,
+                    message = "Android blocked answering this call. Answer on the phone.",
+                ),
+            )
+        } catch (_: Exception) {
+            releaseAnswerAttempt(sessionId)
+            deliverAnswer(
+                onResult,
+                AnswerOutcome(
+                    false,
+                    message = "The call could not be answered from the web. Answer on the phone.",
+                ),
+            )
+        }
+    }
+
+    private fun finishAnswerAttempt(sessionId: String, accepted: Boolean) {
+        synchronized(answerGuard) {
+            answerInFlightSessions.remove(sessionId)
+            if (accepted) answerHandledSessions.add(sessionId)
+        }
+    }
+
+    private fun releaseAnswerAttempt(sessionId: String) {
+        synchronized(answerGuard) {
+            answerInFlightSessions.remove(sessionId)
+        }
+    }
+
+    private fun deliverAnswer(
+        onResult: (AnswerOutcome) -> Unit,
+        outcome: AnswerOutcome,
+    ) {
+        val action = Runnable {
+            try {
+                onResult(outcome)
+            } catch (_: Exception) {
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
+    private fun hasAnswerPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return try {
+            context.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) ==
+                PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hasReadPhoneStatePermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return try {
+            context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) ==
+                PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Queue flushing
     // ------------------------------------------------------------------
 
@@ -597,41 +988,81 @@ object DeviceCallLiveReporter {
         }
     }
 
-    private fun flushPendingInternal(context: Context) {
-        val store = RemoteCallRuntime.getStore(context)
-        var config = store.loadConfig()
-        if (!config.canReportDeviceCalls) return
-        val events = store.listPendingDeviceCallEvents()
-        for (event in events) {
-            config = store.loadConfig()
-            if (!config.canReportDeviceCalls) return
-            val payload = try {
-                JSONObject(event.payload.toString())
-            } catch (_: Exception) {
-                store.removePendingDeviceCallEvent(event.sessionId, event.eventId)
-                continue
+    /**
+     * Drains the persistent event queue oldest-first.
+     *
+     * When [lockWaitMs] is set (receiver path) a concurrent flush is not waited
+     * on indefinitely: that other flush is already delivering the same queue,
+     * and the BroadcastReceiver must finish inside its timeout. A set
+     * [deadlineElapsedMs] bounds the number of queued events attempted within
+     * one receiver broadcast.
+     *
+     * Returns true when the queue was drained (or reporting is disabled),
+     * false when events remain pending (network error, deadline, lock busy).
+     */
+    private fun flushPendingInternal(
+        context: Context,
+        connectTimeoutMs: Int = 3_000,
+        readTimeoutMs: Int = 5_000,
+        deadlineElapsedMs: Long = Long.MAX_VALUE,
+        lockWaitMs: Long? = null,
+    ): Boolean {
+        var locked = false
+        try {
+            locked = if (lockWaitMs != null) {
+                flushLock.tryLock(lockWaitMs, TimeUnit.MILLISECONDS)
+            } else {
+                flushLock.lock()
+                true
             }
-            if (payload.optString("event_id", "").isBlank()) {
-                payload.put("event_id", event.eventId)
-            }
-            val response = RemoteCallApi.postDeviceCallEvent(config, payload)
-            val code = response.statusCode
-            when {
-                code in 200..299 -> {
-                    // Accepted, stale or already terminal: the server has
-                    // processed this exact event id, so it can leave the queue.
+            if (!locked) return false
+            val store = RemoteCallRuntime.getStore(context)
+            var config = store.loadConfig()
+            if (!config.canReportDeviceCalls) return true
+            val events = store.listPendingDeviceCallEvents()
+            for (event in events) {
+                if (SystemClock.elapsedRealtime() >= deadlineElapsedMs) return false
+                config = store.loadConfig()
+                if (!config.canReportDeviceCalls) return true
+                val payload = try {
+                    JSONObject(event.payload.toString())
+                } catch (_: Exception) {
                     store.removePendingDeviceCallEvent(event.sessionId, event.eventId)
+                    continue
                 }
-                code in 400..499 && code != 401 && code != 408 && code != 429 -> {
-                    // Non-retryable rejection (revoked device, session id
-                    // collision, validation). Drop only this exact event.
-                    store.removePendingDeviceCallEvent(event.sessionId, event.eventId)
+                if (payload.optString("event_id", "").isBlank()) {
+                    payload.put("event_id", event.eventId)
                 }
-                else -> {
-                    // 0/network, 401, 408, 429 and 5xx stay queued for retry.
-                    break
+                val response = RemoteCallApi.postDeviceCallEvent(
+                    config = config,
+                    payload = payload,
+                    connectTimeoutMs = connectTimeoutMs,
+                    readTimeoutMs = readTimeoutMs,
+                )
+                val code = response.statusCode
+                when {
+                    code in 200..299 -> {
+                        // Accepted, stale or already terminal: the server has
+                        // processed this exact event id, so it can leave the queue.
+                        store.removePendingDeviceCallEvent(event.sessionId, event.eventId)
+                    }
+                    code in 400..499 && code != 401 && code != 408 && code != 429 -> {
+                        // Non-retryable rejection (revoked device, session id
+                        // collision, validation). Drop only this exact event.
+                        store.removePendingDeviceCallEvent(event.sessionId, event.eventId)
+                    }
+                    else -> {
+                        // 0/network, 401, 408, 429 and 5xx stay queued for retry.
+                        return false
+                    }
                 }
             }
+            return true
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        } finally {
+            if (locked) flushLock.unlock()
         }
     }
 
@@ -640,12 +1071,25 @@ object DeviceCallLiveReporter {
         store: RemoteCallStore,
         sessionId: String,
         payload: JSONObject,
+        scheduleAsyncFlush: Boolean = true,
     ) {
         val eventId = payload.optString("event_id", "").trim()
         if (eventId.isEmpty()) return
         payload.put("session_id", sessionId)
         store.putPendingDeviceCallEvent(sessionId, eventId, payload)
-        scheduleFlush(app)
+        if (scheduleAsyncFlush) scheduleFlush(app)
+    }
+
+    /**
+     * True only when the marker belongs to the in-app call the current
+     * [MobileSimCallManager] instance is actually tracking. A live manager
+     * instance alone is not enough: MainActivity can stay alive in the
+     * background with no active call while a stale marker remains on disk.
+     */
+    private fun isManagedSessionTracked(managed: RemoteCallStore.ManagedDeviceCall): Boolean {
+        if (managed.sessionId.isBlank()) return false
+        val manager = MobileSimCallManager.activeInstance ?: return false
+        return manager.isTrackingManagedCall(managed.sessionId)
     }
 
     // ------------------------------------------------------------------

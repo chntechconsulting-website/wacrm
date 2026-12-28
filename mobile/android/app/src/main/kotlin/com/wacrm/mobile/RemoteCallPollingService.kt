@@ -202,6 +202,18 @@ class RemoteCallPollingService : Service() {
                 )
             } catch (_: Exception) {
             }
+            val deviceCallActions = json.optJSONArray("device_call_actions")
+            if (deviceCallActions != null) {
+                for (index in 0 until deviceCallActions.length()) {
+                    if (!isRunning) break
+                    val action = deviceCallActions.optJSONObject(index) ?: continue
+                    try {
+                        RemoteCallRuntime.handlePolledDeviceCallAction(app, action)
+                    } catch (_: Exception) {
+                        // A malformed action must never crash the poll loop.
+                    }
+                }
+            }
             if (pending == null) return
             for (index in 0 until pending.length()) {
                 if (!isRunning) break

@@ -37,4 +37,52 @@ void main() {
       expect(byPhone.customerNumber, '2222222222');
     });
   });
+
+  group('CallLogModel SIM identity recovery', () {
+    test('infers the subscription id from a subId token', () {
+      final call = CallLogModel.fromJson(<String, dynamic>{
+        'id': 4,
+        'customer_number': '+919999999999',
+        'sim_account_id': 'subId:7',
+      });
+
+      expect(call.simSubscriptionId, isNull);
+      expect(call.effectiveSimSubscriptionId, 7);
+      expect(call.effectiveSimAccountId, 'subId:7');
+    });
+
+    test('reconstructs the subId token from an explicit subscription id', () {
+      final call = CallLogModel.fromJson(<String, dynamic>{
+        'id': 5,
+        'customer_number': '+919999999999',
+        'sim_subscription_id': 3,
+      });
+
+      expect(call.effectiveSimSubscriptionId, 3);
+      expect(call.effectiveSimAccountId, 'subId:3');
+    });
+
+    test('keeps non-subscription SIM tokens without guessing an id', () {
+      final call = CallLogModel.fromJson(<String, dynamic>{
+        'id': 6,
+        'customer_number': '+919999999999',
+        'sim_account_id': 'phoneAccount:account-2',
+      });
+
+      expect(call.effectiveSimSubscriptionId, isNull);
+      expect(call.effectiveSimAccountId, 'phoneAccount:account-2');
+    });
+
+    test('prefers the explicit account token and subscription id', () {
+      final call = CallLogModel.fromJson(<String, dynamic>{
+        'id': 7,
+        'customer_number': '+919999999999',
+        'sim_account_id': 'phoneAccount:account-2',
+        'sim_subscription_id': 4,
+      });
+
+      expect(call.effectiveSimSubscriptionId, 4);
+      expect(call.effectiveSimAccountId, 'phoneAccount:account-2');
+    });
+  });
 }

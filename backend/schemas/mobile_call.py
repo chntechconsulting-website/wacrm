@@ -186,11 +186,22 @@ class MobileCallDeviceCallbackResponse(BaseModel):
     expires_in_seconds: Optional[int] = None
 
 
+class MobileDeviceCallActionOut(BaseModel):
+    """Pending phone-side action returned on heartbeat (polling delivery)."""
+
+    session_id: str
+    action: str = "ANSWER"
+    requested_at: Optional[datetime] = None
+
+
 class MobileCallHeartbeatOut(BaseModel):
     accepted: bool
     device: MobileDeviceOut
     pending_requests: List[MobileCallRequestOut] = Field(default_factory=list)
     active_request: Optional[MobileCallRequestOut] = None
+    device_call_actions: List[MobileDeviceCallActionOut] = Field(
+        default_factory=list
+    )
     server_time: datetime
 
 
@@ -394,6 +405,15 @@ class MobileDeviceCallOut(BaseModel):
     can_cancel: bool = False
     can_end_call: bool = False
     end_requested: bool = False
+    can_answer_call: bool = False
+    answer_requested: bool = False
+    answer_requested_at: Optional[datetime] = None
+
+
+class MobileDeviceCallAnswerResponse(BaseModel):
+    call: MobileDeviceCallOut
+    answer_command_dispatched: bool = False
+    message: str
 
 
 class MobileDeviceCallEventResponse(BaseModel):

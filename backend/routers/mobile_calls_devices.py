@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from config import settings
 from database import get_db
 from models.employee import Employee
-from models.mobile_call import MobileCallRequest, MobileDevice
+from models.mobile_call import MobileCallRequest, MobileDevice, MobileDeviceCall
 from models.office_sim import OfficeSimMapping
 from models.user import User
 from routers.office_sim import get_office_sim_mapping
@@ -36,9 +36,12 @@ from services.mobile_call_flow import (
     validate_customer_phone,
 )
 from services.mobile_call_service import (
+    DEVICE_ORIGIN_INCOMING,
+    DEVICE_STATUS_RINGING,
     DIAL_ACTIVE_STATUSES,
     PRE_DIAL_STATUSES,
     expire_due_requests,
+    expire_stale_device_calls,
     revoke_devices,
     safe_json_dumps,
     serialize_device,
@@ -318,6 +321,7 @@ def heartbeat_mobile_device(
     db.refresh(device)
 
     expire_due_requests(db, employee_id=employee.id, now=now)
+    expire_stale_device_calls(db, employee_id=employee.id, now=now)
     pending = (
         db.query(MobileCallRequest)
         .filter(
@@ -339,11 +343,31 @@ def heartbeat_mobile_device(
         .order_by(MobileCallRequest.updated_at.desc(), MobileCallRequest.id.desc())
         .first()
     )
+    pending_device_actions = (
+        db.query(MobileDeviceCall)
+        .filter(
+            MobileDeviceCall.employee_id == employee.id,
+            MobileDeviceCall.device_id == device.device_id,
+            MobileDeviceCall.origin == DEVICE_ORIGIN_INCOMING,
+            MobileDeviceCall.status == DEVICE_STATUS_RINGING,
+            MobileDeviceCall.answer_requested_at.isnot(None),
+        )
+        .order_by(MobileDeviceCall.answer_requested_at.asc(), MobileDeviceCall.id.asc())
+        .all()
+    )
     return {
         "accepted": True,
         "device": _serialize(device, sender),
         "pending_requests": [serialize_request(r) for r in pending],
         "active_request": serialize_request(active) if active else None,
+        "device_call_actions": [
+            {
+                "session_id": row.session_id,
+                "action": "ANSWER",
+                "requested_at": row.answer_requested_at,
+            }
+            for row in pending_device_actions
+        ],
         "server_time": now,
     }
 

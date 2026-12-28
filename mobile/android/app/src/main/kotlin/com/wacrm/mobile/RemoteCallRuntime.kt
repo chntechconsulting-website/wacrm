@@ -199,12 +199,40 @@ object RemoteCallRuntime {
         val data = rawData.toMutableMap()
         val type = data["type"].orEmpty().trim().uppercase()
         val requestId = data["request_id"].orEmpty().trim()
+        val sessionId = data["session_id"].orEmpty().trim()
         when (type) {
             "MOBILE_CALL_REQUEST" -> handleIncomingRequest(app, sto, requestId, data)
             "MOBILE_CALL_CANCEL" -> handleCancelHint(app, sto, requestId)
             "MOBILE_CALL_END" -> handleEndRequest(app, requestId)
+            "MOBILE_DEVICE_CALL_ANSWER" -> handleDeviceCallAnswer(app, sessionId)
             else -> Unit
         }
+    }
+
+    /**
+     * Answers a ringing incoming device-originated call when the web requests
+     * it through FCM or the polling heartbeat `device_call_actions` list.
+     * [DeviceCallLiveReporter] validates the receiver session and telephony
+     * state and claims the session only after Telecom accepted the handoff.
+     */
+    fun handleDeviceCallAnswer(context: Context, sessionId: String) {
+        val cleanId = sessionId.trim()
+        if (cleanId.isEmpty()) return
+        init(context)
+        DeviceCallLiveReporter.answerRingingCall(
+            context.applicationContext,
+            cleanId,
+        ) { _ ->
+            // The normal phone-state broadcast reports OFFHOOK/IN_CALL.
+        }
+    }
+
+    fun handlePolledDeviceCallAction(context: Context, action: JSONObject) {
+        val type = action.optString("action").trim().uppercase()
+        if (type != "ANSWER") return
+        val sessionId = action.optString("session_id").trim()
+        if (sessionId.isEmpty()) return
+        handleDeviceCallAnswer(context, sessionId)
     }
 
     /**

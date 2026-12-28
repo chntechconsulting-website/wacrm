@@ -11,6 +11,7 @@ import '../../../core/services/mobile_sim_call_service.dart';
 import '../../../core/services/office_sim_service.dart';
 import '../../../core/services/pending_recording_upload_queue.dart';
 import '../../../core/services/recording_upload_service.dart';
+import '../../../core/utils/backend_datetime.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../../core/widgets/empty_state.dart';
 import '../../../core/widgets/error_view.dart';
@@ -36,6 +37,10 @@ class _CallLogsScreenState extends State<CallLogsScreen>
     with WidgetsBindingObserver {
   bool _handlingSharedRecording = false;
   bool _processingRecordings = false;
+  bool _recordingSetupBusy = false;
+  bool _recordingSetupPrompted = false;
+  bool _refreshingRecordingCapability = false;
+  RecordingCapability? _recordingCapability;
   MobileSimPermissionStatus? _permissionStatus;
   bool _permissionBusy = false;
 
@@ -51,6 +56,8 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       await context.read<CallsProvider>().fetchCalls();
       if (!mounted) return;
       await _processPendingRecordings();
+      if (!mounted) return;
+      await _refreshRecordingSetup(offerSetup: true);
       if (mounted) _maybeHandleSharedRecording();
     });
   }
@@ -124,16 +131,28 @@ class _CallLogsScreenState extends State<CallLogsScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _refreshCallLogPermission();
-      _processPendingRecordings();
+      _handleRecordingResume();
       _maybeHandleSharedRecording();
     }
+  }
+
+  Future<void> _handleRecordingResume() async {
+    await _processPendingRecordings();
+    if (!mounted) return;
+    await _refreshRecordingSetup(offerSetup: true);
   }
 
   /// Re-queues recent PENDING_SYNC/UPLOAD_FAILED calls (including rows synced
   /// by an older app version) and processes due recording tasks. The queue is
   /// durable, so a call whose dialer has not written its file yet stays here
   /// until WorkManager or the next foreground pass can retry it.
-  Future<void> _processPendingRecordings({bool forceRetry = false}) async {
+  ///
+  /// [repair] is only set by explicit folder (re)authorization: it widens the
+  /// scan and reactivates terminal tasks for this manual repair pass.
+  Future<void> _processPendingRecordings({
+    bool forceRetry = false,
+    bool repair = false,
+  }) async {
     if (_processingRecordings || !mounted) return;
     _processingRecordings = true;
     try {
@@ -142,11 +161,21 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       await RecordingUploadService.enqueueFromCalls(
         provider.calls,
         employeeKey: employeeKey,
+        includeUnavailable: repair,
+        includeVerificationFailed: repair,
+        pendingMaxAge: repair
+            ? RecordingUploadService.manualRepairMaxAge
+            : const Duration(hours: 24),
+        failedMaxAge: repair
+            ? RecordingUploadService.manualRepairMaxAge
+            : const Duration(days: 7),
+        reactivateQueueEntries: repair,
       );
       final result = await RecordingUploadService.processQueue(
         employeeKey: employeeKey,
         callsProvider: provider,
         forceRetry: forceRetry,
+        reactivateTerminal: repair,
       );
       if (result.uploaded > 0 && mounted) {
         await provider.fetchCalls(showLoading: false);
@@ -158,6 +187,91 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       // The durable queue keeps the task for the next pass.
     } finally {
       _processingRecordings = false;
+    }
+  }
+
+  int _pendingMobileRecordingCount(List<CallLogModel> calls) {
+    return calls.where((call) {
+      if (!call.isMobile) return false;
+      return call.recordingSyncStatus == RecordingSyncStatus.pendingSync ||
+          call.recordingSyncStatus == RecordingSyncStatus.uploadFailed;
+    }).length;
+  }
+
+  bool _needsRecordingFolderSetup(RecordingCapability capability) {
+    if (capability.googlePhoneStorageRestricted) return false;
+    if (capability.recordingsFolderNeedsReselection) return true;
+    return !capability.recordingsFolderConfigured &&
+        (!capability.audioPermission ||
+            capability.mediaStoreRecordingCount == 0);
+  }
+
+  Future<void> _refreshRecordingSetup({bool offerSetup = false}) async {
+    if (_refreshingRecordingCapability || !mounted) return;
+    _refreshingRecordingCapability = true;
+    try {
+      final capability = await MobileCallRecordingManager.capability();
+      if (!mounted) return;
+      setState(() => _recordingCapability = capability);
+      if (offerSetup) await _maybeOfferRecordingSetup(capability);
+    } catch (_) {
+      // The normal recording controls remain available if diagnostics fail.
+    } finally {
+      _refreshingRecordingCapability = false;
+    }
+  }
+
+  Future<void> _maybeOfferRecordingSetup(RecordingCapability capability) async {
+    if (_recordingSetupPrompted || !mounted) return;
+    final calls = context.read<CallsProvider>().calls;
+    final pending = _pendingMobileRecordingCount(calls);
+    if (pending == 0 || !_needsRecordingFolderSetup(capability)) return;
+
+    _recordingSetupPrompted = true;
+    final chooseFolder = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text(
+          'Enable automatic call recordings',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        content: Text(
+          capability.recordingsFolderNeedsReselection
+              ? 'Android revoked access to the recordings folder. Choose the '
+                    'folder again once to sync $pending pending call'
+                    '${pending == 1 ? '' : 's'} automatically. WACRM never '
+                    'records calls itself.'
+              : 'WACRM uploads call recordings created by this phone\'s '
+                    'dialer. Android requires one-time access to the folder '
+                    'where recordings are saved. Choose that folder once to '
+                    'sync $pending pending call'
+                    '${pending == 1 ? '' : 's'} automatically. WACRM never '
+                    'records calls itself.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Later'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Choose folder'),
+          ),
+        ],
+      ),
+    );
+    if (chooseFolder == true && mounted) {
+      await _openRecordingFolderSetup();
+    }
+  }
+
+  Future<void> _openRecordingFolderSetup() async {
+    if (_recordingSetupBusy || !mounted) return;
+    setState(() => _recordingSetupBusy = true);
+    try {
+      await _chooseRecordingsFolder();
+    } finally {
+      if (mounted) setState(() => _recordingSetupBusy = false);
     }
   }
 
@@ -317,8 +431,8 @@ class _CallLogsScreenState extends State<CallLogsScreen>
         durationSeconds: selectedCall.durationSeconds,
         direction: selectedCall.callType,
         nativeReference: selectedCall.nativeCallReference,
-        simAccountId: selectedCall.simAccountId,
-        simSubscriptionId: selectedCall.simSubscriptionId,
+        simAccountId: selectedCall.effectiveSimAccountId,
+        simSubscriptionId: selectedCall.effectiveSimSubscriptionId,
       );
       if (!mounted) return;
       final uploaded =
@@ -354,8 +468,8 @@ class _CallLogsScreenState extends State<CallLogsScreen>
           mapping.isVerified &&
           OfficeSimService.callMatches(
             mapping,
-            simAccountId: call.simAccountId,
-            subscriptionId: call.simSubscriptionId,
+            simAccountId: call.effectiveSimAccountId,
+            subscriptionId: call.effectiveSimSubscriptionId,
           );
       if (!allowed) {
         if (!mounted) return;
@@ -411,7 +525,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                   ),
                 ),
               if (capability.audioPermission ||
-                  capability.recordingsFolderConfigured)
+                  capability.recordingsFolderAccessible)
                 ListTile(
                   leading: const Icon(Icons.manage_search_rounded),
                   title: const Text('Find on this device'),
@@ -420,12 +534,12 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                         ? 'Only files already exported to shared storage or the '
                               'selected folder can be found. Google Phone private '
                               'recordings are not searchable.'
-                        : capability.recordingsFolderConfigured &&
+                        : capability.recordingsFolderAccessible &&
                               capability.audioPermission
                         ? 'Search Android media storage and '
                               '${capability.recordingsFolderName ?? 'your recordings folder'}. '
                               'Only an exact match is attached.'
-                        : capability.recordingsFolderConfigured
+                        : capability.recordingsFolderAccessible
                         ? 'Search ${capability.recordingsFolderName ?? 'your recordings folder'} '
                               'for this call. Only an exact match is attached.'
                         : capability.mediaStoreRecordingCount > 0
@@ -446,6 +560,18 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                   ),
                   onTap: () => Navigator.pop(ctx, 'file'),
                 )
+              else if (capability.recordingsFolderNeedsReselection)
+                ListTile(
+                  leading: const Icon(Icons.folder_off_rounded),
+                  title: const Text('Re-authorize recordings folder'),
+                  subtitle: Text(
+                    capability.recordingsFolderError ??
+                        'Access to '
+                            '${capability.recordingsFolderName ?? 'the recordings folder'} '
+                            'was revoked or is no longer valid. Choose it again once.',
+                  ),
+                  onTap: () => Navigator.pop(ctx, 'folder'),
+                )
               else
                 ListTile(
                   leading: const Icon(Icons.lock_open_rounded),
@@ -459,12 +585,18 @@ class _CallLogsScreenState extends State<CallLogsScreen>
               ListTile(
                 leading: const Icon(Icons.folder_special_rounded),
                 title: Text(
-                  capability.recordingsFolderConfigured
+                  capability.recordingsFolderNeedsReselection
+                      ? 'Re-authorize recordings folder'
+                      : capability.recordingsFolderConfigured
                       ? 'Change recordings folder'
                       : 'Choose recordings folder',
                 ),
                 subtitle: Text(
-                  capability.recordingsFolderConfigured
+                  capability.recordingsFolderNeedsReselection
+                      ? 'Folder access needs re-authorization: '
+                            '${capability.recordingsFolderName ?? 'selected folder'}. '
+                            'Choose it again once.'
+                      : capability.recordingsFolderConfigured
                       ? 'Current: ${capability.recordingsFolderName ?? 'selected folder'}'
                       : 'For phones that save recordings outside Android media storage.',
                 ),
@@ -485,7 +617,11 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                       ? 'Google Phone recordings must be shared from Google '
                             'Phone or chosen with the file picker. WACRM never '
                             'records calls itself.'
-                      : capability.recordingsFolderConfigured
+                      : capability.recordingsFolderNeedsReselection
+                      ? 'The selected folder is no longer accessible. Choose '
+                            'it again once to restore automatic uploads; WACRM '
+                            'never records calls itself.'
+                      : capability.recordingsFolderAccessible
                       ? 'WACRM scans the selected folder for exact matches. '
                             'It never records calls itself.'
                       : capability.mediaStoreRecordingCount == 0 &&
@@ -569,9 +705,10 @@ class _CallLogsScreenState extends State<CallLogsScreen>
           durationSeconds: call.durationSeconds,
           direction: call.callType,
           nativeReference: call.nativeCallReference,
-          simAccountId: call.simAccountId,
-          simSubscriptionId: call.simSubscriptionId,
+          simAccountId: call.effectiveSimAccountId,
+          simSubscriptionId: call.effectiveSimSubscriptionId,
           source: 'MANUAL',
+          reactivateTerminal: true,
         );
         await AutomaticCallSyncService.scheduleOneOffSync();
         if (!mounted) return;
@@ -612,8 +749,8 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       recording: recording,
       direction: call.callType,
       nativeReference: call.nativeCallReference,
-      simAccountId: call.simAccountId,
-      simSubscriptionId: call.simSubscriptionId,
+      simAccountId: call.effectiveSimAccountId,
+      simSubscriptionId: call.effectiveSimSubscriptionId,
     );
     if (!mounted) return;
     final uploaded =
@@ -640,13 +777,24 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Recordings folder set to ${result.folderName}. WACRM will search '
-            'it automatically for new calls.',
+            result.persisted
+                ? 'Recordings folder set to ${result.folderName}. WACRM will '
+                      'search it automatically for new calls.'
+                : 'Recordings folder set to ${result.folderName} for this '
+                      'session only. Android did not persist access; choose the '
+                      'folder again if access is lost after restarting.',
           ),
-          backgroundColor: const Color(0xFF10B981),
+          backgroundColor: result.persisted
+              ? const Color(0xFF10B981)
+              : const Color(0xFFB45309),
         ),
       );
       await AutomaticCallSyncService.scheduleOneOffSync();
+      // Re-authorizing the folder should immediately retry pending calls
+      // (including older unavailable/failed calls) instead of waiting for
+      // their previous backoff window.
+      await _processPendingRecordings(forceRetry: true, repair: true);
+      if (mounted) await _refreshRecordingSetup();
       return true;
     }
     if (!result.cancelled) {
@@ -681,12 +829,11 @@ class _CallLogsScreenState extends State<CallLogsScreen>
 
   DateTime? _startedAtFor(CallLogModel call) {
     final raw = call.startedAt ?? call.createdAt;
-    return raw == null ? null : DateTime.tryParse(raw)?.toUtc();
+    return parseBackendDateTime(raw);
   }
 
   DateTime? _endedAtFor(CallLogModel call) {
-    final raw = call.endedAt;
-    return raw == null ? null : DateTime.tryParse(raw)?.toUtc();
+    return parseBackendDateTime(call.endedAt);
   }
 
   ImportedCallRecording _importedFromPicked(PickedRecording picked) {
@@ -799,6 +946,29 @@ class _CallLogsScreenState extends State<CallLogsScreen>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _compatibilityBanner(compatibility),
+              if (capability.recordingsFolderNeedsReselection)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.warningLight,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Recordings folder access needs re-authorization. '
+                    '${capability.recordingsFolderError ?? 'Choose the folder again once.'}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.warning,
+                    ),
+                  ),
+                ),
               _capabilityRow('Device', capability.platformLabel),
               _capabilityRow(
                 'Android',
@@ -828,6 +998,28 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                 capability.recordingsFolderConfigured
                     ? (capability.recordingsFolderName ?? 'Selected')
                     : 'Not selected',
+              ),
+              _capabilityRow(
+                'Folder permission',
+                capability.recordingsFolderPermissionLabel,
+              ),
+              if ((capability.recordingsFolderError ?? '').trim().isNotEmpty)
+                _capabilityRow(
+                  'Folder error',
+                  capability.recordingsFolderError!.trim(),
+                ),
+              _capabilityRow(
+                'Battery optimization',
+                capability.batteryOptimizationStatusLabel,
+              ),
+              if (capability.backgroundRestrictionGuidance.trim().isNotEmpty)
+                _capabilityRow(
+                  'Background limits',
+                  capability.backgroundRestrictionGuidance,
+                ),
+              _capabilityRow(
+                'Last background sync',
+                capability.lastBackgroundSyncLabel,
               ),
               _capabilityRow(
                 'Media folders',
@@ -862,7 +1054,9 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                     },
                     icon: const Icon(Icons.folder_special_rounded, size: 18),
                     label: Text(
-                      capability.recordingsFolderConfigured
+                      capability.recordingsFolderNeedsReselection
+                          ? 'Re-authorize folder'
+                          : capability.recordingsFolderConfigured
                           ? 'Change folder'
                           : 'Choose folder',
                     ),
@@ -876,6 +1070,15 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                       },
                       icon: const Icon(Icons.folder_off_rounded, size: 18),
                       label: const Text('Remove'),
+                    ),
+                  if (!capability.batteryOptimizationIgnored)
+                    TextButton.icon(
+                      onPressed: () async {
+                        Navigator.pop(ctx);
+                        await MobileSimCallService.openBatteryOptimizationSettings();
+                      },
+                      icon: const Icon(Icons.battery_alert_rounded, size: 18),
+                      label: const Text('Battery settings'),
                     ),
                 ],
               ),
@@ -912,6 +1115,21 @@ class _CallLogsScreenState extends State<CallLogsScreen>
                 'googlePhoneStorageRestricted=${capability.googlePhoneStorageRestricted}',
                 'audioPermission=${capability.audioPermission}',
                 'recordingsFolder=${capability.recordingsFolderConfigured ? (capability.recordingsFolderName ?? "selected") : "none"}',
+                'folderPermissionState=${capability.recordingsFolderPermissionState}',
+                'folderPersisted=${capability.recordingsFolderPersisted}',
+                'folderAccessible=${capability.recordingsFolderAccessible}',
+                'folderNeedsReselection=${capability.recordingsFolderNeedsReselection}',
+                'folderError=${capability.recordingsFolderError ?? ""}',
+                'folderSelectedAt=${capability.recordingsFolderSelectedAt}',
+                'batteryOptimizationIgnored=${capability.batteryOptimizationIgnored}',
+                'backgroundGuidance=${capability.backgroundRestrictionGuidance}',
+                'lastBackgroundSyncAt=${capability.lastBackgroundSyncAt}',
+                'lastBackgroundSyncSuccess=${capability.lastBackgroundSyncSuccess}',
+                'lastBackgroundSyncRetry=${capability.lastBackgroundSyncRetry}',
+                'lastBackgroundSyncError=${capability.lastBackgroundSyncError ?? ""}',
+                'lastBackgroundSyncSynced=${capability.lastBackgroundSyncSynced}',
+                'lastBackgroundSyncRecordingsPending=${capability.lastBackgroundSyncRecordingsPending}',
+                'lastBackgroundSyncFolderState=${capability.lastBackgroundSyncFolderState ?? ""}',
                 'capability=${capability.recordingCapability}',
                 'compatibility=${compatibility.code}',
                 'compatibilityLabel=${compatibility.label}',
@@ -967,6 +1185,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
         ],
       ),
     );
+    if (mounted) await _refreshRecordingSetup();
   }
 
   Widget _compatibilityBanner(RecordingCompatibilityStatus status) {
@@ -1248,6 +1467,85 @@ class _CallLogsScreenState extends State<CallLogsScreen>
     );
   }
 
+  Widget _recordingSetupBanner(int pending) {
+    final capability = _recordingCapability;
+    if (capability == null ||
+        pending <= 0 ||
+        capability.googlePhoneStorageRestricted) {
+      return const SizedBox.shrink();
+    }
+    final needsFolder = _needsRecordingFolderSetup(capability);
+    final batteryRestricted = !capability.batteryOptimizationIgnored;
+    if (!needsFolder && !batteryRestricted) return const SizedBox.shrink();
+
+    final callsLabel = pending == 1
+        ? '1 pending call'
+        : '$pending pending calls';
+    final message = needsFolder
+        ? capability.recordingsFolderNeedsReselection
+              ? 'Recordings folder access expired. Re-authorize it once to '
+                    'sync $callsLabel automatically.'
+              : 'Automatic recording needs one-time folder access. Choose the '
+                    'folder where this phone saves call recordings to sync '
+                    '$callsLabel.'
+        : 'Battery optimization is on and may delay automatic uploads for '
+              '$callsLabel.';
+    final actionLabel = needsFolder
+        ? capability.recordingsFolderNeedsReselection
+              ? 'Re-authorize'
+              : 'Choose folder'
+        : 'Battery settings';
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.warningLight,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            needsFolder
+                ? Icons.folder_special_rounded
+                : Icons.battery_alert_rounded,
+            color: AppColors.warning,
+            size: 20,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                fontSize: 12,
+                height: 1.35,
+                color: AppColors.textMain,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _recordingSetupBusy && needsFolder
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : TextButton(
+                  onPressed: () async {
+                    if (needsFolder) {
+                      await _openRecordingFolderSetup();
+                    } else {
+                      await MobileSimCallService.openBatteryOptimizationSettings();
+                      if (mounted) await _refreshRecordingSetup();
+                    }
+                  },
+                  child: Text(actionLabel),
+                ),
+        ],
+      ),
+    );
+  }
+
   Widget _callLogPermissionBanner() {
     final status = _permissionStatus;
     if (status == null || status.readCallLog) return const SizedBox.shrink();
@@ -1294,6 +1592,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
   Widget build(BuildContext context) {
     final provider = context.watch<CallsProvider>();
     final calls = provider.calls;
+    final pendingRecordingCount = _pendingMobileRecordingCount(calls);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -1318,6 +1617,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
             onPressed: () {
               _refreshCallLogPermission();
               provider.fetchCalls();
+              _refreshRecordingSetup(offerSetup: true);
             },
           ),
         ],
@@ -1335,6 +1635,7 @@ class _CallLogsScreenState extends State<CallLogsScreen>
       body: Column(
         children: [
           _callLogPermissionBanner(),
+          _recordingSetupBanner(pendingRecordingCount),
           Expanded(
             child: provider.isLoading && calls.isEmpty
                 ? const LoadingIndicator(message: 'Loading call records...')

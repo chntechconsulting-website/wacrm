@@ -2115,6 +2115,16 @@ class MobileRemoteCallTestCase(unittest.TestCase):
             messages.append((uid, msg))
         return messages
 
+    def _answer_device_call(self, session_id="dev-session-1"):
+        return self.client.post(
+            f"/api/mobile-calls/device-calls/{session_id}/answer"
+        )
+
+    def _device_heartbeat(self, device_id="device-admin-1", **overrides):
+        body = {"device_id": device_id}
+        body.update(overrides)
+        return self.client.post("/api/mobile-calls/devices/heartbeat", json=body)
+
     def test_device_call_lifecycle_reports_live_and_never_writes_call_log(self):
         self._register_device()
         before_call_logs = self.db.query(CallLog).count()
@@ -2479,6 +2489,404 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         self.assertEqual(admin_active.status_code, 200, admin_active.text)
         self.assertEqual(admin_active.json()["calls"], [])
 
+    def test_device_call_answer_dispatches_fcm_marks_requested_and_is_idempotent(self):
+        self._register_device(
+            capabilities={
+                "can_answer_call": True,
+                "web_answer_call": True,
+            }
+        )
+        before_call_logs = self.db.query(CallLog).count()
+        before_audit = self.db.query(AuditLog).count()
+        ringing = self._device_event(session_id="dev-answer-fcm")
+        self.assertEqual(ringing.status_code, 200, ringing.text)
+        call = ringing.json()["call"]
+        self.assertTrue(call["can_answer_call"])
+        self.assertFalse(call["answer_requested"])
+        self.assertIsNone(call["answer_requested_at"])
+
+        answered = self._answer_device_call("dev-answer-fcm")
+        self.assertEqual(answered.status_code, 200, answered.text)
+        data = answered.json()
+        self.assertTrue(data["answer_command_dispatched"])
+        self.assertEqual(data["call"]["status"], "RINGING")
+        self.assertTrue(data["call"]["answer_requested"])
+        self.assertIsNotNone(data["call"]["answer_requested_at"])
+        self.assertEqual(len(self.fake_fcm.sent), 1)
+        sent = self.fake_fcm.sent[0]
+        self.assertEqual(sent["token"], "fcm-token-device-admin-1")
+        self.assertEqual(
+            sent["data"],
+            {
+                "type": "MOBILE_DEVICE_CALL_ANSWER",
+                "session_id": "dev-answer-fcm",
+            },
+        )
+        self.assertEqual(sent["ttl_seconds"], 30)
+        self.assertEqual(sent["priority"], "HIGH")
+
+        # The endpoint never invents an answered/connected state and never
+        # creates CRM call-log history.
+        row = self._device_call_row("dev-answer-fcm")
+        self.assertEqual(row.status, "RINGING")
+        self.assertIsNotNone(row.answer_requested_at)
+        self.assertEqual(self.db.query(CallLog).count(), before_call_logs)
+
+        self.db.expire_all()
+        answer_audits = (
+            self.db.query(AuditLog)
+            .filter(
+                AuditLog.action == "MOBILE_DEVICE_CALL_ANSWER_REQUESTED",
+                AuditLog.entity_id == "dev-answer-fcm",
+            )
+            .all()
+        )
+        self.assertEqual(len(answer_audits), 1)
+        self.assertGreater(self.db.query(AuditLog).count(), before_audit)
+        answer_ws = [
+            (uid, msg)
+            for uid, msg in self._device_ws_messages("dev-answer-fcm")
+            if msg.get("event") == "answer_requested"
+        ]
+        self.assertEqual(len(answer_ws), 1)
+        self.assertEqual(answer_ws[0][0], self.admin_user.id)
+        json.dumps(answer_ws[0][1])
+        self.assertIsInstance(answer_ws[0][1]["call"]["answer_requested_at"], str)
+
+        # Repeating the request is idempotent: no duplicate push/audit/WS.
+        repeated = self._answer_device_call("dev-answer-fcm")
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertTrue(repeated.json()["answer_command_dispatched"])
+        self.assertEqual(len(self.fake_fcm.sent), 1)
+        self.db.expire_all()
+        self.assertEqual(
+            self.db.query(AuditLog)
+            .filter(
+                AuditLog.action == "MOBILE_DEVICE_CALL_ANSWER_REQUESTED",
+                AuditLog.entity_id == "dev-answer-fcm",
+            )
+            .count(),
+            1,
+        )
+        self.assertEqual(
+            len(
+                [
+                    msg
+                    for _, msg in self._device_ws_messages("dev-answer-fcm")
+                    if msg.get("event") == "answer_requested"
+                ]
+            ),
+            1,
+        )
+
+        # Android telephony OFFHOOK/IN_CALL evidence is what advances state.
+        offhook = self._device_event(
+            session_id="dev-answer-fcm",
+            event_id="e-answer-offhook",
+            status="OFFHOOK",
+            offhook_at=get_ist_now().isoformat(),
+        )
+        self.assertEqual(offhook.status_code, 200, offhook.text)
+        self.assertEqual(offhook.json()["call"]["status"], "OFFHOOK")
+        self.assertFalse(offhook.json()["call"]["can_answer_call"])
+        self.assertTrue(offhook.json()["call"]["answer_requested"])
+        not_ringing = self._answer_device_call("dev-answer-fcm")
+        self.assertEqual(not_ringing.status_code, 409, not_ringing.text)
+
+    def test_device_call_answer_polling_fallback_and_heartbeat_actions(self):
+        self._register_polling_device(
+            "device-answer-poll",
+            capabilities={
+                "can_answer_call": True,
+                "web_answer_call": True,
+                "tap_to_call_fallback": True,
+                "background_polling": True,
+            },
+        )
+        ringing = self._device_event(
+            device_id="device-answer-poll", session_id="dev-answer-poll"
+        )
+        self.assertEqual(ringing.status_code, 200, ringing.text)
+        self.assertTrue(ringing.json()["call"]["can_answer_call"])
+        before_hb = self._device_heartbeat("device-answer-poll")
+        self.assertEqual(before_hb.status_code, 200, before_hb.text)
+        self.assertEqual(before_hb.json()["device_call_actions"], [])
+
+        answered = self._answer_device_call("dev-answer-poll")
+        self.assertEqual(answered.status_code, 200, answered.text)
+        self.assertTrue(answered.json()["answer_command_dispatched"])
+        self.assertTrue(answered.json()["call"]["answer_requested"])
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+        row = self._device_call_row("dev-answer-poll")
+        self.assertEqual(row.status, "RINGING")
+        self.assertIsNotNone(row.answer_requested_at)
+
+        hb = self._device_heartbeat("device-answer-poll")
+        self.assertEqual(hb.status_code, 200, hb.text)
+        actions = hb.json()["device_call_actions"]
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0]["session_id"], "dev-answer-poll")
+        self.assertEqual(actions[0]["action"], "ANSWER")
+        self.assertIsInstance(actions[0]["requested_at"], str)
+        # Another device/employee does not receive this action.
+        self._as(self.sales_user)
+        self._register_employee_device(
+            self.sales_user, self.sales_emp, "device-sales-heartbeat"
+        )
+        other_hb = self._device_heartbeat("device-sales-heartbeat")
+        self.assertEqual(other_hb.json()["device_call_actions"], [])
+        self._as(self.admin_user)
+
+        # Offhook settles the action; it is no longer returned on heartbeat.
+        offhook = self._device_event(
+            device_id="device-answer-poll",
+            session_id="dev-answer-poll",
+            event_id="e-poll-offhook",
+            status="OFFHOOK",
+            offhook_at=get_ist_now().isoformat(),
+        )
+        self.assertEqual(offhook.status_code, 200, offhook.text)
+        after_hb = self._device_heartbeat("device-answer-poll")
+        self.assertEqual(after_hb.status_code, 200, after_hb.text)
+        self.assertEqual(after_hb.json()["device_call_actions"], [])
+
+    def test_device_call_answer_guards_capability_ownership_consent_and_state(self):
+        # Default older build: no answer capability advertised.
+        self._register_device()
+        ringing = self._device_event(session_id="dev-answer-old")
+        self.assertEqual(ringing.status_code, 200, ringing.text)
+        self.assertFalse(ringing.json()["call"]["can_answer_call"])
+        unsupported = self._answer_device_call("dev-answer-old")
+        self.assertEqual(unsupported.status_code, 409, unsupported.text)
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+        self.assertIsNone(self._device_call_row("dev-answer-old").answer_requested_at)
+
+        # can_answer_call alone (old build without web_answer_call) is not
+        # enough to receive web answer commands.
+        hb_caps = self._device_heartbeat(capabilities={"can_answer_call": True})
+        self.assertEqual(hb_caps.status_code, 200, hb_caps.text)
+        active = self.client.get("/api/mobile-calls/device-calls/active")
+        self.assertFalse(active.json()["calls"][0]["can_answer_call"])
+        still_unsupported = self._answer_device_call("dev-answer-old")
+        self.assertEqual(still_unsupported.status_code, 409, still_unsupported.text)
+
+        self._device_heartbeat(
+            capabilities={"can_answer_call": True, "web_answer_call": True}
+        )
+        active = self.client.get("/api/mobile-calls/device-calls/active")
+        self.assertTrue(active.json()["calls"][0]["can_answer_call"])
+
+        # A mobile outgoing call cannot be answered from the web.
+        outgoing = self._device_event(
+            session_id="dev-answer-out",
+            event_id="e-out-ring",
+            origin="DEVICE_OUTGOING",
+            direction="OUTGOING",
+            status="RINGING",
+        )
+        self.assertEqual(outgoing.status_code, 200, outgoing.text)
+        self.assertFalse(outgoing.json()["call"]["can_answer_call"])
+        outgoing_answer = self._answer_device_call("dev-answer-out")
+        self.assertEqual(outgoing_answer.status_code, 409, outgoing_answer.text)
+
+        # Another employee's live call cannot be answered (403), and unknown
+        # sessions return 404.
+        self.assertEqual(self._answer_device_call("missing-session").status_code, 404)
+        self._register_employee_device(
+            self.sales_user, self.sales_emp, "device-sales-answer"
+        )
+        self._as(self.sales_user)
+        sales_ringing = self._device_event(
+            device_id="device-sales-answer", session_id="dev-sales-answer"
+        )
+        self.assertEqual(sales_ringing.status_code, 200, sales_ringing.text)
+        self._as(self.admin_user)
+        foreign = self._answer_device_call("dev-sales-answer")
+        self.assertEqual(foreign.status_code, 403, foreign.text)
+
+        # Incoming call on the admin device for consent/active/state checks.
+        self._device_heartbeat(
+            capabilities={"can_answer_call": True, "web_answer_call": True}
+        )
+        incoming = self._device_event(
+            session_id="dev-answer-guards",
+            event_id="e-guard-ring",
+            phone="9876543210",
+        )
+        self.assertEqual(incoming.status_code, 200, incoming.text)
+        self.assertTrue(incoming.json()["call"]["can_answer_call"])
+
+        device = self._device()
+        self.db.refresh(device)
+        device.consent_granted = False
+        self.db.commit()
+        no_consent = self._answer_device_call("dev-answer-guards")
+        self.assertEqual(no_consent.status_code, 403, no_consent.text)
+        device.consent_granted = True
+        self.db.commit()
+
+        device.is_active = False
+        self.db.commit()
+        inactive = self._answer_device_call("dev-answer-guards")
+        self.assertEqual(inactive.status_code, 409, inactive.text)
+        device.is_active = True
+        self.db.commit()
+
+        in_call = self._device_event(
+            session_id="dev-answer-guards",
+            event_id="e-guard-in-call",
+            status="IN_CALL",
+            offhook_at=get_ist_now().isoformat(),
+        )
+        self.assertEqual(in_call.status_code, 200, in_call.text)
+        answered = self._answer_device_call("dev-answer-guards")
+        self.assertEqual(answered.status_code, 409, answered.text)
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+
+    def test_device_call_answer_delivery_failures_without_polling(self):
+        self._register_device(
+            capabilities={
+                "can_answer_call": True,
+                "web_answer_call": True,
+            }
+        )
+        ringing = self._device_event(session_id="dev-answer-nopoll")
+        self.assertEqual(ringing.status_code, 200, ringing.text)
+
+        # FCM configured on server but device has no token/push => 409.
+        device = self._device()
+        self.db.refresh(device)
+        saved_token = device.fcm_token_encrypted
+        device.fcm_token_encrypted = None
+        device.fcm_token_valid = False
+        device.push_enabled = False
+        self.db.commit()
+        no_push = self._answer_device_call("dev-answer-nopoll")
+        self.assertEqual(no_push.status_code, 409, no_push.text)
+        device = self._device()
+        device.fcm_token_encrypted = saved_token
+        device.fcm_token_valid = True
+        device.push_enabled = True
+        self.db.commit()
+
+        # Server FCM unconfigured => 503 (no polling fallback).
+        self.fake_fcm.is_configured = False
+        unconfigured = self._answer_device_call("dev-answer-nopoll")
+        self.assertEqual(unconfigured.status_code, 503, unconfigured.text)
+        self.fake_fcm.is_configured = True
+
+        # FCM accepted=False and exceptions => 502, never marked requested.
+        self.fake_fcm.result = FCMResult(
+            accepted=False,
+            error_code="INTERNAL",
+            error_message="transient failure",
+            retryable=True,
+        )
+        rejected = self._answer_device_call("dev-answer-nopoll")
+        self.assertEqual(rejected.status_code, 502, rejected.text)
+        self.fake_fcm.result = FCMResult(
+            accepted=True, message_id="projects/test/messages/msg-1"
+        )
+        self.fake_fcm.raise_exc = RuntimeError("FCM network down")
+        raised = self._answer_device_call("dev-answer-nopoll")
+        self.assertEqual(raised.status_code, 502, raised.text)
+        self.fake_fcm.raise_exc = None
+        self.assertIsNone(self._device_call_row("dev-answer-nopoll").answer_requested_at)
+
+        # Invalid token clears stored token and returns 502 without polling.
+        self.fake_fcm.result = FCMResult(
+            accepted=False,
+            error_code="UNREGISTERED",
+            error_message="Requested entity was not found.",
+            invalid_token=True,
+        )
+        invalid = self._answer_device_call("dev-answer-nopoll")
+        self.assertEqual(invalid.status_code, 502, invalid.text)
+        device = self._device()
+        self.db.refresh(device)
+        self.assertIsNone(device.fcm_token_encrypted)
+        self.assertFalse(device.fcm_token_valid)
+        self.assertFalse(device.push_enabled)
+        self.assertIsNone(self._device_call_row("dev-answer-nopoll").answer_requested_at)
+        self.assertEqual(
+            [r.status for r in self.db.query(MobileDeviceCall).all()], ["RINGING"]
+        )
+        token_cleared = self._answer_device_call("dev-answer-nopoll")
+        self.assertEqual(token_cleared.status_code, 409, token_cleared.text)
+
+    def test_device_call_answer_polling_fallback_on_fcm_failure_and_invalid_token(self):
+        self._register_polling_device(
+            "device-answer-pf",
+            fcm_token="token-answer-pf",
+            push_enabled=True,
+            capabilities={
+                "can_answer_call": True,
+                "web_answer_call": True,
+                "tap_to_call_fallback": True,
+                "background_polling": True,
+            },
+        )
+        ringing = self._device_event(
+            device_id="device-answer-pf", session_id="dev-answer-pf1"
+        )
+        self.assertEqual(ringing.status_code, 200, ringing.text)
+        self.fake_fcm.raise_exc = RuntimeError("FCM network down")
+        failed = self._answer_device_call("dev-answer-pf1")
+        self.assertEqual(failed.status_code, 200, failed.text)
+        self.assertTrue(failed.json()["answer_command_dispatched"])
+        self.assertEqual(len(self.fake_fcm.sent), 0)
+        row = self._device_call_row("dev-answer-pf1")
+        self.assertEqual(row.status, "RINGING")
+        self.assertIsNotNone(row.answer_requested_at)
+        hb = self._device_heartbeat("device-answer-pf")
+        self.assertEqual(
+            [a["session_id"] for a in hb.json()["device_call_actions"]],
+            ["dev-answer-pf1"],
+        )
+
+        # Newer incoming session supersedes old, then FCM rejects the token;
+        # polling queue still gets the answer action and token is cleared.
+        self.fake_fcm.raise_exc = None
+        newer = self._device_event(
+            device_id="device-answer-pf",
+            session_id="dev-answer-pf2",
+            event_id="e-pf2-ring",
+        )
+        self.assertEqual(newer.status_code, 200, newer.text)
+        self.fake_fcm.result = FCMResult(
+            accepted=False,
+            error_code="UNREGISTERED",
+            error_message="not registered",
+            invalid_token=True,
+        )
+        fallback = self._answer_device_call("dev-answer-pf2")
+        self.assertEqual(fallback.status_code, 200, fallback.text)
+        self.assertTrue(fallback.json()["answer_command_dispatched"])
+        device = self._device(device_id="device-answer-pf")
+        self.db.refresh(device)
+        self.assertIsNone(device.fcm_token_encrypted)
+        self.assertFalse(device.fcm_token_valid)
+        self.assertFalse(device.push_enabled)
+        self.db.expire_all()
+        self.assertEqual(self._device_call_row("dev-answer-pf1").status, "CALL_FAILED")
+        row2 = self._device_call_row("dev-answer-pf2")
+        self.assertEqual(row2.status, "RINGING")
+        self.assertIsNotNone(row2.answer_requested_at)
+        hb2 = self._device_heartbeat("device-answer-pf")
+        self.assertEqual(
+            [a["session_id"] for a in hb2.json()["device_call_actions"]],
+            ["dev-answer-pf2"],
+        )
+        self.db.expire_all()
+        self.assertTrue(
+            self.db.query(AuditLog)
+            .filter(
+                AuditLog.action == "MOBILE_DEVICE_TOKEN_INVALID",
+                AuditLog.entity_id == "device-answer-pf",
+            )
+            .first()
+        )
+
     # ------------------------------------------------------------------
     # WebSocket payload serialization
     # ------------------------------------------------------------------
@@ -2507,6 +2915,52 @@ class MobileRemoteCallTestCase(unittest.TestCase):
             self.assertIsInstance(request["created_at"], str)
             self.assertIsInstance(request["expires_at"], str)
             self.assertIsInstance(request["updated_at"], str)
+
+
+class MobileDeviceCallMigrationTests(unittest.TestCase):
+    def test_additive_migration_upgrades_existing_device_call_table(self):
+        import contextlib
+        import io
+
+        from sqlalchemy import create_engine, inspect, text
+        from sqlalchemy.pool import StaticPool
+
+        from migrations import apply_mobile_remote_call_migration as migration
+
+        legacy_engine = create_engine(
+            "sqlite://",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        try:
+            with legacy_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE TABLE mobile_device_calls ("
+                        "id INTEGER NOT NULL PRIMARY KEY, "
+                        "session_id VARCHAR(100) NOT NULL)"
+                    )
+                )
+            with patch.object(migration, "engine", legacy_engine):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    migration.run_migration()
+                    # Running again must be a safe no-op.
+                    migration.run_migration()
+            inspector = inspect(legacy_engine)
+            columns = {
+                column["name"]
+                for column in inspector.get_columns("mobile_device_calls")
+            }
+            self.assertIn("answer_requested_at", columns)
+            indexes = {
+                index["name"]
+                for index in inspector.get_indexes("mobile_device_calls")
+            }
+            self.assertIn(
+                "ix_mobile_device_calls_answer_requested_at", indexes
+            )
+        finally:
+            legacy_engine.dispose()
 
 
 class NotificationWebSocketManagerTests(unittest.IsolatedAsyncioTestCase):

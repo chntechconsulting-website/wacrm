@@ -26,12 +26,16 @@ from models.user import User
 from routers.office_sim import get_office_sim_mapping
 from schemas.mobile_call import (
     MobileDeviceCallActiveResponse,
+    MobileDeviceCallAnswerResponse,
     MobileDeviceCallEventRequest,
     MobileDeviceCallEventResponse,
 )
+from services.audit import log_audit
 from services.auth import get_current_user
 from services.business_development_service import can_access_customer_department
+from services.fcm_sender import BaseFCMSender, FCMResult, get_fcm_sender
 from services.mobile_call_flow import (
+    clear_device_fcm_token,
     device_label,
     get_authorized_lead,
     get_owned_device,
@@ -46,6 +50,7 @@ from services.mobile_call_service import (
     DEVICE_ENDED_OUTCOMES,
     DEVICE_LIVE_STATUSES,
     DEVICE_ORIGIN_CALL_ORIGIN,
+    DEVICE_ORIGIN_INCOMING,
     DEVICE_STATUS_IN_CALL,
     DEVICE_STATUS_OFFHOOK,
     DEVICE_STATUS_RANK,
@@ -58,10 +63,13 @@ from services.mobile_call_service import (
     append_device_call_history,
     audit_mobile_device_call,
     device_sim_match_status,
+    device_supports_polling,
+    device_supports_web_answer_call,
     expire_stale_device_calls,
     publish_device_call,
     serialize_device_call,
 )
+from services.mobile_device_tokens import decrypt_fcm_token
 from utils.phone import (
     find_existing_customer_by_phone,
     find_existing_lead_by_phone,
@@ -778,3 +786,269 @@ def list_active_device_calls(
         "calls": [serialize_device_call(call) for call in calls],
         "server_time": now,
     }
+
+
+def _mark_device_call_answer_requested(
+    db: Session,
+    call: MobileDeviceCall,
+    device: MobileDevice,
+    current_user: User,
+    now: datetime,
+    *,
+    detail: str,
+    message: str,
+) -> Dict[str, Any]:
+    """Persist a web answer request without changing the live call status.
+
+    Only Android can confirm that the call was actually answered (OFFHOOK /
+    IN_CALL). Setting answer_requested_at merely marks that the command was
+    handed to FCM or queued for the next authenticated heartbeat.
+    """
+    call.answer_requested_at = now
+    call.updated_at = now
+    db.commit()
+    db.refresh(call)
+    payload = serialize_device_call(call, device=device)
+    audit_mobile_device_call(
+        db,
+        call,
+        "MOBILE_DEVICE_CALL_ANSWER_REQUESTED",
+        detail,
+        user_id=current_user.id,
+        username=current_user.username,
+    )
+    publish_device_call(call, "answer_requested")
+    return {
+        "call": payload,
+        "answer_command_dispatched": True,
+        "message": message,
+    }
+
+
+@router.post(
+    "/device-calls/{session_id}/answer",
+    response_model=MobileDeviceCallAnswerResponse,
+)
+def answer_incoming_device_call(
+    session_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    sender: BaseFCMSender = Depends(get_fcm_sender),
+):
+    """Ask the employee's Android phone to answer a ringing incoming call.
+
+    The request is delivered through FCM when available, with the polling
+    heartbeat ``device_call_actions`` list as fallback. The call status stays
+    RINGING until the device reports OFFHOOK/IN_CALL from Android telephony.
+    """
+    employee = _require_employee(current_user, db)
+    now = get_ist_now()
+    expire_stale_device_calls(db, employee_id=employee.id, now=now)
+
+    clean_session_id = str(session_id or "").strip()
+    call = (
+        db.query(MobileDeviceCall)
+        .filter(MobileDeviceCall.session_id == clean_session_id)
+        .first()
+    )
+    if call is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Live device call session not found.",
+        )
+    if int(call.employee_id) != int(employee.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: this call session belongs to another employee.",
+        )
+
+    device = (
+        db.query(MobileDevice)
+        .filter(
+            MobileDevice.employee_id == employee.id,
+            MobileDevice.device_id == call.device_id,
+        )
+        .first()
+    )
+    if device is None or not device.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "The registered device for this call is no longer active. "
+                "Answer the call on the phone."
+            ),
+        )
+    if not device.consent_granted:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Employee consent for remote calling is not recorded on this "
+                "device. Accept the consent prompt in the mobile app."
+            ),
+        )
+
+    status_value = str(call.status or "").upper()
+    origin = str(call.origin or "").upper()
+    if status_value != DEVICE_STATUS_RINGING or origin != DEVICE_ORIGIN_INCOMING:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Only an incoming call that is still ringing can be answered "
+                "from the web."
+            ),
+        )
+    if not device_supports_web_answer_call(device):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This Android device/version does not allow the web to answer "
+                "calls. Answer the call on the phone."
+            ),
+        )
+
+    polling_supported = device_supports_polling(device)
+    if call.answer_requested_at is not None:
+        message = (
+            "Answer request was already queued for the device. Waiting for the "
+            "phone to confirm the call was answered."
+            if polling_supported
+            else "Answer command was already sent to the device. Waiting for the "
+            "phone to confirm the call was answered."
+        )
+        return {
+            "call": serialize_device_call(call, device=device),
+            "answer_command_dispatched": True,
+            "message": message,
+        }
+
+    token = decrypt_fcm_token(device.fcm_token_encrypted)
+    fcm_ready = bool(
+        token
+        and device.push_enabled
+        and device.fcm_token_valid
+        and sender.is_configured
+    )
+    if not fcm_ready:
+        if polling_supported:
+            reason = (
+                "FCM is not configured on the server"
+                if not sender.is_configured
+                else "push token or notifications unavailable"
+            )
+            return _mark_device_call_answer_requested(
+                db,
+                call,
+                device,
+                current_user,
+                now,
+                detail=(
+                    f"Answer request queued for background polling on device "
+                    f"{device.device_id} for incoming call session "
+                    f"{call.session_id} by {current_user.username} ({reason}). "
+                    "Waiting for device confirmation."
+                ),
+                message=(
+                    "Answer request queued for the device's next background "
+                    "poll. The phone will try to answer the call. If it does "
+                    "not, answer on the phone."
+                ),
+            )
+        if not token or not device.push_enabled or not device.fcm_token_valid:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Push notifications are unavailable on the device, so the "
+                    "answer command cannot be delivered. Answer the call on "
+                    "the phone."
+                ),
+            )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Firebase Cloud Messaging is not configured on the server; the "
+                "answer command cannot be delivered. Answer the call on the "
+                "phone."
+            ),
+        )
+
+    try:
+        result = sender.send_data_message(
+            token=token,
+            data={
+                "type": "MOBILE_DEVICE_CALL_ANSWER",
+                "session_id": call.session_id,
+            },
+            ttl_seconds=30,
+            priority="HIGH",
+        )
+    except Exception as exc:
+        result = FCMResult(
+            accepted=False,
+            error_code="FCM_SEND_FAILED",
+            error_message=str(exc),
+            retryable=True,
+        )
+    if not result.accepted:
+        if result.invalid_token:
+            clear_device_fcm_token(
+                device,
+                error=result.error_message
+                or "FCM rejected token during device-call answer",
+                now=now,
+            )
+            db.commit()
+            log_audit(
+                db=db,
+                user_id=current_user.id,
+                username=current_user.username,
+                action="MOBILE_DEVICE_TOKEN_INVALID",
+                entity_type="MOBILE_DEVICE",
+                entity_id=device.device_id,
+                details=(
+                    "FCM rejected the stored token while sending "
+                    "DEVICE_CALL_ANSWER; token cleared."
+                ),
+            )
+        if polling_supported:
+            return _mark_device_call_answer_requested(
+                db,
+                call,
+                device,
+                current_user,
+                now,
+                detail=(
+                    f"Answer request for incoming call session {call.session_id} "
+                    f"queued for background polling on device {device.device_id} "
+                    f"by {current_user.username} after FCM delivery failed: "
+                    f"{result.error_code or 'FCM_SEND_FAILED'}."
+                ),
+                message=(
+                    "Answer request queued for the device's next background "
+                    "poll because push delivery failed. If it does not answer, "
+                    "answer on the phone."
+                ),
+            )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=(
+                "Could not deliver the answer command to the device. "
+                "Answer the call on the phone."
+            ),
+        )
+
+    return _mark_device_call_answer_requested(
+        db,
+        call,
+        device,
+        current_user,
+        now,
+        detail=(
+            f"Answer command sent to device {device.device_id} for incoming "
+            f"call session {call.session_id} by {current_user.username}. "
+            "Waiting for device confirmation."
+        ),
+        message=(
+            "Answer command sent to the device. Waiting for the phone to "
+            "confirm the call was answered."
+        ),
+    )

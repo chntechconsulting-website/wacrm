@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
+  Bell,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -101,7 +102,7 @@ const DEVICE_STATUS_META = {
   RINGING: {
     label: 'Incoming call',
     tone: 'is-pending',
-    description: 'Your Android phone is ringing. Answer or decline the call on the phone.'
+    description: 'Your Android phone is ringing. Answer it on the phone, or use Attend below when available.'
   },
   DIALLING: {
     label: 'Dialling on mobile',
@@ -177,6 +178,29 @@ const isDeviceCallTerminal = (call) =>
   Boolean(call?.is_terminal) ||
   isDeviceCallTerminalStatus(call?.status);
 
+const hasDeviceAnswerRequested = (call) =>
+  Boolean(call?.answer_requested || call?.answer_requested_at);
+
+const deviceCallTimestamp = (call) =>
+  Math.max(
+    parseServerTs(call?.last_event_at),
+    parseServerTs(call?.updated_at),
+    parseServerTs(call?.answer_requested_at),
+    parseServerTs(call?.created_at)
+  );
+
+const mergeDeviceCallFields = (prev, incoming) => {
+  const merged = { ...prev, ...incoming };
+  // answer_requested is monotonic: a late-arriving older snapshot must never
+  // make the web forget that Android was already asked to answer.
+  if (hasDeviceAnswerRequested(prev) && !hasDeviceAnswerRequested(incoming)) {
+    merged.answer_requested = true;
+    merged.answer_requested_at =
+      prev.answer_requested_at || incoming.answer_requested_at || null;
+  }
+  return merged;
+};
+
 const normalizeDeviceCall = (incoming) => {
   if (!incoming || !incoming.session_id) return null;
   const status = String(incoming.status || '').toUpperCase();
@@ -188,12 +212,8 @@ const mergeDeviceCall = (prev, incoming) => {
   if (!prev) return incoming;
   if (prev.session_id !== incoming.session_id) return prev;
   if (isDeviceCallTerminal(prev) && !isDeviceCallTerminal(incoming)) return prev;
-  const prevTs = parseServerTs(
-    prev.last_event_at || prev.updated_at || prev.created_at
-  );
-  const incomingTs = parseServerTs(
-    incoming.last_event_at || incoming.updated_at || incoming.created_at
-  );
+  const prevTs = deviceCallTimestamp(prev);
+  const incomingTs = deviceCallTimestamp(incoming);
   if (incomingTs && prevTs && incomingTs < prevTs) return prev;
   const prevHistory = Array.isArray(prev.status_history)
     ? prev.status_history.length
@@ -202,10 +222,61 @@ const mergeDeviceCall = (prev, incoming) => {
     ? incoming.status_history.length
     : 0;
   if (incomingHistory < prevHistory && incomingTs <= prevTs) return prev;
-  if (incomingTs && prevTs && incomingTs === prevTs && incomingHistory <= prevHistory) {
-    return prev;
+  if (
+    incomingTs &&
+    prevTs &&
+    incomingTs === prevTs &&
+    incomingHistory <= prevHistory
+  ) {
+    // Equal server timestamps occur for metadata-only updates (for example
+    // answer_requested_at) and for duplicate recovery/poll snapshots. Merge
+    // meaningful changes and keep the previous object for identical polls so
+    // effects do not re-run on every poll.
+    const answerAdvanced =
+      hasDeviceAnswerRequested(incoming) &&
+      !hasDeviceAnswerRequested(prev);
+    const capabilityChanged =
+      Boolean(incoming.can_answer_call) !== Boolean(prev.can_answer_call);
+    const statusChanged =
+      String(incoming.status || '').toUpperCase() !==
+      String(prev.status || '').toUpperCase();
+    if (!answerAdvanced && !capabilityChanged && !statusChanged) {
+      return prev;
+    }
+    if (statusChanged && !answerAdvanced && !capabilityChanged) {
+      // Never regress live status on an equal-timestamp duplicate.
+      const rank = {
+        RINGING: 1,
+        DIALLING: 2,
+        OFFHOOK: 3,
+        IN_CALL: 4,
+        CALL_ENDED: 5,
+        CALL_FAILED: 5
+      };
+      const prevRank = rank[String(prev.status || '').toUpperCase()] || 0;
+      const incomingRank = rank[String(incoming.status || '').toUpperCase()] || 0;
+      if (incomingRank < prevRank) return prev;
+    }
   }
-  return { ...prev, ...incoming };
+  return mergeDeviceCallFields(prev, incoming);
+};
+
+const DEVICE_NOTIFICATION_TAG_PREFIX = 'wacrm-device-call-';
+const DEVICE_NOTIFICATION_CLICK_MESSAGE =
+  'MOBILE_DEVICE_CALL_NOTIFICATION_CLICK';
+
+const deviceCallNotificationTag = (sessionId) =>
+  `${DEVICE_NOTIFICATION_TAG_PREFIX}${sessionId}`;
+
+const getBrowserNotificationPermission = () => {
+  try {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      return 'unsupported';
+    }
+    return Notification.permission || 'default';
+  } catch {
+    return 'unsupported';
+  }
 };
 
 const describeDeviceCallSim = (call) => {
@@ -549,6 +620,19 @@ const MobileSimCallWidget = () => {
   const activeDeviceCallRef = useRef(null);
   const deviceStateUpdatedAtRef = useRef(0);
   const dismissedDeviceSessionsRef = useRef(new Set());
+  const deviceNotifiedSessionsRef = useRef(new Set());
+  const deviceWindowNotificationsRef = useRef(new Map());
+  const deviceNotificationClickHandlerRef = useRef(null);
+  const pendingNotificationAttendRef = useRef(null);
+  const focusedDeviceSessionIdRef = useRef(null);
+  const [focusedDeviceSessionId, setFocusedDeviceSessionId] = useState(null);
+  const [notificationPermission, setNotificationPermission] = useState(() =>
+    getBrowserNotificationPermission()
+  );
+  const [answeringSessionId, setAnsweringSessionId] = useState(null);
+  const answerInFlightSessionRef = useRef(null);
+  const [deviceActionError, setDeviceActionError] = useState(null);
+  const [deviceActionMessage, setDeviceActionMessage] = useState('');
   const [popupMinimized, setPopupMinimized] = useState(() => {
     try {
       const saved = localStorage.getItem('mobile_sim_dialer_minimized');
@@ -594,7 +678,29 @@ const MobileSimCallWidget = () => {
   const activeDeviceStatus = activeDeviceCall?.status
     ? String(activeDeviceCall.status).toUpperCase()
     : null;
+  const activeDeviceOrigin = activeDeviceCall?.origin
+    ? String(activeDeviceCall.origin).toUpperCase()
+    : '';
   const activeDeviceTerminal = isDeviceCallTerminal(activeDeviceCall);
+  const activeDeviceAnswerRequested = hasDeviceAnswerRequested(activeDeviceCall);
+  const activeDeviceIsIncomingRinging = Boolean(
+    activeDeviceCall &&
+      !activeDeviceTerminal &&
+      activeDeviceStatus === 'RINGING' &&
+      activeDeviceOrigin === 'DEVICE_INCOMING'
+  );
+  const activeDeviceCanAnswer = Boolean(
+    activeDeviceCall?.can_answer_call && activeDeviceIsIncomingRinging
+  );
+  const activeDeviceAnswerPending =
+    activeDeviceIsIncomingRinging && activeDeviceAnswerRequested;
+  const activeDeviceAnswerSending =
+    Boolean(answeringSessionId) &&
+    answeringSessionId === activeDeviceCallSessionId;
+
+  useEffect(() => {
+    focusedDeviceSessionIdRef.current = focusedDeviceSessionId;
+  }, [focusedDeviceSessionId]);
 
   useEffect(() => {
     activeRequestRef.current = activeRequest;

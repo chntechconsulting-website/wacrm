@@ -1,7 +1,10 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import '../../features/calls/models/call_log_model.dart';
 import '../../features/calls/providers/calls_provider.dart';
+import '../utils/backend_datetime.dart';
 import 'mobile_call_recording_manager.dart';
 import 'pending_recording_upload_queue.dart';
 
@@ -32,6 +35,10 @@ class RecordingQueueResult {
 class RecordingUploadService {
   static bool _running = false;
 
+  /// Widest call age an explicit manual repair pass re-queues. Automatic
+  /// passes keep their much smaller default windows.
+  static const Duration manualRepairMaxAge = Duration(days: 30);
+
   /// Enqueues a completed call whose OEM/dialer recording still has to be
   /// discovered or uploaded. Safe to call repeatedly for the same call id.
   static Future<PendingRecordingUpload?> enqueueForCall({
@@ -46,6 +53,7 @@ class RecordingUploadService {
     String? simAccountId,
     int? simSubscriptionId,
     String source = 'AUTO',
+    bool reactivateTerminal = false,
   }) async {
     if (callId <= 0 || durationSeconds <= 0) return null;
     final queue = PendingRecordingUploadQueue(employeeKey);
@@ -62,16 +70,26 @@ class RecordingUploadService {
       simAccountId: simAccountId,
       simSubscriptionId: simSubscriptionId,
       source: source,
+      reactivateTerminal: reactivateTerminal,
     );
   }
 
   /// Adds recent Mobile SIM calls that are still marked PENDING_SYNC (or whose
   /// upload failed) to the durable queue. This repairs rows that were synced
   /// by an older app version before recording retries existed.
+  ///
+  /// The optional `include*` flags and max-age windows widen the scan for
+  /// explicit manual repair passes. Automatic passes keep the bounded
+  /// defaults and never reopen terminal calls on their own.
   static Future<int> enqueueFromCalls(
     Iterable<CallLogModel> calls, {
     required String employeeKey,
     DateTime? now,
+    bool includeUnavailable = false,
+    bool includeVerificationFailed = false,
+    Duration pendingMaxAge = const Duration(hours: 24),
+    Duration failedMaxAge = const Duration(days: 7),
+    bool reactivateQueueEntries = false,
   }) async {
     final current = (now ?? DateTime.now()).toUtc();
     var queued = 0;
@@ -79,20 +97,24 @@ class RecordingUploadService {
       if (!call.isMobile || call.id <= 0 || call.hasRecording) continue;
       if (call.durationSeconds <= 0) continue;
       final status = call.recordingSyncStatus;
-      final retryableStatus =
-          status == RecordingSyncStatus.pendingSync ||
-          status == RecordingSyncStatus.uploadFailed;
-      if (!retryableStatus) continue;
-      final rawStarted = call.startedAt ?? call.createdAt;
-      final started = rawStarted == null
-          ? null
-          : DateTime.tryParse(rawStarted)?.toUtc();
+      Duration maxAge;
+      if (status == RecordingSyncStatus.pendingSync) {
+        maxAge = pendingMaxAge;
+      } else if (status == RecordingSyncStatus.uploadFailed) {
+        maxAge = failedMaxAge;
+      } else if (status == RecordingSyncStatus.recordingUnavailable) {
+        if (!includeUnavailable) continue;
+        maxAge = failedMaxAge;
+      } else if (status == RecordingSyncStatus.verificationFailed) {
+        if (!includeVerificationFailed) continue;
+        maxAge = failedMaxAge;
+      } else {
+        continue;
+      }
+      final started = parseBackendDateTime(call.startedAt ?? call.createdAt);
       if (started == null) continue;
-      final maxAge = status == RecordingSyncStatus.uploadFailed
-          ? const Duration(days: 7)
-          : const Duration(hours: 24);
       if (current.difference(started) > maxAge ||
-          current.difference(started) < const Duration(days: -1)) {
+          started.isAfter(current.add(const Duration(days: 1)))) {
         continue;
       }
       final entry = await enqueueForCall(
@@ -100,15 +122,14 @@ class RecordingUploadService {
         employeeKey: employeeKey,
         phone: call.customerNumber,
         startedAt: started,
-        endedAt: call.endedAt == null
-            ? null
-            : DateTime.tryParse(call.endedAt!)?.toUtc(),
+        endedAt: parseBackendDateTime(call.endedAt),
         durationSeconds: call.durationSeconds,
         direction: call.callType,
         nativeReference: call.nativeCallReference,
-        simAccountId: call.simAccountId,
-        simSubscriptionId: call.simSubscriptionId,
+        simAccountId: call.effectiveSimAccountId,
+        simSubscriptionId: call.effectiveSimSubscriptionId,
         source: 'REPAIR',
+        reactivateTerminal: reactivateQueueEntries,
       );
       if (entry != null) queued += 1;
     }
@@ -121,6 +142,7 @@ class RecordingUploadService {
     required String employeeKey,
     CallsProvider? callsProvider,
     bool forceRetry = false,
+    bool reactivateTerminal = false,
     int maxEntries = 6,
   }) async {
     if (_running) {
@@ -138,6 +160,9 @@ class RecordingUploadService {
     _running = true;
     final queue = PendingRecordingUploadQueue(employeeKey);
     await queue.reload();
+    if (reactivateTerminal) {
+      await queue.reactivateTerminalEntries();
+    }
     var uploaded = 0;
     var failed = 0;
     String? lastError;
@@ -154,12 +179,30 @@ class RecordingUploadService {
       }
 
       final capability = await MobileCallRecordingManager.capability();
+      final folderAccessBlocked =
+          capability.recordingsFolderConfigured &&
+          !capability.recordingsFolderAccessible;
+      final folderName =
+          (capability.recordingsFolderName ?? 'recordings folder').trim();
+      final folderRevokedReason =
+          'Access to the selected recordings folder "$folderName" was revoked '
+          'or is no longer valid. Open Import recording and choose the folder '
+          'again once to restore automatic uploads.';
       final canDiscover =
-          capability.audioPermission || capability.recordingsFolderConfigured;
+          capability.audioPermission || capability.recordingsFolderAccessible;
       final googlePhoneRestricted =
           capability.googlePhoneStorageRestricted ||
           capability.compatibilityStatus ==
               RecordingCompatibilityStatus.googlePhoneStorageRestricted;
+      debugPrint(
+        '[Recording] processQueue queue=${queue.count} '
+        'audioPermission=${capability.audioPermission} '
+        'folderConfigured=${capability.recordingsFolderConfigured} '
+        'folderAccessible=${capability.recordingsFolderAccessible} '
+        'folderState=${capability.recordingsFolderPermissionState} '
+        'batteryOptimized=${!capability.batteryOptimizationIgnored} '
+        'googlePhoneRestricted=$googlePhoneRestricted',
+      );
       final due = queue.dueEntries(forceRetry: forceRetry);
       var attempted = 0;
       for (final entry in due) {
@@ -174,9 +217,13 @@ class RecordingUploadService {
 
         if (!entry.hasFile) {
           if (!canDiscover) {
+            final permissionBlocked =
+                folderAccessBlocked && !googlePhoneRestricted;
             final reason = googlePhoneRestricted
                 ? 'Google Phone Storage Restricted. '
                       '$googlePhoneRecordingRestrictionMessage'
+                : folderAccessBlocked
+                ? folderRevokedReason
                 : 'Android audio media access is not granted and no recordings '
                       'folder is selected, so the OEM/dialer recording cannot be '
                       'read. Allow Music and audio access or choose the recorder '
@@ -186,9 +233,12 @@ class RecordingUploadService {
               entry,
               reason: reason,
               terminal: googlePhoneRestricted,
+              permissionBlocked: permissionBlocked,
             );
             lastError = googlePhoneRestricted
                 ? 'Google Phone Storage Restricted.'
+                : folderAccessBlocked
+                ? 'Recordings folder needs re-authorization.'
                 : 'No audio access or recordings folder.';
             continue;
           }
@@ -199,9 +249,14 @@ class RecordingUploadService {
             durationSeconds: entry.durationSeconds,
           );
           if (match == null) {
+            final permissionBlocked =
+                folderAccessBlocked && !googlePhoneRestricted;
             final reason = googlePhoneRestricted
                 ? 'Google Phone Storage Restricted. '
                       '$googlePhoneRecordingRestrictionMessage'
+                : folderAccessBlocked
+                ? 'No phone recording was found for this call yet. '
+                      '$folderRevokedReason'
                 : 'No phone recording was found for this call yet. Check that '
                       'call recording is enabled in the phone dialer, or tap '
                       'Import recording to choose the file yourself.';
@@ -210,9 +265,12 @@ class RecordingUploadService {
               entry,
               reason: reason,
               terminal: googlePhoneRestricted,
+              permissionBlocked: permissionBlocked,
             );
             lastError = googlePhoneRestricted
                 ? 'Google Phone Storage Restricted.'
+                : folderAccessBlocked
+                ? 'Recordings folder needs re-authorization.'
                 : 'No device recording found yet.';
             continue;
           }
@@ -311,6 +369,7 @@ class RecordingUploadService {
       simAccountId: simAccountId,
       simSubscriptionId: simSubscriptionId,
       source: 'MANUAL',
+      reactivateTerminal: true,
     );
     if (entry == null) return RecordingUploadOutcome.uploadFailed;
     entry = await queue.withRecording(
@@ -355,6 +414,7 @@ class RecordingUploadService {
       simAccountId: simAccountId,
       simSubscriptionId: simSubscriptionId,
       source: 'MANUAL',
+      reactivateTerminal: true,
     );
     if (entry == null) return RecordingUploadOutcome.uploadFailed;
     entry = await queue.withRecording(
@@ -399,7 +459,7 @@ class RecordingUploadService {
       consent: true,
       callDurationSeconds: entry.durationSeconds,
       simAccountId: entry.simAccountId,
-      simSubscriptionId: entry.simSubscriptionId,
+      simSubscriptionId: entry.effectiveSimSubscriptionId,
       enforceSimIdentity: enforceSimIdentity,
     );
 
@@ -415,6 +475,10 @@ class RecordingUploadService {
     final detail = (localStatus?['detail'] ?? '').toString().trim();
     final reason = detail.isEmpty ? _failureReason(outcome) : detail;
     final attempts = entry.attempts + 1;
+    debugPrint(
+      '[Recording] Upload failed callId=$callId outcome=${outcome.name} '
+      'attempts=$attempts reason=$reason',
+    );
 
     switch (outcome) {
       case RecordingUploadOutcome.consentRequired:
@@ -474,9 +538,10 @@ class RecordingUploadService {
     PendingRecordingUpload entry, {
     required String reason,
     bool terminal = false,
+    bool permissionBlocked = false,
   }) async {
     final callId = entry.callId;
-    final attempts = entry.attempts + 1;
+    final attempts = permissionBlocked ? entry.attempts : entry.attempts + 1;
     final started = entry.startedDateTime ?? entry.queuedAt;
     final age = DateTime.now().toUtc().difference(started);
     // A manual retry may re-attempt discovery after the automatic window even
@@ -486,10 +551,14 @@ class RecordingUploadService {
     // Google Phone's private storage can never be read by an ordinary app.
     // Stop immediately with the real reason instead of retrying for 24 hours
     // and showing a misleading "Pending Sync" state.
+    // A revoked/invalid folder grant is a recoverable permission problem: do
+    // not burn discovery attempts or mark the recording unavailable while the
+    // employee only needs to re-select the folder once.
     final exhausted =
-        terminal ||
-        age >= RecordingRetryPolicy.discoveryWindow ||
-        attempts >= RecordingRetryPolicy.maxDiscoveryAttempts;
+        !permissionBlocked &&
+        (terminal ||
+            age >= RecordingRetryPolicy.discoveryWindow ||
+            attempts >= RecordingRetryPolicy.maxDiscoveryAttempts);
     final retryable = !exhausted;
     await queue.markFailure(
       entry,
@@ -504,6 +573,13 @@ class RecordingUploadService {
               RecordingRetryPolicy.backoffFor(attempts),
             )
           : null,
+      countAttempt: !permissionBlocked,
+    );
+    debugPrint(
+      '[Recording] ${permissionBlocked ? "Discovery blocked by folder permission" : "No recording handled"} '
+      'callId=$callId attempts=$attempts retryable=$retryable '
+      'status=${exhausted ? "RECORDING_UNAVAILABLE" : "PENDING_SYNC"} '
+      'reason=$reason',
     );
     if (callId != null) {
       await MobileCallRecordingManager.reportStatus(

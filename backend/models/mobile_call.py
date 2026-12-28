@@ -270,6 +270,10 @@ class MobileDeviceCall(TenantMixin, Base):
     last_event_at = Column(DateTime, nullable=True, index=True)
 
     last_event_id = Column(String(80), nullable=True)
+    # Set when the web asks the phone to answer a still-ringing incoming call.
+    # The device still confirms OFFHOOK/IN_CALL separately; this never invents
+    # a connected state.
+    answer_requested_at = Column(DateTime, nullable=True, index=True)
     created_at = Column(DateTime, default=get_ist_now, nullable=False)
     updated_at = Column(
         DateTime, default=get_ist_now, onupdate=get_ist_now, nullable=False

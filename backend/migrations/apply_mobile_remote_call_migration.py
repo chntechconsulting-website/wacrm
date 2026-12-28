@@ -29,6 +29,10 @@ CALLLOG_COLUMNS = {
     "remote_call_request_id": "VARCHAR(80) NULL",
 }
 
+DEVICE_CALL_COLUMNS = {
+    "answer_requested_at": "DATETIME NULL",
+}
+
 
 def run_migration():
     print("=== Starting Mobile Remote Call DB Migration (additive) ===")
@@ -42,11 +46,60 @@ def run_migration():
         checkfirst=True,
     )
     inspector = inspect(engine)
-    if "call_logs" not in inspector.get_table_names():
+    table_names = set(inspector.get_table_names())
+    is_mysql = engine.dialect.name == "mysql"
+
+    # create_all() never ALTERs an existing table. Upgrade tables created by
+    # earlier releases additively before touching any data.
+    if "mobile_device_calls" in table_names:
+        existing = {
+            column["name"]
+            for column in inspector.get_columns("mobile_device_calls")
+        }
+        with engine.begin() as connection:
+            for name, definition in DEVICE_CALL_COLUMNS.items():
+                if name in existing:
+                    print(
+                        f"Column mobile_device_calls.{name} already exists; skipping."
+                    )
+                    continue
+                connection.execute(
+                    text(
+                        "ALTER TABLE mobile_device_calls "
+                        f"ADD COLUMN {name} {definition}"
+                    )
+                )
+                print(f"Added mobile_device_calls.{name}.")
+        inspector = inspect(engine)
+        indexes = {
+            index["name"]
+            for index in inspector.get_indexes("mobile_device_calls")
+        }
+        if "ix_mobile_device_calls_answer_requested_at" not in indexes:
+            with engine.begin() as connection:
+                if is_mysql:
+                    connection.execute(
+                        text(
+                            "ALTER TABLE mobile_device_calls ADD INDEX "
+                            "ix_mobile_device_calls_answer_requested_at "
+                            "(answer_requested_at)"
+                        )
+                    )
+                else:
+                    connection.execute(
+                        text(
+                            "CREATE INDEX IF NOT EXISTS "
+                            "ix_mobile_device_calls_answer_requested_at "
+                            "ON mobile_device_calls (answer_requested_at)"
+                        )
+                    )
+            print("Added mobile_device_calls answer_requested_at index.")
+
+    if "call_logs" not in table_names:
         print("call_logs table does not exist yet; nothing else to alter.")
+        print("=== Mobile Remote Call DB Migration Completed ===")
         return
     existing = {column["name"] for column in inspector.get_columns("call_logs")}
-    is_mysql = engine.dialect.name == "mysql"
     with engine.begin() as connection:
         for name, definition in CALLLOG_COLUMNS.items():
             if name in existing:

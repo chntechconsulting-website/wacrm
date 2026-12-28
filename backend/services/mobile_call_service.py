@@ -224,6 +224,17 @@ def device_supports_web_end_call(device: Optional[MobileDevice]) -> bool:
     return bool(caps.get("can_end_call")) and bool(caps.get("web_end_call"))
 
 
+def device_supports_web_answer_call(device: Optional[MobileDevice]) -> bool:
+    """Whether this app build can execute a web-triggered incoming-call answer.
+
+    Answering an incoming call from the web uses Android TelecomManager on the
+    phone. The explicit `web_answer_call` flag ensures older builds that only
+    reported notification/ringing state never receive an unsupported command.
+    """
+    caps = device_capabilities(device)
+    return bool(caps.get("can_answer_call")) and bool(caps.get("web_answer_call"))
+
+
 def serialize_device(
     device: MobileDevice,
     *,
@@ -646,7 +657,9 @@ def append_device_call_history(
         setattr(call, key, value)
 
 
-def serialize_device_call(call: MobileDeviceCall) -> Dict[str, Any]:
+def serialize_device_call(
+    call: MobileDeviceCall, device: Optional[MobileDevice] = None
+) -> Dict[str, Any]:
     status = str(call.status or "").upper()
     origin = str(call.origin or DEVICE_ORIGIN_INCOMING).upper()
     direction = str(call.direction or "UNKNOWN").upper()
@@ -661,6 +674,22 @@ def serialize_device_call(call: MobileDeviceCall) -> Dict[str, Any]:
         and str(duration_accuracy or "").lower() == "exact"
         and duration_seconds > 0
     )
+    resolved_device = device
+    if resolved_device is None:
+        try:
+            resolved_device = call.device
+        except Exception:
+            # Detached ORM instances must not break serialization.
+            resolved_device = None
+    can_answer = bool(
+        status == DEVICE_STATUS_RINGING
+        and origin == DEVICE_ORIGIN_INCOMING
+        and resolved_device is not None
+        and bool(resolved_device.is_active)
+        and bool(resolved_device.consent_granted)
+        and device_supports_web_answer_call(resolved_device)
+    )
+    answer_requested = call.answer_requested_at is not None
     return {
         "id": call.id,
         "is_device_call": True,
@@ -740,6 +769,9 @@ def serialize_device_call(call: MobileDeviceCall) -> Dict[str, Any]:
         "can_cancel": False,
         "can_end_call": False,
         "end_requested": False,
+        "can_answer_call": can_answer,
+        "answer_requested": answer_requested,
+        "answer_requested_at": call.answer_requested_at,
     }
 
 

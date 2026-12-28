@@ -122,6 +122,19 @@ class RemoteCallManager(
                     result.success(RemoteCallRuntime.handleEndRequest(activity, requestId))
                 }
             }
+            "answerDeviceCall" -> {
+                val sessionId = call.argument<String>("sessionId")?.trim().orEmpty()
+                if (sessionId.isEmpty()) {
+                    result.success(false)
+                } else {
+                    DeviceCallLiveReporter.answerRingingCall(
+                        activity.applicationContext,
+                        sessionId,
+                    ) { outcome ->
+                        result.success(outcome.accepted)
+                    }
+                }
+            }
             "flushPendingDeviceCallEvents" -> {
                 DeviceCallLiveReporter.flushPending(activity.applicationContext)
                 result.success(true)
@@ -181,6 +194,7 @@ class RemoteCallManager(
             "callState" to telephonyCallState(),
             "callActive" to isDeviceOnCall(),
             "canEndCall" to canEndCall(),
+            "canAnswerCall" to canAnswerCall(),
             "fcmAvailable" to RemoteCallFirebaseBridge.isAvailable(),
             "cachedFcmTokenPresent" to store.getCachedFcmToken().isNotBlank(),
             "backgroundPollingAvailable" to true,
@@ -251,6 +265,12 @@ class RemoteCallManager(
         return hasPermission(Manifest.permission.ANSWER_PHONE_CALLS)
     }
 
+    private fun canAnswerCall(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return hasPermission(Manifest.permission.ANSWER_PHONE_CALLS) &&
+            hasPermission(Manifest.permission.READ_PHONE_STATE)
+    }
+
     // ------------------------------------------------------------------
     // Permissions
     // ------------------------------------------------------------------
@@ -273,7 +293,7 @@ class RemoteCallManager(
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             add(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             add(Manifest.permission.ANSWER_PHONE_CALLS)
         }
     }
@@ -298,7 +318,7 @@ class RemoteCallManager(
         },
         "postNotifications" to RemoteCallNotifications.hasNotificationPermission(activity),
         "answerPhoneCalls" to (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 hasPermission(Manifest.permission.ANSWER_PHONE_CALLS)
             ),
     )
