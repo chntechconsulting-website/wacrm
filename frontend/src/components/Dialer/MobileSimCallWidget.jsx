@@ -33,6 +33,7 @@ import {
 } from '../../utils/dialHandlerRegistry';
 import { useVoiceGatewaySoftphone } from './useVoiceGatewaySoftphone';
 import VoiceGatewayPanel from './VoiceGatewayPanel';
+import useDraggablePosition from './useDraggablePosition';
 import './MobileSimCallWidget.css';
 
 const TERMINAL_STATUSES = new Set([
@@ -564,6 +565,16 @@ const DetailRow = ({ label, value, sub, badge, badgeTone }) => {
 const MobileSimCallWidget = () => {
   const navigate = useNavigate();
   const gateway = useVoiceGatewaySoftphone();
+
+  // Let the user drag the floating Mobile SIM Dialer pill / window anywhere on
+  // screen; position is remembered across page reloads.
+  const {
+    rootRef,
+    rootStyle,
+    rootClassName,
+    handleProps,
+    clickGuardProps
+  } = useDraggablePosition('mobile_sim_widget_position');
   const applyGatewayVoiceCallStatus = gateway.applyVoiceCallStatus;
   const applyGatewayStatus = gateway.applyVoiceGatewayStatus;
   const recoverGatewayFromServer = gateway.recoverFromServer;
@@ -1974,7 +1985,12 @@ const MobileSimCallWidget = () => {
   }
 
   return (
-    <div className="msc-container">
+    <div
+      ref={rootRef}
+      className={`msc-container${rootClassName ? ` ${rootClassName}` : ''}`}
+      style={rootStyle}
+      {...clickGuardProps}
+    >
       {/* ---------------------------------------------------------------
           Minimized floating pill (docked bottom-right, like CRM Softphone)
       --------------------------------------------------------------- */}
@@ -1982,8 +1998,9 @@ const MobileSimCallWidget = () => {
         <button
           type="button"
           className="msc-minimized-pill"
+          {...handleProps}
           onClick={() => setPopupMinimized(false)}
-          title="Open Mobile SIM Dialer"
+          title="Open Mobile SIM Dialer (drag to move)"
           aria-label="Open Mobile SIM Dialer"
           aria-expanded="false"
         >
@@ -2007,7 +2024,7 @@ const MobileSimCallWidget = () => {
           aria-modal="false"
           aria-labelledby="msc-window-title"
         >
-          <header className="msc-window-header">
+          <header className="msc-window-header" {...handleProps}>
             <div className="msc-window-brand">
               <span className="msc-header-icon">
                 <Smartphone size={16} />

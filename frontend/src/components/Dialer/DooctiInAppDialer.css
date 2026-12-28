@@ -1533,3 +1533,35 @@
     height: 54px;
   }
 }
+
+/* Draggable floating CRM Softphone widget */
+.doocti-container.is-dragging {
+  transition: none !important;
+}
+
+.doocti-container.is-dragging .doocti-minimized-pill,
+.doocti-container.is-dragging .doocti-minimized-pill:hover {
+  transform: none;
+}
+
+.doocti-minimized-pill {
+  touch-action: none;
+  cursor: grab;
+}
+
+.doocti-minimized-pill:active {
+  cursor: grabbing;
+}
+
+.native-dialer-header {
+  cursor: grab;
+  touch-action: none;
+}
+
+.native-dialer-header:active {
+  cursor: grabbing;
+}
+
+.native-dialer-header button {
+  cursor: pointer;
+}

@@ -35,6 +35,7 @@ import { formatLeadReceived } from '../../utils/dateUtils';
 import { getCurrentEmployeeId } from '../../utils/incomingCallRouting';
 import PingoMascot from '../Common/PingoMascot';
 import { registerDooctiDialHandler, setDooctiReadiness, setDooctiWidgetMounted } from '../../utils/dialHandlerRegistry';
+import useDraggablePosition from './useDraggablePosition';
 
 // Default configuration loaded dynamically from server with verified DooCTI defaults
 const DEFAULT_DOOCTI_CONFIG = {
@@ -213,6 +214,16 @@ const getAvatarColor = (name) => {
 const DooctiInAppDialer = () => {
   const { user } = useAuth();
   const currentEmployeeId = getCurrentEmployeeId(user);
+
+  // Let the user drag the floating CRM Softphone pill / window anywhere on
+  // screen; position is remembered across page reloads.
+  const {
+    rootRef,
+    rootStyle,
+    rootClassName,
+    handleProps,
+    clickGuardProps
+  } = useDraggablePosition('doocti_softphone_widget_position');
 
   // Floating Window State
   const [isMinimized, setIsMinimized] = useState(() => {
@@ -1512,7 +1523,12 @@ const DooctiInAppDialer = () => {
   if (dooctiAssignment !== 'ready') return null;
 
   return (
-    <div className="doocti-container">
+    <div
+      ref={rootRef}
+      className={`doocti-container${rootClassName ? ` ${rootClassName}` : ''}`}
+      style={rootStyle}
+      {...clickGuardProps}
+    >
       {/* Hidden Audio Player for Recordings */}
       <audio 
         ref={audioPlayerRef} 
@@ -1527,8 +1543,9 @@ const DooctiInAppDialer = () => {
       {isMinimized && (
         <div 
           className="doocti-minimized-pill"
+          {...handleProps}
           onClick={() => toggleMinimize(false)}
-          title="Click to open CRM Softphone"
+          title="Click to open CRM Softphone (drag to move)"
         >
           <div className="doocti-status-dot-wrapper">
             <div className={`doocti-status-dot ${isRinging ? 'ringing' : 'pulsing'}`} />
@@ -1567,7 +1584,7 @@ const DooctiInAppDialer = () => {
         aria-hidden={isMinimized ? 'true' : 'false'}
       >
         {/* Top Header */}
-        <div className="native-dialer-header">
+        <div className="native-dialer-header" {...handleProps}>
           <div className="dialer-brand-group">
             <PingoMascot pose="run" height={34} withShadow={false} />
             <div className="doocti-status-dot-wrapper">

@@ -25,6 +25,7 @@ import {
 import { useDialer } from '../../context/DialerContext';
 import API from '../../services/api';
 import { dialViaDooctiDirect } from '../../utils/dialHandlerRegistry';
+import useDraggablePosition from './useDraggablePosition';
 import './CRMDialer.css';
 
 const COUNTRY_CODES = [
@@ -93,6 +94,16 @@ const CRMDialer = () => {
   const [showInCallKeypad, setShowInCallKeypad] = useState(false);
   const [notesSavedToast, setNotesSavedToast] = useState(false);
   const [loggingManual, setLoggingManual] = useState(false);
+
+  // Let the user drag the floating launcher / minimized / expanded dialer
+  // anywhere on screen; position is remembered across page reloads.
+  const {
+    rootRef,
+    rootStyle,
+    rootClassName,
+    handleProps,
+    clickGuardProps
+  } = useDraggablePosition('crm_dialer_widget_position');
 
   const handleLogManualFallback = async () => {
     try {
@@ -166,7 +177,15 @@ const CRMDialer = () => {
   // If dialer is not open at all, render only the floating dialer launcher button
   if (!isOpen) {
     return (
-      <div className="crm-dialer-launcher" onClick={() => openDialer()} title="Open Phone Dialer">
+      <div
+        ref={rootRef}
+        className={`crm-dialer-launcher${rootClassName ? ` ${rootClassName}` : ''}`}
+        style={rootStyle}
+        {...handleProps}
+        {...clickGuardProps}
+        onClick={() => openDialer()}
+        title="Open Phone Dialer (drag to move)"
+      >
         <div className="dialer-launcher-btn">
           <PhoneCall size={22} className="launcher-icon" />
           <span className="launcher-label">Dialer</span>
@@ -179,9 +198,13 @@ const CRMDialer = () => {
   if (isMinimized) {
     return (
       <div 
-        className={`crm-dialer-minimized ${isCallActive ? 'in-call' : ''}`}
+        ref={rootRef}
+        className={`crm-dialer-minimized${isCallActive ? ' in-call' : ''}${rootClassName ? ` ${rootClassName}` : ''}`}
+        style={rootStyle}
+        {...handleProps}
+        {...clickGuardProps}
         onClick={toggleMinimize}
-        title="Restore Phone Dialer"
+        title="Restore Phone Dialer (drag to move)"
       >
         <div className="minimized-content">
           <div className={`minimized-icon-box ${isCallActive ? 'pulsing' : ''}`}>
@@ -216,9 +239,16 @@ const CRMDialer = () => {
 
   // Main Expanded Dialer Panel
   return (
-    <div className="crm-dialer-container" onKeyDown={handleKeyDown} tabIndex="0">
+    <div
+      ref={rootRef}
+      className={`crm-dialer-container${rootClassName ? ` ${rootClassName}` : ''}`}
+      style={rootStyle}
+      {...clickGuardProps}
+      onKeyDown={handleKeyDown}
+      tabIndex="0"
+    >
       {/* Dialer Header */}
-      <div className="dialer-header">
+      <div className="dialer-header" {...handleProps}>
         <div className="dialer-header-brand">
           <div className={`dialer-header-icon ${isCallActive ? 'live' : ''}`}>
             <PhoneCall size={16} />

@@ -1162,3 +1162,39 @@
     display: none;
   }
 }
+
+/* Draggable floating dialer widgets */
+.crm-dialer-launcher,
+.crm-dialer-minimized {
+  touch-action: none;
+  cursor: grab;
+}
+
+.crm-dialer-launcher:active,
+.crm-dialer-minimized:active {
+  cursor: grabbing;
+}
+
+.crm-dialer-launcher.is-dragging,
+.crm-dialer-minimized.is-dragging,
+.crm-dialer-container.is-dragging {
+  transition: none !important;
+}
+
+.crm-dialer-launcher.is-dragging,
+.crm-dialer-launcher.is-dragging:hover {
+  transform: none;
+}
+
+.dialer-header {
+  cursor: grab;
+  touch-action: none;
+}
+
+.dialer-header:active {
+  cursor: grabbing;
+}
+
+.dialer-header button {
+  cursor: pointer;
+}

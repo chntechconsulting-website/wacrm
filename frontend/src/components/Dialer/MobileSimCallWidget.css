@@ -2215,8 +2215,40 @@ body:has(.doocti-container) .msc-container {
   }
 
   .msc-minimized-pill {
-    max-width: calc(100vw - 16px);
+  max-width: calc(100vw - 16px);
   }
+}
+
+/* Draggable floating Mobile SIM Dialer widget */
+.msc-container.is-dragging {
+  transition: none !important;
+}
+
+.msc-container.is-dragging .msc-minimized-pill,
+.msc-container.is-dragging .msc-minimized-pill:hover {
+  transform: none;
+}
+
+.msc-minimized-pill {
+  touch-action: none;
+  cursor: grab;
+}
+
+.msc-minimized-pill:active {
+  cursor: grabbing;
+}
+
+.msc-window-header {
+  cursor: grab;
+  touch-action: none;
+}
+
+.msc-window-header:active {
+  cursor: grabbing;
+}
+
+.msc-window-header button {
+  cursor: pointer;
 }
 
 /* -------------------------------------------------------------
