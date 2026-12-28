@@ -1,0 +1,72 @@
+=== START 2026-12-28T06:10:46Z ===
+=== DEPLOY AS ROOT (hook runs during backend import) ===
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 807ms
+[4/5] Checking backend...
+Backend import OK
+[5/5] Restarting backend...
+curl: (7) Failed to connect to 127.0.0.1 port 8000 after 0 ms: Could not connect to server
+ERROR: Backend health check failed.
+Dec 28 06:10:31 server.wapluscrm.com uvicorn[111067]: INFO:     223.185.217.46:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:32 server.wapluscrm.com uvicorn[111067]: INFO:     106.192.170.122:0 - "POST /api/ivr/calls/802/recording-status HTTP/1.1" 200 OK
+Dec 28 06:10:33 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:35 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/followups/reminders/active HTTP/1.1" 200 OK
+Dec 28 06:10:35 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/mobile-calls/requests?active_only=true&limit=1 HTTP/1.1" 200 OK
+Dec 28 06:10:35 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/mobile-calls/device-calls/active HTTP/1.1" 200 OK
+Dec 28 06:10:35 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/employees/?status_filter=ACTIVE HTTP/1.1" 200 OK
+Dec 28 06:10:35 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "POST /api/notifications/lead-assignment/claim-next HTTP/1.1" 200 OK
+Dec 28 06:10:35 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/notifications?is_read=false&limit=100 HTTP/1.1" 200 OK
+Dec 28 06:10:35 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/workflow/sales/pending-support-conversions HTTP/1.1" 200 OK
+Dec 28 06:10:35 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/ivr/calls?limit=10&employee_id=19 HTTP/1.1" 200 OK
+Dec 28 06:10:35 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/ivr/calls?limit=40 HTTP/1.1" 200 OK
+Dec 28 06:10:35 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:36 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "GET /api/notifications?is_read=false&limit=100 HTTP/1.1" 200 OK
+Dec 28 06:10:36 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "GET /api/followups/reminders/active HTTP/1.1" 200 OK
+Dec 28 06:10:36 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "GET /api/workflow/sales/pending-support-conversions HTTP/1.1" 200 OK
+Dec 28 06:10:36 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "GET /api/ivr/calls?limit=40 HTTP/1.1" 200 OK
+Dec 28 06:10:36 server.wapluscrm.com uvicorn[111067]: INFO:     223.185.217.46:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:38 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:41 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:41 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/ivr/calls?limit=40 HTTP/1.1" 200 OK
+Dec 28 06:10:42 server.wapluscrm.com uvicorn[111067]: INFO:     223.185.217.46:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:43 server.wapluscrm.com uvicorn[111067]: INFO:     106.192.170.122:0 - "POST /api/ivr/calls/821/recording-status HTTP/1.1" 200 OK
+Dec 28 06:10:43 server.wapluscrm.com uvicorn[111067]: INFO:     103.130.91.173:0 - "GET /api/followups/reminders/active HTTP/1.1" 200 OK
+Dec 28 06:10:43 server.wapluscrm.com uvicorn[111067]: INFO:     103.130.91.173:0 - "GET /api/notifications?is_read=false&limit=100 HTTP/1.1" 200 OK
+Dec 28 06:10:43 server.wapluscrm.com uvicorn[111067]: INFO:     103.130.91.173:0 - "GET /api/ivr/calls?limit=40 HTTP/1.1" 200 OK
+Dec 28 06:10:43 server.wapluscrm.com uvicorn[111067]: INFO:     103.130.91.173:0 - "GET /api/workflow/sales/pending-support-conversions HTTP/1.1" 200 OK
+Dec 28 06:10:43 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:45 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/mobile-calls/requests?active_only=true&limit=1 HTTP/1.1" 200 OK
+Dec 28 06:10:45 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/mobile-calls/device-calls/active HTTP/1.1" 200 OK
+Dec 28 06:10:45 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/ivr/calls?limit=10&employee_id=19 HTTP/1.1" 200 OK
+Dec 28 06:10:46 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:47 server.wapluscrm.com uvicorn[111067]: INFO:     223.185.217.46:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:47 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/ivr/calls?limit=40 HTTP/1.1" 200 OK
+Dec 28 06:10:48 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:50 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "POST /api/notifications/lead-assignment/claim-next HTTP/1.1" 200 OK
+Dec 28 06:10:51 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/followups/reminders/active HTTP/1.1" 200 OK
+Dec 28 06:10:51 server.wapluscrm.com uvicorn[111067]: INFO:     183.82.250.237:0 - "GET /api/ivr/calls?limit=40 HTTP/1.1" 200 OK
+Dec 28 06:10:52 server.wapluscrm.com uvicorn[111067]: INFO:     223.178.87.211:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:52 server.wapluscrm.com uvicorn[111067]: INFO:     223.185.217.46:0 - "POST /api/mobile-calls/devices/heartbeat HTTP/1.1" 200 OK
+Dec 28 06:10:53 server.wapluscrm.com systemd[1]: Stopping wacrm-backend.service - WaCRM FastAPI Backend...
+Dec 28 06:10:53 server.wapluscrm.com uvicorn[111067]: INFO:     Shutting down
+Dec 28 06:10:53 server.wapluscrm.com uvicorn[111067]: INFO:     Waiting for application shutdown.
+Dec 28 06:10:53 server.wapluscrm.com uvicorn[111067]: INFO:     Application shutdown complete.
+Dec 28 06:10:53 server.wapluscrm.com uvicorn[111067]: INFO:     Finished server process [111067]
+Dec 28 06:10:53 server.wapluscrm.com systemd[1]: wacrm-backend.service: Deactivated successfully.
+Dec 28 06:10:53 server.wapluscrm.com systemd[1]: Stopped wacrm-backend.service - WaCRM FastAPI Backend.
+Dec 28 06:10:53 server.wapluscrm.com systemd[1]: wacrm-backend.service: Consumed 17.468s CPU time over 4min 13.581s wall clock time, 610.2M memory peak.
+Dec 28 06:10:53 server.wapluscrm.com systemd[1]: [121B blob data]
+Dec 28 06:10:53 server.wapluscrm.com systemd[1]: Started wacrm-backend.service - WaCRM FastAPI Backend.
+=== STATUS ===
+2026-12-28T06:10:55.404404+00:00 success /tmp/wacrm_devpost.json
+
+=== ERROR ===
+cat: /tmp/wacrm_devpost_error.txt: No such file or directory
+
+=== RESULT SIZE ===
+67413 /tmp/wacrm_devpost.json
+=== SERVICE ===
+active
