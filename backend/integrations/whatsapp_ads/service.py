@@ -462,6 +462,22 @@ class WhatsAppAdLeadService:
             attribution_id=attribution.id,
         )
 
+        # Queue the initial Click-to-WhatsApp Conversions API event in the
+        # same transaction now that attribution.id exists. Best-effort: a
+        # CAPI configuration problem must never drop the lead.
+        try:
+            from integrations.meta.capi_service import (
+                enqueue_ctwa_initial_for_attribution,
+            )
+
+            enqueue_ctwa_initial_for_attribution(db, lead, attribution)
+        except Exception as capi_exc:
+            logger.debug(
+                "Meta CAPI CTWA enqueue skipped for lead %s: %s",
+                getattr(lead, "id", None),
+                type(capi_exc).__name__,
+            )
+
         db.commit()
 
         logger.info(

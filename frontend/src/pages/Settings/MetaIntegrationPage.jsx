@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   Globe
 } from 'lucide-react';
+import MetaCapiCard from './MetaCapiCard';
 import './MetaIntegrationPage.css';
 
 const MetaIntegrationPage = () => {
@@ -454,6 +455,9 @@ const MetaIntegrationPage = () => {
             </div>
           )}
         </div>
+
+        {/* Section: Meta Conversions API (CRM events) */}
+        <MetaCapiCard showToast={showToast} />
 
         {/* Section 2: Bottom Grid (Webhook Configuration & Step Guide) */}
         <div className="meta-bottom-grid">

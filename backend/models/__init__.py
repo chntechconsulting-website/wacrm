@@ -18,6 +18,7 @@ from models.audit_log import AuditLog
 from models.monitoring import EmployeeActivityLog, EmployeePresence, FieldVisit, MonitoringSetting
 from models.deletion_request import DeletionRequest
 from models.meta_page import MetaPage
+from models.meta_capi_event import MetaCapiEvent
 from models.quotation import Quotation
 from models.workflow import FinanceHandoff, SupportHandoff, WorkflowTimelineEvent
 from models.role import Role, RolePermission
@@ -139,6 +140,7 @@ __all__ = [
     "MonitoringSetting",
     "DeletionRequest",
     "MetaPage",
+    "MetaCapiEvent",
     "Quotation",
     "FinanceHandoff",
     "SupportHandoff",

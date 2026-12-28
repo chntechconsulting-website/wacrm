@@ -324,6 +324,7 @@ def serve_signed_media(
     )
 
 from integrations.meta.webhook import router as meta_webhook_router
+from integrations.meta.capi_router import router as meta_capi_router
 from integrations.website.router import router as website_lead_router
 from integrations.whatsapp.webhook import webhook_router as whatsapp_webhook_router
 from integrations.whatsapp_ads.webhook import router as whatsapp_ad_webhook_router
@@ -368,6 +369,7 @@ app.include_router(notification_ws.router)
 app.include_router(internal_chat.router, prefix=settings.API_V1_STR)
 app.include_router(internal_chat.ws_router)
 app.include_router(meta_webhook_router, prefix=settings.API_V1_STR)
+app.include_router(meta_capi_router, prefix=settings.API_V1_STR)
 app.include_router(website_lead_router, prefix=settings.API_V1_STR)
 app.include_router(whatsapp_webhook_router, prefix=settings.API_V1_STR)
 app.include_router(whatsapp_ad_webhook_router, prefix=settings.API_V1_STR)
@@ -1652,6 +1654,16 @@ async def startup_db_client():
         print("WhatsApp Ad attribution resolver launched.")
     except Exception as ex:
         print(f"Failed to start WhatsApp Ad attribution resolver: {ex}")
+
+    # Launch Meta Conversions API (CAPI) outbox sender. Each event is sent
+    # individually with the tenant's own Dataset ID and CAPI token.
+    try:
+        import asyncio
+        from integrations.meta.capi_service import start_capi_sender
+        asyncio.create_task(start_capi_sender(interval_seconds=30))
+        print("Meta Conversions API sender launched.")
+    except Exception as ex:
+        print(f"Failed to start Meta Conversions API sender: {ex}")
 
     # Launch Follow-up 1-Hour Reminder Background Scheduler
     try:

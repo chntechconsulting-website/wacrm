@@ -397,6 +397,27 @@ class MetaLeadService:
             commit=True
         )
 
+        # Queue the initial Conversions API event. For new leads the outbox
+        # mapper listener has already done this inside the insert transaction;
+        # this explicit, idempotent call covers re-inquiries where the lead
+        # already existed and uses the incoming (new) leadgen_id.
+        try:
+            from .capi_service import enqueue_native_initial_for_lead
+
+            enqueue_native_initial_for_lead(
+                db,
+                lead,
+                leadgen_id=leadgen_id,
+                occurred_at=getattr(lead, "latest_enquiry_date", None),
+                commit=True,
+            )
+        except Exception as capi_exc:  # never break Meta lead ingestion
+            logger.debug(
+                "Meta CAPI enqueue skipped for lead %s: %s",
+                getattr(lead, "id", None),
+                type(capi_exc).__name__,
+            )
+
         _last_sync = datetime.datetime.utcnow()
         logger.info(f"Successfully processed Meta lead! ID: {lead.id}, Name: {lead.name}, Page: {page_name}, is_reinquiry: {is_reinquiry}")
         return lead
