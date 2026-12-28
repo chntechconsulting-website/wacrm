@@ -1,5 +1,10 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import API from '../services/api';
+import {
+  clearAllRecordingCaches,
+  clearRecordingCachesExceptUser,
+  recordingUserKey,
+} from '../utils/recordingCache';
 
 const AuthContext = createContext();
 
@@ -21,6 +26,7 @@ export const AuthProvider = ({ children }) => {
 
     try {
       const res = await API.get('/auth/me');
+      await clearRecordingCachesExceptUser(recordingUserKey(res.data));
       setUser(res.data);
       localStorage.setItem('crm_user', JSON.stringify(res.data));
       setAuthError(null);
@@ -30,6 +36,7 @@ export const AuthProvider = ({ children }) => {
       
       if (status === 401 || status === 403) {
         // Session cookie is definitively invalid or expired -> purge session
+        await clearAllRecordingCaches();
         localStorage.removeItem('crm_user');
         setUser(null);
         setAuthError(null);
@@ -79,6 +86,7 @@ export const AuthProvider = ({ children }) => {
     }
 
     const { user: userData } = res.data;
+    await clearRecordingCachesExceptUser(recordingUserKey(userData));
     localStorage.setItem('crm_user', JSON.stringify(userData));
 
     setUser(userData);
@@ -95,6 +103,7 @@ export const AuthProvider = ({ children }) => {
     if (!userData) {
       throw new Error('The server did not return a user session.');
     }
+    await clearRecordingCachesExceptUser(recordingUserKey(userData));
     localStorage.setItem('crm_user', JSON.stringify(userData));
     setUser(userData);
     setAuthError(null);
@@ -103,6 +112,7 @@ export const AuthProvider = ({ children }) => {
 
   const refreshUser = async () => {
     const res = await API.get('/auth/me');
+    await clearRecordingCachesExceptUser(recordingUserKey(res.data));
     setUser(res.data);
     localStorage.setItem('crm_user', JSON.stringify(res.data));
     return res.data;
@@ -114,6 +124,7 @@ export const AuthProvider = ({ children }) => {
     } catch (e) {
       // Ignore network errors on logout
     } finally {
+      await clearAllRecordingCaches();
       localStorage.removeItem('crm_user');
       setUser(null);
       setAuthError(null);

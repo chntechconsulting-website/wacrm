@@ -418,6 +418,15 @@ def reconcile_unanswered_calls_with_cdr(
         # 144-byte header-only MP3 for unanswered attempts.
         cleared_placeholder = False
         stored_url = str(call.recording_url or "").strip()
+        if stored_url and DooctiRecordingService.is_verified_recording(call):
+            stats["has_audio"] += 1
+            if len(skipped) < 10:
+                skipped.append({
+                    "provider_call_id": prov_id,
+                    "reason": "call_has_recording",
+                    "recording_url": stored_url,
+                })
+            continue
         if stored_url:
             audio_url = DooctiRecordingService.canonical_storage_url(
                 stored_url, base_url
@@ -486,6 +495,12 @@ def reconcile_unanswered_calls_with_cdr(
             call.recording_duration_seconds = None
             call.recording_source = None
             call.recording_attached_at = None
+            call.recording_status = None
+            call.recording_status_detail = None
+            call.recording_checksum = None
+            call.recording_file_size_bytes = None
+            call.recording_version = None
+            call.recording_verified_at = None
         try:
             db.commit()
         except Exception as exc:

@@ -869,6 +869,8 @@ async def startup_db_client():
                     "ALTER TABLE call_logs ADD COLUMN recording_status VARCHAR(40) NULL",
                     "ALTER TABLE call_logs ADD COLUMN recording_status_detail VARCHAR(255) NULL",
                     "ALTER TABLE call_logs ADD COLUMN recording_checksum VARCHAR(64) NULL",
+                    "ALTER TABLE call_logs ADD COLUMN recording_file_size_bytes INT NULL",
+                    "ALTER TABLE call_logs ADD COLUMN recording_version VARCHAR(100) NULL",
                     "ALTER TABLE call_logs ADD COLUMN recording_verified_at DATETIME NULL",
                     "ALTER TABLE call_logs ADD COLUMN recording_consent_at DATETIME NULL",
                     "ALTER TABLE call_logs ADD COLUMN native_call_reference VARCHAR(100) NULL",

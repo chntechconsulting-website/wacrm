@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { clearAllRecordingCaches } from '../utils/recordingCache';
 
 const API = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
@@ -127,6 +128,7 @@ API.interceptors.response.use(
     
     // Only handle 401 for authenticated core CRM endpoints, never for login or external integration webhooks
     if (!isExcludedFromLogout && error.response && error.response.status === 401) {
+      void clearAllRecordingCaches();
       localStorage.removeItem('crm_user');
       invalidateApiCache();
       

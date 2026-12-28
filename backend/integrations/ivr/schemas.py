@@ -78,6 +78,13 @@ class CallLogResponse(BaseModel):
     # AVAILABLE | PENDING_SYNC | RECORDING_UNAVAILABLE |
     # UPLOAD_FAILED | VERIFICATION_FAILED
     recording_status: Optional[str] = "RECORDING_UNAVAILABLE"
+    # Additive normalized playback metadata for clients. ``recording_status``
+    # keeps its historic values for backwards compatibility.
+    # recording_state: Pending | Processing | Ready | Failed | Unavailable
+    recording_state: Optional[str] = None
+    recording_available: bool = False
+    recording_file_size_bytes: Optional[int] = None
+    recording_version: Optional[str] = None
     lead_name: Optional[str] = None
     employee_name: Optional[str] = None
     employee_extension: Optional[str] = None

@@ -1696,6 +1696,77 @@ class TestWebhookCallBatches(RecordingTestBase):
         db.close()
 
 
+class TestRecordingPersistence(RecordingTestBase):
+    def test_attach_recording_persists_verified_metadata(self):
+        call_id = "1793333906.131200161"
+        url = storage_url(call_id)
+        self.add_call(call_id)
+
+        db = self.db()
+        call = self.load_call(db, call_id)
+        attached = DooctiRecordingService.attach_recording(
+            call,
+            db,
+            url,
+            recording_id=call_id,
+            duration=42,
+            source="DOOCTI",
+            commit=True,
+            file_size_bytes=12345,
+        )
+        db.close()
+
+        self.assertTrue(attached)
+        stored = self.get_call(call_id)
+        self.assertEqual(stored.recording_url, url)
+        self.assertEqual(stored.recording_id, call_id)
+        self.assertEqual(stored.recording_status, "AVAILABLE")
+        self.assertEqual(stored.recording_duration_seconds, 42)
+        self.assertEqual(stored.recording_file_size_bytes, 12345)
+        self.assertIsNotNone(stored.recording_version)
+        self.assertEqual(len(stored.recording_version), 64)
+        self.assertIsNotNone(stored.recording_verified_at)
+        self.assertIsNotNone(stored.recording_attached_at)
+
+    def test_verified_recording_skips_provider_probe_and_placeholder_release(self):
+        call_id = "1793333906.131200162"
+        url = storage_url(call_id)
+        self.add_call(
+            call_id,
+            recording_url=url,
+            recording_id=call_id,
+            recording_status="AVAILABLE",
+            recording_version="stable-version",
+            recording_verified_at=get_ist_now(),
+        )
+
+        db = self.db()
+        call = self.load_call(db, call_id)
+        with mock.patch.object(
+            DooctiRecordingService,
+            "is_definitely_empty_recording",
+            side_effect=AssertionError("verified recording must not be probed"),
+        ), mock.patch.object(
+            DooctiRecordingService,
+            "fetch_bucket_recordings_for_date",
+            side_effect=AssertionError("verified recording must not hit bucket"),
+        ), mock.patch.object(
+            DooctiRecordingService,
+            "resolve_provider_recording_url",
+            side_effect=AssertionError("verified recording must not resolve provider"),
+        ):
+            resolved = DooctiRecordingService.match_recording_for_call(call, db)
+            released = DooctiRecordingService.release_empty_placeholder_recordings(db)
+        db.close()
+
+        self.assertEqual(resolved, url)
+        self.assertEqual(released, 0)
+        stored = self.get_call(call_id)
+        self.assertEqual(stored.recording_url, url)
+        self.assertEqual(stored.recording_status, "AVAILABLE")
+        self.assertEqual(stored.recording_version, "stable-version")
+
+
 class TestStartupSchedulers(unittest.TestCase):
     def test_startup_handler_can_create_background_tasks(self):
         # asyncio.create_task() needs a running loop. Starlette executes sync

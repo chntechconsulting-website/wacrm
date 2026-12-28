@@ -49,6 +49,8 @@ class CallLog(TenantMixin, Base):
     recording_status = Column(String(40), nullable=True)
     recording_status_detail = Column(String(255), nullable=True)
     recording_checksum = Column(String(64), nullable=True)
+    recording_file_size_bytes = Column(Integer, nullable=True)
+    recording_version = Column(String(100), nullable=True)
     recording_verified_at = Column(DateTime, nullable=True)
     recording_consent_at = Column(DateTime, nullable=True)
     

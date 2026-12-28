@@ -36,6 +36,13 @@ import {
 import { formatLocalDateTime, formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { formatPhoneDisplay } from '../../utils/phoneDisplay.js';
 import { isUsableDuration, probeAudioDuration, rewindAfterProbe } from '../../utils/audioUtils';
+import { loadRecordingAudio, recordingUserKey } from '../../utils/recordingCache';
+import {
+  RECORDING_STATES,
+  normalizeRecordingState,
+  shouldContinueFastPolling,
+  shouldPollCallLogs,
+} from '../../utils/recordingState';
 import {
   getDooctiReadiness,
   isDooctiCallable,
@@ -62,23 +69,47 @@ const AudioRecordingPlayer = ({
   src,
   logId,
   recordingId,
+  recordingVersion,
+  recordingChecksum,
+  userId,
   recordingDuration = 0,
   fallbackDuration = 0,
 }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [audioDuration, setAudioDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
-  const [isReady, setIsReady] = useState(false);
+  const [audioObjectUrl, setAudioObjectUrl] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
   const [isFailed, setIsFailed] = useState(false);
 
   const audioRef = useRef(null);
+  const objectUrlRef = useRef('');
+  const loadAttemptRef = useRef(0);
+  const shouldAutoPlayRef = useRef(false);
   const probedDurationRef = useRef(false);
   const probePendingRef = useRef(false);
   const normalizedSrc = normalizeRecordingSrc(src);
+  const stableSrcPath = normalizedSrc ? normalizedSrc.split('?')[0] : '';
+  const recordingIdentity = [
+    logId ?? '',
+    recordingVersion || recordingChecksum || recordingId || stableSrcPath,
+  ].join('|');
 
-  // Reset all audio state when this row's recording (or its identity) changes.
-  // A new recording must never inherit the previous file's duration/cursor.
+  const revokeObjectUrl = () => {
+    if (!objectUrlRef.current) return;
+    try {
+      URL.revokeObjectURL(objectUrlRef.current);
+    } catch {
+      /* ignore */
+    }
+    objectUrlRef.current = '';
+  };
+
+  // Reset all audio state when this recording's stable identity/version
+  // changes. A new recording must never inherit the previous file's object URL,
+  // duration or cursor, while signed-token query rotation must not reset it.
   useEffect(() => {
+    loadAttemptRef.current += 1;
     const element = audioRef.current;
     if (element) {
       try {
@@ -93,29 +124,31 @@ const AudioRecordingPlayer = ({
       }
       if (element.dataset) delete element.dataset.durationProbe;
     }
+    revokeObjectUrl();
 
     setIsPlaying(false);
     setCurrentTime(0);
-    setIsReady(false);
-    setIsFailed(false);
     setAudioDuration(0);
+    setAudioObjectUrl('');
+    setIsLoading(false);
+    setIsFailed(false);
+    shouldAutoPlayRef.current = false;
     probedDurationRef.current = false;
     probePendingRef.current = false;
 
-    if (element && normalizedSrc) {
-      element.load();
-    }
-
     return () => {
-      if (element) {
+      loadAttemptRef.current += 1;
+      const el = audioRef.current;
+      if (el) {
         try {
-          element.pause();
+          el.pause();
         } catch {
           /* ignore */
         }
       }
+      revokeObjectUrl();
     };
-  }, [normalizedSrc, recordingId]);
+  }, [recordingIdentity]);
 
   // Pause when another row starts playing its own recording.
   useEffect(() => {
@@ -143,7 +176,6 @@ const AudioRecordingPlayer = ({
   const applyDuration = (dur) => {
     if (!isUsableDuration(dur)) return false;
     setAudioDuration(dur);
-    setIsReady(true);
     setIsFailed(false);
     return true;
   };
@@ -176,7 +208,6 @@ const AudioRecordingPlayer = ({
 
   const handleLoadedMetadata = () => {
     if (!audioRef.current) return;
-    setIsReady(true);
     if (!applyDuration(audioRef.current.duration)) {
       maybeProbeDuration();
     }
@@ -192,7 +223,6 @@ const AudioRecordingPlayer = ({
 
   const handleCanPlay = () => {
     if (!audioRef.current) return;
-    setIsReady(true);
     setIsFailed(false);
     if (applyDuration(audioRef.current.duration)) {
       finishProbeIfPossible();
@@ -202,35 +232,114 @@ const AudioRecordingPlayer = ({
   };
 
   const handleError = () => {
-    // When audio element cannot load the file (e.g., 404, invalid host, or not ready yet)
-    setIsReady(false);
+    // Never leave a fake Play button active when the browser cannot decode or
+    // load the fetched bytes.
+    setIsPlaying(false);
+    setIsLoading(false);
     setIsFailed(true);
+    revokeObjectUrl();
+    setAudioObjectUrl('');
   };
 
-  const togglePlay = () => {
-    if (!audioRef.current || !isReady) return;
-    if (isPlaying) {
-      audioRef.current.pause();
-      setIsPlaying(false);
-    } else {
-      const el = audioRef.current;
-      // If the duration probe left the cursor at the end, rewind first.
-      rewindAfterProbe(el);
-      // Cancel any in-flight probe so it cannot jump back to 0 mid-playback.
-      probePendingRef.current = false;
-      if (el.dataset) delete el.dataset.durationProbe;
-      if (el.currentTime > 1e6) {
+  const startPlayback = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    // If the duration probe left the cursor at the end, rewind first.
+    rewindAfterProbe(el);
+    // Cancel any in-flight probe so it cannot jump back to 0 mid-playback.
+    probePendingRef.current = false;
+    if (el.dataset) delete el.dataset.durationProbe;
+    if (el.currentTime > 1e6) {
+      try {
         el.currentTime = 0;
+      } catch {
+        /* ignore */
       }
-      // Tell every other row to pause before this recording starts.
-      window.dispatchEvent(
-        new CustomEvent(RECORDING_PLAY_EVENT, { detail: { audio: el, logId } })
-      );
-      el.play().then(() => {
-        setIsPlaying(true);
-      }).catch(err => {
-        console.warn("Audio playback error:", err);
+    }
+    // Tell every other row to pause before this recording starts.
+    window.dispatchEvent(
+      new CustomEvent(RECORDING_PLAY_EVENT, { detail: { audio: el, logId } })
+    );
+    let playPromise;
+    try {
+      playPromise = el.play();
+    } catch (err) {
+      console.warn('Audio playback error:', err);
+      setIsPlaying(false);
+      return;
+    }
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          setIsPlaying(true);
+        })
+        .catch((err) => {
+          console.warn('Audio playback error:', err);
+          setIsPlaying(false);
+        });
+    } else {
+      setIsPlaying(true);
+    }
+  };
+
+  // Once the fetched/cached blob URL has been committed to the audio element,
+  // start playback for the user's click.
+  useEffect(() => {
+    if (!audioObjectUrl || !shouldAutoPlayRef.current) return;
+    shouldAutoPlayRef.current = false;
+    startPlayback();
+  }, [audioObjectUrl]);
+
+  const handlePlayClick = async () => {
+    if (isLoading) return;
+    const el = audioRef.current;
+
+    if (isPlaying) {
+      if (el) {
+        try {
+          el.pause();
+        } catch {
+          /* ignore */
+        }
+      }
+      setIsPlaying(false);
+      return;
+    }
+
+    if (audioObjectUrl) {
+      startPlayback();
+      return;
+    }
+
+    if (!normalizedSrc) {
+      setIsFailed(true);
+      return;
+    }
+
+    const attempt = ++loadAttemptRef.current;
+    setIsLoading(true);
+    setIsFailed(false);
+    try {
+      const loaded = await loadRecordingAudio({
+        userId,
+        callId: logId,
+        src: normalizedSrc,
+        recordingVersion: recordingVersion || undefined,
+        recordingChecksum: recordingChecksum || undefined,
+        recordingId,
       });
+      if (attempt !== loadAttemptRef.current) return;
+      const objectUrl = URL.createObjectURL(loaded.blob);
+      revokeObjectUrl();
+      objectUrlRef.current = objectUrl;
+      shouldAutoPlayRef.current = true;
+      setAudioObjectUrl(objectUrl);
+      setIsLoading(false);
+    } catch (err) {
+      if (attempt !== loadAttemptRef.current) return;
+      console.warn('Failed to load recording audio:', err);
+      setIsLoading(false);
+      setIsFailed(true);
     }
   };
 
@@ -246,7 +355,7 @@ const AudioRecordingPlayer = ({
 
   const handleSeek = (e) => {
     const val = parseFloat(e.target.value);
-    if (audioRef.current && !isNaN(val)) {
+    if (audioRef.current && audioObjectUrl && !isNaN(val)) {
       audioRef.current.currentTime = val;
       setCurrentTime(val);
     }
@@ -272,10 +381,10 @@ const AudioRecordingPlayer = ({
     <div className="audio-player-wrapper">
       <audio
         ref={audioRef}
-        src={normalizedSrc}
+        src={audioObjectUrl || undefined}
         data-call-id={logId}
         data-recording-id={recordingId || undefined}
-        preload="metadata"
+        preload="none"
         onLoadedMetadata={handleLoadedMetadata}
         onDurationChange={handleDurationChange}
         onCanPlay={handleCanPlay}
@@ -287,12 +396,20 @@ const AudioRecordingPlayer = ({
         onError={handleError}
       />
 
-      {isReady ? (
+      {isLoading ? (
+        <span
+          className="recording-status-badge processing"
+          title="Loading audio recording..."
+        >
+          <span className="recording-pulse-dot" />
+          Loading Audio...
+        </span>
+      ) : (
         <div className="audio-recording-player">
           <button
             type="button"
             className={`audio-play-btn ${isPlaying ? 'playing' : ''}`}
-            onClick={togglePlay}
+            onClick={handlePlayClick}
             title={isPlaying ? "Pause Recording" : "Play Recording"}
           >
             {isPlaying ? <Pause size={13} /> : <Play size={13} style={{ marginLeft: '1.5px' }} />}
@@ -306,6 +423,7 @@ const AudioRecordingPlayer = ({
               step="0.1"
               value={Math.min(currentTime, effectiveDuration || 100)}
               onChange={handleSeek}
+              disabled={!audioObjectUrl}
               className="audio-seek-slider"
               style={{
                 background: `linear-gradient(to right, #2563eb ${effectiveDuration > 0 ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100)) : 0}%, #e2e8f0 ${effectiveDuration > 0 ? Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100)) : 0}%)`
@@ -317,14 +435,6 @@ const AudioRecordingPlayer = ({
             {formatAudioTime(currentTime)} / {formatAudioTime(effectiveDuration)}
           </span>
         </div>
-      ) : (
-        <span 
-          className="recording-status-badge processing" 
-          title="Loading audio recording..."
-        >
-          <span className="recording-pulse-dot" />
-          Loading Audio...
-        </span>
       )}
     </div>
   );
@@ -524,13 +634,16 @@ const CallLogsPage = () => {
   };
 
   const fastPollTimerRef = useRef(null);
-  const fastPollCountRef = useRef(0);
+  const fastPollStartedAtRef = useRef(0);
   const latestCallLogsRequestIdRef = useRef(0);
   const callLogsInFlightCountRef = useRef(0);
   const isCallLogsInitialMount = useRef(true);
   const callLogsFiltersRef = useRef({});
+  const callLogsRef = useRef([]);
 
-  // Always keep callLogsFiltersRef synced with latest state so polling and intervals preserve active filters
+  // Always keep polling refs synced with latest state so intervals make
+  // decisions from the current rows without re-creating timers.
+  callLogsRef.current = callLogs;
   callLogsFiltersRef.current = {
     statusFilter,
     directionFilter,
@@ -741,42 +854,32 @@ const CallLogsPage = () => {
     reader.readAsText(file);
   };
 
-  const startFastPolling = () => {
+  const stopFastPolling = () => {
     if (fastPollTimerRef.current) {
       clearInterval(fastPollTimerRef.current);
       fastPollTimerRef.current = null;
     }
-    fastPollCountRef.current = 0;
+  };
+
+  const startFastPolling = () => {
+    stopFastPolling();
+    fastPollStartedAtRef.current = Date.now();
 
     // Immediately fetch once using active filters from ref
     fetchCallLogs(true);
 
     fastPollTimerRef.current = setInterval(async () => {
-      fastPollCountRef.current += 1;
       const logs = await fetchCallLogs(true);
 
       // Request skipped because another fetch is still in flight - keep polling.
       if (!logs) return;
 
-      // Check if there are any recent calls still waiting for recordings
-      const hasPendingCalls = logs.some(log => {
-        const isRecRecent = log.started_at || log.created_at;
-        const diffMs = isRecRecent ? (Date.now() - new Date(isRecRecent).getTime()) : 0;
-        const isRecent = diffMs < 600000; // within last 10 minutes
-        const recStatus = String(log.recording_status || '').toUpperCase();
-        const callStatus = String(log.call_status || '').toUpperCase();
-        const isProcessing = recStatus.includes('PROCESSING') || recStatus === 'PENDING_SYNC';
-        const isConnected = ['ANSWERED', 'COMPLETED', 'CONNECTED'].includes(callStatus);
-        return isRecent && (isProcessing || (!log.recording_url && isConnected));
-      });
-
-      // Keep polling for at least ~20s even if the row has not been created yet,
-      // then stop once all recent calls have resolved (max 3 minutes).
-      if ((fastPollCountRef.current >= 10 && !hasPendingCalls) || fastPollCountRef.current >= 90) {
-        if (fastPollTimerRef.current) {
-          clearInterval(fastPollTimerRef.current);
-          fastPollTimerRef.current = null;
-        }
+      // Keep the fast poll alive for a short minimum window so a call row that
+      // has not been created yet gets picked up, then stop as soon as every
+      // recent call/recording is resolved (bounded to three minutes).
+      const elapsedMs = Date.now() - fastPollStartedAtRef.current;
+      if (!shouldContinueFastPolling({ logs, elapsedMs })) {
+        stopFastPolling();
       }
     }, 2000);
   };
@@ -837,10 +940,13 @@ const CallLogsPage = () => {
     window.addEventListener('crm-call-completed', handleCallCompleted);
     window.addEventListener('crm-doocti-call-logged', handleCallCompleted);
 
-    // Continuous auto-polling every 4 seconds as a background fallback
+    // Background fallback poll every 4 seconds, but only while there is an
+    // active call or a recent call whose recording is still pending/processing.
+    // Verified Ready/Failed/Unavailable rows never trigger polling.
     const timer = setInterval(() => {
       // Fast polling already refreshes every 2s right after a call ends.
       if (fastPollTimerRef.current) return;
+      if (!shouldPollCallLogs(callLogsRef.current)) return;
       fetchCallLogs(true);
     }, 4000);
 
@@ -848,6 +954,7 @@ const CallLogsPage = () => {
       window.removeEventListener('crm-call-completed', handleCallCompleted);
       window.removeEventListener('crm-doocti-call-logged', handleCallCompleted);
       if (fastPollTimerRef.current) clearInterval(fastPollTimerRef.current);
+      fastPollTimerRef.current = null;
       clearInterval(timer);
     };
   }, [statusFilter, directionFilter, employeeFilter, departmentFilter, providerFilter, startDateFilter, endDateFilter, search, currentPage, pageSize, user?.bd_access]);
@@ -1567,30 +1674,45 @@ const CallLogsPage = () => {
                       {/* Audio Recording */}
                       <td>
                         {(() => {
+                          const recordingState = normalizeRecordingState(log);
                           const recStatus = String(log.recording_status || '').toUpperCase();
                           const recDetail = String(log.recording_status_detail || '').trim();
-                          const isProcessing = recStatus.includes('PROCESSING') || recStatus === 'PENDING_SYNC';
-                          const isFailed = recStatus === 'UPLOAD_FAILED';
-                          const isVerificationFailed = recStatus === 'VERIFICATION_FAILED';
-                          
-                          if (log.recording_url) {
+                          const recordingVersion =
+                            log.recording_version || log.recording_checksum || log.recording_id || '';
+
+                          if (recordingState === RECORDING_STATES.READY && log.recording_url) {
                             return (
                               <AudioRecordingPlayer
-                                key={`${log.id}:${log.recording_id || log.recording_url}`}
+                                key={`${log.id}:${recordingVersion}`}
                                 src={log.recording_url}
                                 logId={log.id}
                                 recordingId={log.recording_id}
+                                recordingVersion={log.recording_version}
+                                recordingChecksum={log.recording_checksum}
+                                userId={recordingUserKey(user)}
                                 recordingDuration={log.recording_duration_seconds}
                                 fallbackDuration={log.duration_seconds}
                               />
                             );
                           }
-                          if (isProcessing) {
+                          if (
+                            recordingState === RECORDING_STATES.PENDING ||
+                            recordingState === RECORDING_STATES.PROCESSING
+                          ) {
+                            const isProcessingState = recordingState === RECORDING_STATES.PROCESSING;
                             return (
                               <div className="recording-status-cell">
-                                <span className="recording-status-badge processing" title={recDetail || 'Waiting for the device/OEM recording to be imported and synced.'}>
+                                <span
+                                  className="recording-status-badge processing"
+                                  title={
+                                    recDetail ||
+                                    (isProcessingState
+                                      ? 'Recording is being processed and synchronized.'
+                                      : 'Waiting for the device/OEM recording to be imported and synced.')
+                                  }
+                                >
                                   <span className="recording-pulse-dot" />
-                                  Pending Sync
+                                  {isProcessingState ? 'Processing' : 'Pending Sync'}
                                 </span>
                                 {recDetail && (
                                   <span className="recording-status-detail" title={recDetail}>{recDetail}</span>
@@ -1598,23 +1720,20 @@ const CallLogsPage = () => {
                               </div>
                             );
                           }
-                          if (isFailed) {
+                          if (recordingState === RECORDING_STATES.FAILED) {
+                            const isVerificationFailed = recStatus === 'VERIFICATION_FAILED';
                             return (
                               <div className="recording-status-cell">
-                                <span className="recording-status-badge failed" title={recDetail || 'The recording upload failed. Retry from the mobile app.'}>
-                                  Upload Failed
-                                </span>
-                                {recDetail && (
-                                  <span className="recording-status-detail" title={recDetail}>{recDetail}</span>
-                                )}
-                              </div>
-                            );
-                          }
-                          if (isVerificationFailed) {
-                            return (
-                              <div className="recording-status-cell">
-                                <span className="recording-status-badge verification" title={recDetail || 'The imported file did not match this call and was not attached.'}>
-                                  Verification Failed
+                                <span
+                                  className={`recording-status-badge ${isVerificationFailed ? 'verification' : 'failed'}`}
+                                  title={
+                                    recDetail ||
+                                    (isVerificationFailed
+                                      ? 'The imported file did not match this call and was not attached.'
+                                      : 'The recording upload failed. Retry from the mobile app.')
+                                  }
+                                >
+                                  {isVerificationFailed ? 'Verification Failed' : 'Upload Failed'}
                                 </span>
                                 {recDetail && (
                                   <span className="recording-status-detail" title={recDetail}>{recDetail}</span>

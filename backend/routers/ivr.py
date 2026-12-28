@@ -1,10 +1,14 @@
 import asyncio
 import hashlib
 import ipaddress
+import logging
 import os
 import json
 import re
+import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -37,8 +41,18 @@ from models.call_log import CallLog
 from models.support import CustomerPOC
 from models.integration import IntegrationConfig
 from services.auth import get_current_user, get_user_from_token
+from services.recording_metadata import (
+    build_recording_version,
+    is_verified_recording_status,
+)
 from services.tenant_context import ensure_tenant_scope, set_session_tenant, tenant_of, tenant_scope
-from services.tenant_storage import read_candidates, resolve_stored_upload, storage_directory_for_write
+from services.tenant_storage import (
+    UnsafeUploadPath,
+    read_candidates,
+    resolve_stored_upload,
+    storage_directory_for_write,
+    validate_tenant_id,
+)
 from services.platform_usage import assert_storage_quota
 from services.tenant_integrations import resolve_tenant_by_ivr_number
 from services.permission_service import (
@@ -145,6 +159,16 @@ REPORTABLE_RECORDING_STATUSES = {
 # A connected mobile call may still receive an OEM/dialer recording from the
 # device. After this window we stop advertising PENDING_SYNC automatically.
 RECORDING_PENDING_WINDOW_SECONDS = 24 * 60 * 60
+
+logger = logging.getLogger("wacrm.ivr")
+
+# Provider recordings are proxied and downloaded once into a server-local
+# persistent cache. Playback is then served from that file with Range/ETag.
+_EXTERNAL_RECORDING_CACHE_DIRNAME = "recording_cache"
+_MAX_EXTERNAL_RECORDING_BYTES = 100 * 1024 * 1024
+_RECORDING_CACHE_CONTROL = "private, max-age=86400"
+_EXTERNAL_CACHE_LOCKS: Dict[str, threading.Lock] = {}
+_EXTERNAL_CACHE_LOCKS_GUARD = threading.Lock()
 
 
 def _canonical_recording_status(raw: Optional[str]) -> Optional[str]:
@@ -377,6 +401,288 @@ def _safe_recording_extension(filename: Optional[str], content_type: Optional[st
     return mapping.get(mime)
 
 
+def _managed_recording_stored_filename(call: CallLog) -> Optional[str]:
+    """Return the safe stored filename when ``call`` references a managed upload."""
+    raw = str(call.recording_url or "").strip()
+    if not raw:
+        return None
+    path = urlsplit(raw).path
+    marker = f"/uploads/{_RECORDING_MANAGED_PREFIX}/"
+    index = path.find(marker)
+    if index < 0:
+        return None
+    suffix = path[index + len(marker):]
+    parts = suffix.split("/")
+    if len(parts) != 2 or parts[0] != str(call.id):
+        return None
+    filename = parts[1]
+    if (
+        not filename
+        or filename in (".", "..")
+        or os.path.basename(filename) != filename
+        or Path(filename).suffix.lower() not in _RECORDING_EXTENSIONS
+    ):
+        return None
+    return filename
+
+
+def _is_managed_recording_stored(call: CallLog) -> bool:
+    raw = str(call.recording_url or "").strip()
+    if not raw:
+        return False
+    path = urlsplit(raw).path
+    marker = f"/uploads/{_RECORDING_MANAGED_PREFIX}/"
+    index = path.find(marker)
+    if index < 0:
+        return False
+    suffix = path[index + len(marker):]
+    return suffix.split("/", 1)[0] == str(call.id)
+
+
+def _managed_recording_target(call: CallLog) -> Optional[Path]:
+    filename = _managed_recording_stored_filename(call)
+    if not filename:
+        return None
+    try:
+        return resolve_stored_upload(
+            _RECORDING_MANAGED_PREFIX, call.id, filename, tenant_of(call)
+        )
+    except (UnsafeUploadPath, ValueError, OSError):
+        return None
+
+
+def _recording_etag_for(call: CallLog, target: Path) -> str:
+    seed = str(getattr(call, "recording_checksum", "") or "").strip()
+    if not seed:
+        seed = str(getattr(call, "recording_version", "") or "").strip()
+    if not seed:
+        try:
+            stat_result = target.stat()
+            seed = f"{stat_result.st_size}:{stat_result.st_mtime_ns}"
+        except OSError:
+            seed = f"{getattr(call, 'id', '')}:{getattr(call, 'recording_id', '')}"
+    return '"' + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32] + '"'
+
+
+def _etag_matches_header(header_value: Optional[str], etag: str) -> bool:
+    if not header_value:
+        return False
+    normalized = str(etag or "").strip().lower()
+    for token in str(header_value).split(","):
+        candidate = token.strip()
+        if not candidate:
+            continue
+        if candidate == "*":
+            return True
+        if candidate[:2].lower() == "w/":
+            candidate = candidate[2:].strip()
+        if candidate.lower() == normalized:
+            return True
+    return False
+
+
+def _external_cache_directory(call: CallLog) -> Path:
+    raw_tenant = str(tenant_of(call) or "").strip()
+    try:
+        tenant = validate_tenant_id(raw_tenant)
+    except (UnsafeUploadPath, ValueError):
+        tenant = "t_" + hashlib.sha256(raw_tenant.encode("utf-8")).hexdigest()[:32]
+    return (
+        Path(settings.UPLOAD_DIR)
+        / _EXTERNAL_RECORDING_CACHE_DIRNAME
+        / tenant
+        / str(int(call.id))
+    )
+
+
+def _external_recording_cache_token(rec_url: str, call: CallLog) -> str:
+    version = str(getattr(call, "recording_version", "") or "").strip()
+    if not version:
+        version = build_recording_version(
+            rec_url,
+            getattr(call, "recording_id", None),
+            checksum=getattr(call, "recording_checksum", None),
+            duration=getattr(call, "recording_duration_seconds", None),
+        ) or rec_url
+    return hashlib.sha256(version.encode("utf-8")).hexdigest()[:32]
+
+
+def _find_cached_external_file(directory: Path, token: str) -> Optional[Path]:
+    try:
+        if not directory.is_dir():
+            return None
+        for candidate in sorted(directory.glob(f"{token}.*")):
+            name = candidate.name
+            if name.startswith(".") or ".part" in name:
+                continue
+            if candidate.is_file():
+                return candidate
+    except OSError:
+        return None
+    return None
+
+
+def _external_cache_lock(key: str) -> threading.Lock:
+    with _EXTERNAL_CACHE_LOCKS_GUARD:
+        lock = _EXTERNAL_CACHE_LOCKS.get(key)
+        if lock is None:
+            if len(_EXTERNAL_CACHE_LOCKS) > 512:
+                for existing_key, existing_lock in list(_EXTERNAL_CACHE_LOCKS.items()):
+                    if not existing_lock.locked():
+                        _EXTERNAL_CACHE_LOCKS.pop(existing_key, None)
+            lock = threading.Lock()
+            _EXTERNAL_CACHE_LOCKS[key] = lock
+        return lock
+
+
+def _infer_audio_extension(url_path: str, content_type: Optional[str], head: bytes) -> str:
+    ext = _safe_recording_extension(Path(url_path).name, content_type)
+    if ext:
+        return ext
+    if head.startswith(b"RIFF"):
+        return ".wav"
+    if len(head) >= 8 and head[4:8] == b"ftyp":
+        return ".m4a"
+    if head.startswith(b"OggS"):
+        return ".ogg"
+    if head.startswith(b"#!AMR"):
+        return ".amr"
+    if head.startswith(b"\x1aE\xdf\xa3"):
+        return ".webm"
+    if head.startswith(b"caff"):
+        return ".caf"
+    if head.startswith(b"ID3") or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+        return ".mp3"
+    return ".mp3"
+
+
+def _ensure_external_recording_cached(rec_url: str, call: CallLog) -> Dict[str, Any]:
+    """Download a provider recording once into the server-local persistent cache."""
+    directory = _external_cache_directory(call)
+    token = _external_recording_cache_token(rec_url, call)
+    existing = _find_cached_external_file(directory, token)
+    if existing is not None:
+        try:
+            size = existing.stat().st_size
+        except OSError:
+            size = 0
+        if size > 0:
+            return {"path": existing, "size": size, "checksum": None, "downloaded": False}
+
+    lock = _external_cache_lock(f"{directory}|{token}")
+    with lock:
+        existing = _find_cached_external_file(directory, token)
+        if existing is not None:
+            try:
+                size = existing.stat().st_size
+            except OSError:
+                size = 0
+            if size > 0:
+                return {"path": existing, "size": size, "checksum": None, "downloaded": False}
+
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logger.warning(
+                f"[RecordingProxy] Cache directory unavailable for Call ID={getattr(call, 'id', '?')}: {exc}"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Recording cache is unavailable.",
+            )
+
+        temp_path = directory / f".{token}.{uuid.uuid4().hex}.part"
+        try:
+            request = urllib.request.Request(
+                rec_url,
+                headers={"User-Agent": "WACRM-RecordingProxy/1.0"},
+            )
+            with urllib.request.urlopen(request, timeout=20.0) as resp:
+                raw_status = getattr(resp, "status", None)
+                if raw_status is None:
+                    getcode = getattr(resp, "getcode", None)
+                    raw_status = getcode() if callable(getcode) else 200
+                status_code = int(raw_status or 200)
+                if status_code < 200 or status_code >= 300:
+                    raise ValueError(f"Provider returned HTTP {status_code}")
+
+                geturl = getattr(resp, "geturl", None)
+                final_url = geturl() if callable(geturl) else rec_url
+                final_parts = urlsplit(str(final_url or rec_url))
+                if (
+                    final_parts.scheme not in ("http", "https")
+                    or not _is_public_recording_host(final_parts.hostname)
+                ):
+                    raise ValueError("Provider redirected to a non-public recording URL")
+
+                headers = getattr(resp, "headers", None)
+                content_type = ""
+                content_length_header = None
+                if headers is not None:
+                    content_type = headers.get("Content-Type") or headers.get("content-type") or ""
+                    content_length_header = (
+                        headers.get("Content-Length") or headers.get("content-length")
+                    )
+                lower_type = str(content_type).split(";", 1)[0].strip().lower()
+                if (
+                    lower_type.startswith("text/")
+                    or "html" in lower_type
+                    or "json" in lower_type
+                    or "xml" in lower_type
+                ):
+                    raise ValueError("Provider did not return an audio file")
+                if content_length_header not in (None, ""):
+                    try:
+                        advertised_length = int(content_length_header)
+                    except (TypeError, ValueError):
+                        advertised_length = None
+                    if advertised_length and advertised_length > _MAX_EXTERNAL_RECORDING_BYTES:
+                        raise ValueError("Recording exceeds the cache size limit")
+
+                total = 0
+                head = b""
+                digest = hashlib.sha256()
+                with temp_path.open("wb") as out:
+                    while True:
+                        chunk = resp.read(64 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > _MAX_EXTERNAL_RECORDING_BYTES:
+                            raise ValueError("Recording exceeds the cache size limit")
+                        if len(head) < 12:
+                            head += chunk[: 12 - len(head)]
+                        digest.update(chunk)
+                        out.write(chunk)
+
+            if total < 1024 or not _looks_like_audio(head):
+                raise ValueError("Provider file is not supported audio")
+            ext = _infer_audio_extension(urlsplit(rec_url).path, content_type, head)
+            final_path = directory / f"{token}{ext}"
+            if final_path.exists():
+                temp_path.unlink(missing_ok=True)
+            else:
+                os.replace(temp_path, final_path)
+            return {
+                "path": final_path,
+                "size": int(final_path.stat().st_size),
+                "checksum": digest.hexdigest(),
+                "downloaded": True,
+            }
+        except HTTPException:
+            temp_path.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            temp_path.unlink(missing_ok=True)
+            logger.warning(
+                f"[RecordingProxy] Failed to cache recording for Call ID={getattr(call, 'id', '?')}: {exc}"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Recording could not be retrieved from the provider.",
+            )
+
+
 def _should_attempt_recording_lookup(call: CallLog) -> bool:
     """
     Auto-matching hits Oracle Cloud storage over the network. Doing it for every
@@ -529,7 +835,18 @@ def build_call_log_response(
             cust_phone = raw_to or (call.lead.phone if call.lead else "")
             emp_phone = raw_from or (call.employee.phone if call.employee else "")
 
-    resolved_rec = _absolute_media_url(resolve_recording_url(call.recording_url, db))
+    raw_rec = str(call.recording_url or "").strip()
+    is_loopback = "127.0.0.1" in raw_rec or "localhost" in raw_rec
+    managed_stored = _is_managed_recording_stored(call)
+    managed_target = _managed_recording_target(call) if managed_stored else None
+    managed_missing = managed_stored and managed_target is None
+    verified_stored = is_verified_recording_status(call.recording_status)
+
+    # A managed upload whose file has disappeared must never be advertised as
+    # playable or trigger a provider lookup for a replacement.
+    resolved_rec = None
+    if not managed_missing:
+        resolved_rec = _absolute_media_url(resolve_recording_url(call.recording_url, db))
     status_upper = (call.call_status or "").upper()
     duration = call.duration_seconds or 0
     is_connected = status_upper in ["ANSWERED", "CONNECTED", "COMPLETED"]
@@ -562,8 +879,11 @@ def build_call_log_response(
     # Fallback to automated Oracle Cloud Storage recording matcher if recording_url is missing.
     # Mobile SIM / direct-device calls are never recorded by the CRM, so never probe
     # DooCTI storage for them (that could attach an unrelated PBX recording).
+    # Verified/managed recordings never re-probe the provider on list reads.
     if (
         not resolved_rec
+        and not verified_stored
+        and not managed_stored
         and is_connected
         and is_recent
         and not is_device_dial
@@ -574,19 +894,22 @@ def build_call_log_response(
         except Exception:
             resolved_rec = None
 
-    raw_rec = str(call.recording_url or "").strip()
-    is_loopback = "127.0.0.1" in raw_rec or "localhost" in raw_rec
-
     # Managed audio and external cloud recordings are only playable through a
     # signed, tenant-bound URL.
     resolved_rec = _sign_recording_playback_url(resolved_rec, call)
 
+    stored_status = _canonical_recording_status(call.recording_status)
     if resolved_rec:
         rec_status = RECORDING_STATUS_AVAILABLE
+    elif managed_missing:
+        rec_status = RECORDING_STATUS_UNAVAILABLE
+    elif verified_stored:
+        # The row was confirmed playable but no usable URL/local file remains.
+        rec_status = RECORDING_STATUS_UNAVAILABLE
     else:
-        stored_status = _canonical_recording_status(call.recording_status)
         if stored_status in (
             RECORDING_STATUS_PENDING_SYNC,
+            RECORDING_STATUS_UNAVAILABLE,
             RECORDING_STATUS_UPLOAD_FAILED,
             RECORDING_STATUS_VERIFICATION_FAILED,
         ):
@@ -645,6 +968,45 @@ def build_call_log_response(
         interaction_indicators = load_call_interaction_indicators(db, [call.id])
     indicators = indicator_for(interaction_indicators, call.id)
 
+    raw_status_upper = str(call.recording_status or "").strip().upper()
+    if rec_status == RECORDING_STATUS_AVAILABLE:
+        recording_state = "Ready"
+    elif rec_status == RECORDING_STATUS_PENDING_SYNC:
+        recording_state = (
+            "Processing"
+            if "PROCESSING" in raw_status_upper or is_loopback
+            else "Pending"
+        )
+    elif rec_status in (
+        RECORDING_STATUS_UPLOAD_FAILED,
+        RECORDING_STATUS_VERIFICATION_FAILED,
+    ):
+        recording_state = "Failed"
+    else:
+        recording_state = "Unavailable"
+
+    recording_file_size = getattr(call, "recording_file_size_bytes", None)
+    if recording_file_size is None and managed_target is not None:
+        try:
+            recording_file_size = int(managed_target.stat().st_size)
+        except OSError:
+            recording_file_size = None
+
+    base_recording_id = (
+        str(call.recording_id or "").strip()
+        or DooctiRecordingService.recording_id_from_url(raw_rec)
+        or None
+    )
+    recording_version = (
+        str(getattr(call, "recording_version", "") or "").strip()
+        or build_recording_version(
+            raw_rec or None,
+            base_recording_id,
+            checksum=call.recording_checksum,
+            duration=call.recording_duration_seconds,
+        )
+    )
+
     return CallLogResponse(
         id=call.id,
         lead_id=call.lead_id,
@@ -682,6 +1044,12 @@ def build_call_log_response(
         recording_consent_at=call.recording_consent_at,
         recording_status_detail=call.recording_status_detail,
         recording_status=rec_status,
+        recording_state=recording_state,
+        recording_available=bool(
+            resolved_rec and rec_status == RECORDING_STATUS_AVAILABLE
+        ),
+        recording_file_size_bytes=recording_file_size,
+        recording_version=recording_version,
         transcript=call.transcript,
         ai_summary=call.ai_summary,
         sentiment=call.sentiment,
@@ -1185,6 +1553,7 @@ def _decode_recording_signature(
 def stream_managed_call_recording(
     call_id: str,
     filename: str,
+    request: Request,
     sig: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
@@ -1264,6 +1633,17 @@ def stream_managed_call_recording(
         Path(safe_name).suffix.lower(),
         "application/octet-stream",
     )
+    etag = _recording_etag_for(call, target)
+    if _etag_matches_header(request.headers.get("if-none-match"), etag):
+        db.close()
+        return Response(
+            status_code=status.HTTP_304_NOT_MODIFIED,
+            headers={
+                "ETag": etag,
+                "Cache-Control": _RECORDING_CACHE_CONTROL,
+                "Accept-Ranges": "bytes",
+            },
+        )
     # Release the DB connection before Starlette streams the recording; FastAPI
     # closes request-scoped yield dependencies only after the full body is sent.
     db.close()
@@ -1272,7 +1652,11 @@ def stream_managed_call_recording(
         media_type=media_type,
         filename=safe_name,
         content_disposition_type="inline",
-        headers={"Cache-Control": "private, max-age=3600"},
+        headers={
+            "Cache-Control": _RECORDING_CACHE_CONTROL,
+            "ETag": etag,
+            "Accept-Ranges": "bytes",
+        },
     )
 
 
@@ -1501,16 +1885,25 @@ async def upload_mobile_call_recording(
 
     checksum = digest.hexdigest()
 
-    # Idempotency: re-uploading the same bytes for the same call is a no-op.
+    # Idempotency: re-uploading the same bytes for the same call is a no-op,
+    # provided the stored managed file still exists on disk.
     existing_checksum = str(call.recording_checksum or "").strip().lower()
+    existing_target = _managed_recording_target(call)
     if (
         existing_checksum
         and existing_checksum == checksum
+        and existing_target is not None
         and str(call.recording_url or "").strip()
     ):
         target.unlink(missing_ok=True)
         call.recording_status = RECORDING_STATUS_AVAILABLE
         call.recording_status_detail = None
+        call.recording_file_size_bytes = total
+        call.recording_version = checksum
+        if call.recording_verified_at is None:
+            call.recording_verified_at = get_ist_now()
+        if parsed_duration is not None:
+            call.recording_duration_seconds = parsed_duration
         db.commit()
         db.refresh(call)
         return build_call_log_response(call, db)
@@ -1579,6 +1972,13 @@ async def upload_mobile_call_recording(
         call.recording_consent_at = call.recording_attached_at
     if parsed_duration is not None:
         call.recording_duration_seconds = parsed_duration
+    call.recording_file_size_bytes = total
+    call.recording_version = build_recording_version(
+        call.recording_url,
+        call.recording_id,
+        checksum=checksum,
+        duration=call.recording_duration_seconds,
+    )
     try:
         db.commit()
         db.refresh(call)
@@ -2300,8 +2700,19 @@ def stream_call_recording(
                 detail="Access denied: You do not have permission to access this call recording."
             )
 
+    raw_rec = str(call.recording_url or "").strip()
+    if _is_managed_recording_stored(call) and _managed_recording_target(call) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recording not found.",
+        )
+
     rec_url = _absolute_media_url(resolve_recording_url(call.recording_url, db))
-    if not rec_url and ((call.duration_seconds and call.duration_seconds > 0) or (call.call_status or "").upper() in ["ANSWERED", "CONNECTED", "COMPLETED"]):
+    if (
+        not rec_url
+        and not is_verified_recording_status(call.recording_status)
+        and ((call.duration_seconds and call.duration_seconds > 0) or (call.call_status or "").upper() in ["ANSWERED", "CONNECTED", "COMPLETED"])
+    ):
         from services.doocti_recording_service import DooctiRecordingService
         try:
             rec_url = DooctiRecordingService.match_recording_for_call(call, db, auto_save=True)
@@ -2309,7 +2720,6 @@ def stream_call_recording(
             pass
 
     if not rec_url:
-        raw_rec = str(call.recording_url or "").strip()
         if "127.0.0.1" in raw_rec or "localhost" in raw_rec:
             raise HTTPException(
                 status_code=status.HTTP_202_ACCEPTED,
@@ -2329,14 +2739,17 @@ def stream_call_recording(
 @router.get("/media/external/{call_id}")
 def stream_external_call_recording(
     call_id: str,
+    request: Request,
     sig: Optional[str] = Query(None),
     db: Session = Depends(get_db),
 ):
-    """Signed first-party redirect to a provider-hosted call recording.
+    """Signed first-party playback for a provider-hosted call recording.
 
-    The cloud object URL itself is never handed to the browser. The signed URL
-    binds playback to this call and tenant, then redirects to the resolved
-    storage object after re-checking both.
+    The cloud object URL is never handed to the browser. The signed URL binds
+    playback to this call and tenant. On the first playback the provider object
+    is downloaded once into a server-local persistent cache; every later
+    playback (including Range requests) is served from that cached file with
+    private Cache-Control/ETag semantics.
     """
     payload = _decode_recording_signature(
         sig, expected_scope=_EXTERNAL_RECORDING_SCOPE
@@ -2383,10 +2796,104 @@ def stream_external_call_recording(
             detail="Recording not found.",
         )
 
-    return RedirectResponse(
-        url=rec_url,
-        status_code=307,
-        headers={"Cache-Control": "private, max-age=300"},
+    cached = _ensure_external_recording_cached(rec_url, call)
+    target = cached.get("path")
+    if target is None or not Path(target).is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recording not found.",
+        )
+    target = Path(target)
+
+    try:
+        size_bytes = int(cached.get("size") or target.stat().st_size)
+    except (OSError, TypeError, ValueError):
+        size_bytes = None
+    checksum = cached.get("checksum")
+    if not checksum and not str(call.recording_checksum or "").strip():
+        try:
+            digest = hashlib.sha256()
+            with target.open("rb") as cached_file:
+                for chunk in iter(lambda: cached_file.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            checksum = digest.hexdigest()
+        except OSError:
+            checksum = None
+
+    from services.doocti_recording_service import DooctiRecordingService
+
+    base_recording_id = (
+        str(call.recording_id or "").strip()
+        or DooctiRecordingService.recording_id_from_url(rec_url)
+        or None
+    )
+    version = str(call.recording_version or "").strip()
+    if not version:
+        version = build_recording_version(
+            rec_url,
+            base_recording_id,
+            checksum=call.recording_checksum,
+            duration=call.recording_duration_seconds,
+        )
+
+    metadata_changed = False
+    if version and call.recording_version != version:
+        call.recording_version = version
+        metadata_changed = True
+    if checksum and call.recording_checksum != checksum:
+        call.recording_checksum = checksum
+        metadata_changed = True
+    if size_bytes is not None and call.recording_file_size_bytes != size_bytes:
+        call.recording_file_size_bytes = size_bytes
+        metadata_changed = True
+    if call.recording_status != RECORDING_STATUS_AVAILABLE:
+        call.recording_status = RECORDING_STATUS_AVAILABLE
+        metadata_changed = True
+    if call.recording_status_detail is not None:
+        call.recording_status_detail = None
+        metadata_changed = True
+    if call.recording_verified_at is None or cached.get("downloaded"):
+        call.recording_verified_at = get_ist_now()
+        metadata_changed = True
+    if metadata_changed:
+        try:
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            logger.warning(
+                f"[RecordingProxy] Could not persist playback metadata for "
+                f"Call ID={getattr(call, 'id', '?')}: {exc}"
+            )
+
+    etag = _recording_etag_for(call, target)
+    media_type = _RECORDING_PLAYBACK_MIME_TYPES.get(
+        target.suffix.lower(),
+        "audio/mpeg",
+    )
+    target_name = target.name
+    if _etag_matches_header(request.headers.get("if-none-match"), etag):
+        db.close()
+        return Response(
+            status_code=status.HTTP_304_NOT_MODIFIED,
+            headers={
+                "ETag": etag,
+                "Cache-Control": _RECORDING_CACHE_CONTROL,
+                "Accept-Ranges": "bytes",
+            },
+        )
+
+    # Release the DB connection before Starlette streams the recording.
+    db.close()
+    return FileResponse(
+        target,
+        media_type=media_type,
+        filename=target_name,
+        content_disposition_type="inline",
+        headers={
+            "Cache-Control": _RECORDING_CACHE_CONTROL,
+            "ETag": etag,
+            "Accept-Ranges": "bytes",
+        },
     )
 
 

@@ -22,6 +22,8 @@ ADDITIONS = {
     "recording_status": "VARCHAR(40) NULL",
     "recording_status_detail": "VARCHAR(255) NULL",
     "recording_checksum": "VARCHAR(64) NULL",
+    "recording_file_size_bytes": "INT NULL",
+    "recording_version": "VARCHAR(100) NULL",
     "recording_verified_at": "DATETIME NULL",
     "recording_consent_at": "DATETIME NULL",
 }

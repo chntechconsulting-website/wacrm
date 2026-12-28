@@ -1338,9 +1338,19 @@ def _process_doocti_call_log(
     # Never persist a header-only placeholder from the Oracle bucket: it would
     # render as a dead 0:00 player. Only *confirmed* stubs are dropped; an
     # unverifiable URL is still trusted so a real upload cannot be lost.
-    if rec_url and DooctiRecordingService.is_configured_storage_url(
-        rec_url, doocti_cfg.get("recording_base_url")
-    ) and DooctiRecordingService.is_definitely_empty_recording(rec_url):
+    existing_recording_verified = bool(
+        existing_log
+        and DooctiRecordingService.is_verified_recording(existing_log)
+        and str(existing_log.recording_url or "").strip() == rec_url
+    )
+    if (
+        rec_url
+        and not existing_recording_verified
+        and DooctiRecordingService.is_configured_storage_url(
+            rec_url, doocti_cfg.get("recording_base_url")
+        )
+        and DooctiRecordingService.is_definitely_empty_recording(rec_url)
+    ):
         logger.info(
             f"⏳ [DOOCTI CDR] Ignoring empty placeholder recording object "
             f"for uniqueid='{call_id}': {rec_url}"

@@ -14,6 +14,10 @@ from sqlalchemy import or_, and_, desc, func
 
 from models.call_log import CallLog
 from models.integration import IntegrationConfig
+from services.recording_metadata import (
+    build_recording_version,
+    is_verified_recording_status,
+)
 from services.tenant_context import distinct_tenant_ids, tenant_scope
 from utils.timezone import get_ist_now, IST_TIMEZONE
 
@@ -1640,6 +1644,13 @@ class DooctiRecordingService:
         return None
 
     @classmethod
+    def is_verified_recording(cls, call: CallLog) -> bool:
+        """True when the row already holds a confirmed available recording."""
+        if call is None:
+            return False
+        return is_verified_recording_status(getattr(call, "recording_status", None))
+
+    @classmethod
     def attach_recording(
         cls,
         call: CallLog,
@@ -1650,6 +1661,7 @@ class DooctiRecordingService:
         source: Optional[str] = None,
         commit: bool = True,
         derive_duration: bool = False,
+        file_size_bytes: Optional[int] = None,
     ) -> bool:
         """
         Links a recording to exactly one call, with duplicate protection.
@@ -1708,16 +1720,47 @@ class DooctiRecordingService:
         if duration is None and derive_duration:
             duration = cls.resolve_audio_duration(clean_url)
 
+        previous_url = str(call.recording_url or "").strip()
+        url_changed = previous_url != clean_url
+        if duration is not None:
+            try:
+                duration = int(duration)
+            except (TypeError, ValueError):
+                duration = None
+
         call.recording_url = clean_url
         if rec_id:
             call.recording_id = rec_id
         if duration is not None:
-            try:
-                call.recording_duration_seconds = int(duration)
-            except (TypeError, ValueError):
-                pass
+            call.recording_duration_seconds = duration
+        elif url_changed:
+            call.recording_duration_seconds = None
         call.recording_source = source or call.recording_source or "DOOCTI"
         call.recording_attached_at = get_ist_now()
+
+        # A linked provider/upload artifact is a confirmed recording until a
+        # repair/release path explicitly clears it. Persisting this state stops
+        # list polling from re-probing the provider on every request.
+        call.recording_status = "AVAILABLE"
+        call.recording_status_detail = None
+        if url_changed or not call.recording_verified_at:
+            call.recording_verified_at = call.recording_attached_at
+        if file_size_bytes is not None:
+            try:
+                call.recording_file_size_bytes = int(file_size_bytes)
+            except (TypeError, ValueError):
+                pass
+        elif url_changed:
+            call.recording_file_size_bytes = None
+        if url_changed and call.recording_checksum:
+            call.recording_checksum = None
+        if url_changed or not str(call.recording_version or "").strip():
+            call.recording_version = build_recording_version(
+                clean_url,
+                call.recording_id,
+                checksum=None,
+                duration=call.recording_duration_seconds,
+            )
 
         if commit:
             try:
@@ -1758,6 +1801,8 @@ class DooctiRecordingService:
 
         released = 0
         for call in calls:
+            if cls.is_verified_recording(call):
+                continue
             raw = str(call.recording_url or "").strip()
             # Loopback paths written by the PBX (http://127.0.0.1/audio/...)
             # resolve to the configured bucket, exactly as the reader does.
@@ -1775,6 +1820,12 @@ class DooctiRecordingService:
             call.recording_duration_seconds = None
             call.recording_source = None
             call.recording_attached_at = None
+            call.recording_status = None
+            call.recording_status_detail = None
+            call.recording_checksum = None
+            call.recording_file_size_bytes = None
+            call.recording_version = None
+            call.recording_verified_at = None
             released += 1
 
         if released:
@@ -1848,6 +1899,17 @@ class DooctiRecordingService:
                 owner.recording_duration_seconds = call.recording_duration_seconds
                 owner.recording_source = call.recording_source or "DOOCTI"
                 owner.recording_attached_at = call.recording_attached_at
+                owner.recording_status = call.recording_status or "AVAILABLE"
+                owner.recording_status_detail = call.recording_status_detail
+                owner.recording_checksum = call.recording_checksum
+                owner.recording_file_size_bytes = call.recording_file_size_bytes
+                owner.recording_version = call.recording_version or build_recording_version(
+                    call.recording_url,
+                    rec_id or stored_id,
+                    checksum=call.recording_checksum,
+                    duration=call.recording_duration_seconds,
+                )
+                owner.recording_verified_at = call.recording_verified_at
                 logger.info(
                     f"[DooctiRecording] Moved legacy recording "
                     f"'{rec_id or stored_id}' from Call ID={call.id} to its "
@@ -1857,6 +1919,12 @@ class DooctiRecordingService:
             call.recording_id = None
             call.recording_duration_seconds = None
             call.recording_attached_at = None
+            call.recording_status = None
+            call.recording_status_detail = None
+            call.recording_checksum = None
+            call.recording_file_size_bytes = None
+            call.recording_version = None
+            call.recording_verified_at = None
             repaired += 1
         if repaired:
             try:
@@ -1932,6 +2000,12 @@ class DooctiRecordingService:
                     call.recording_id = None
                     call.recording_duration_seconds = None
                     call.recording_attached_at = None
+                    call.recording_status = None
+                    call.recording_status_detail = None
+                    call.recording_checksum = None
+                    call.recording_file_size_bytes = None
+                    call.recording_version = None
+                    call.recording_verified_at = None
                     try:
                         db.commit()
                     except Exception:
@@ -1939,6 +2013,10 @@ class DooctiRecordingService:
                     curr_rec = ""
                 else:
                     return None
+            # A recording already confirmed as Ready is never re-probed against
+            # the provider on subsequent list/sync requests.
+            if curr_rec and cls.is_verified_recording(call):
+                return curr_rec
             if curr_rec and cls.is_configured_storage_url(curr_rec, target_base) and cls.is_definitely_empty_recording(
                 curr_rec
             ):
@@ -2044,6 +2122,7 @@ class DooctiRecordingService:
                     recording_id=str(cand.get("uniqueid") or ""),
                     source="DOOCTI",
                     commit=True,
+                    file_size_bytes=(int(cand.get("size") or 0) or None),
                 )
                 logger.info(
                     f"🎯 [DooctiRecording] Linked exact recording for Call ID={call.id} "

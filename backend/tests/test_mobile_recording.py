@@ -1,8 +1,12 @@
+import hashlib
 import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
+from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -10,8 +14,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import models  # noqa: F401  (register every table on Base.metadata)
 from config import settings
-from database import get_db
+from database import Base, get_db
 from main import app
 from models.call_log import CallLog
 from models.employee import Employee
@@ -20,6 +25,7 @@ from models.user import User
 from routers.ivr import (
     MAX_RECORDING_BYTES,
     RECORDING_STATUS_AVAILABLE,
+    RECORDING_STATUS_UNAVAILABLE,
     _absolute_media_url,
     _canonical_recording_status,
     _looks_like_audio,
@@ -27,6 +33,9 @@ from routers.ivr import (
 )
 from services.auth import get_current_user
 from services.doocti_recording_service import DooctiRecordingService
+from services.tenant_context import tenant_of
+from services.tenant_storage import resolve_stored_upload
+from utils.timezone import get_ist_now
 
 
 class TestMobileRecordingHelpers(unittest.TestCase):
@@ -128,10 +137,7 @@ class TestMobileRecordingUpload(unittest.TestCase):
             f"sqlite:///{db_path}",
             connect_args={"check_same_thread": False},
         )
-        User.__table__.create(cls.engine)
-        Employee.__table__.create(cls.engine)
-        CallLog.__table__.create(cls.engine)
-        IntegrationConfig.__table__.create(cls.engine)
+        Base.metadata.create_all(cls.engine)
         cls.Session = sessionmaker(bind=cls.engine)
 
         def override_db():
@@ -406,6 +412,202 @@ class TestMobileRecordingUpload(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["recording_status"], "AVAILABLE")
+
+    def test_ready_upload_persists_metadata_and_survives_repeated_refresh(self):
+        audio = self._audio_bytes()
+        expected_checksum = hashlib.sha256(audio).hexdigest()
+        upload = self.client.post(
+            f"/api/ivr/calls/{self.call_id}/recording",
+            files={"file": ("call-ready.mp3", audio, "audio/mpeg")},
+        )
+        self.assertEqual(upload.status_code, 200, upload.text)
+        uploaded = upload.json()
+        self.assertEqual(uploaded["recording_status"], RECORDING_STATUS_AVAILABLE)
+        self.assertEqual(uploaded["recording_state"], "Ready")
+        self.assertTrue(uploaded["recording_available"])
+        self.assertEqual(uploaded["recording_file_size_bytes"], len(audio))
+        self.assertEqual(uploaded["recording_version"], expected_checksum)
+        self.assertEqual(uploaded["recording_checksum"], expected_checksum)
+
+        db = self.Session()
+        call = db.query(CallLog).filter(CallLog.id == self.call_id).one()
+        self.assertEqual(call.recording_status, RECORDING_STATUS_AVAILABLE)
+        self.assertEqual(call.recording_file_size_bytes, len(audio))
+        self.assertEqual(call.recording_version, expected_checksum)
+        self.assertIsNotNone(call.recording_verified_at)
+        self.assertIsNotNone(call.recording_checksum)
+        db.close()
+
+        with mock.patch.object(
+            DooctiRecordingService,
+            "match_recording_for_call",
+            side_effect=AssertionError("verified recording must not be re-probed"),
+        ) as probe:
+            for params in (
+                None,
+                {"page": 1, "limit": 10, "call_status": "COMPLETED", "direction": "OUTBOUND"},
+            ):
+                listed = self.client.get("/api/ivr/calls", params=params)
+                self.assertEqual(listed.status_code, 200, listed.text)
+                item = next(
+                    row for row in listed.json()["items"] if row["id"] == self.call_id
+                )
+                self.assertEqual(item["recording_status"], RECORDING_STATUS_AVAILABLE)
+                self.assertEqual(item["recording_state"], "Ready")
+                self.assertTrue(item["recording_available"])
+                self.assertEqual(item["recording_url"], uploaded["recording_url"])
+                self.assertEqual(
+                    item["recording_version"], uploaded["recording_version"]
+                )
+                self.assertEqual(
+                    item["recording_file_size_bytes"], len(audio)
+                )
+
+            detail = self.client.get(f"/api/ivr/calls/{self.call_id}")
+            self.assertEqual(detail.status_code, 200, detail.text)
+            self.assertEqual(detail.json()["recording_state"], "Ready")
+            self.assertTrue(detail.json()["recording_available"])
+            self.assertEqual(
+                detail.json()["recording_url"], uploaded["recording_url"]
+            )
+            probe.assert_not_called()
+
+    def test_missing_managed_file_reports_unavailable_and_media_404(self):
+        upload = self.client.post(
+            f"/api/ivr/calls/{self.call_id}/recording",
+            files={"file": ("disappears.mp3", self._audio_bytes(), "audio/mpeg")},
+        )
+        self.assertEqual(upload.status_code, 200, upload.text)
+        signed_url = upload.json()["recording_url"]
+
+        db = self.Session()
+        call = db.query(CallLog).filter(CallLog.id == self.call_id).one()
+        stored_path = call.recording_url
+        tenant = tenant_of(call)
+        db.close()
+        filename = Path(urlparse(stored_path).path).name
+        target = resolve_stored_upload(
+            "recordings", self.call_id, filename, tenant
+        )
+        self.assertIsNotNone(target)
+        target.unlink()
+
+        with mock.patch.object(
+            DooctiRecordingService,
+            "match_recording_for_call",
+            side_effect=AssertionError("missing managed file must not probe provider"),
+        ) as probe:
+            detail = self.client.get(f"/api/ivr/calls/{self.call_id}")
+            self.assertEqual(detail.status_code, 200, detail.text)
+            data = detail.json()
+            self.assertEqual(data["recording_status"], RECORDING_STATUS_UNAVAILABLE)
+            self.assertEqual(data["recording_state"], "Unavailable")
+            self.assertFalse(data["recording_available"])
+            self.assertIsNone(data["recording_url"])
+
+            listed = self.client.get("/api/ivr/calls")
+            self.assertEqual(listed.status_code, 200, listed.text)
+            item = next(
+                row for row in listed.json()["items"] if row["id"] == self.call_id
+            )
+            self.assertEqual(item["recording_status"], RECORDING_STATUS_UNAVAILABLE)
+            self.assertEqual(item["recording_state"], "Unavailable")
+            self.assertFalse(item["recording_available"])
+            self.assertIsNone(item["recording_url"])
+
+            media = self.client.get(signed_url)
+            self.assertEqual(media.status_code, 404, media.text)
+            probe.assert_not_called()
+
+    def test_managed_media_supports_private_cache_etag_304_and_range(self):
+        audio = b"ID3" + bytes(range(1, 201)) * 32
+        upload = self.client.post(
+            f"/api/ivr/calls/{self.call_id}/recording",
+            files={"file": ("cache-headers.mp3", audio, "audio/mpeg")},
+        )
+        self.assertEqual(upload.status_code, 200, upload.text)
+        parts = urlparse(upload.json()["recording_url"])
+        media_url = parts.path + (f"?{parts.query}" if parts.query else "")
+
+        first = self.client.get(media_url)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.content, audio)
+        self.assertEqual(first.headers.get("content-type"), "audio/mpeg")
+        self.assertEqual(
+            first.headers.get("cache-control"), "private, max-age=86400"
+        )
+        self.assertEqual(first.headers.get("accept-ranges"), "bytes")
+        etag = first.headers.get("etag")
+        self.assertTrue(etag and etag.startswith('"') and etag.endswith('"'))
+
+        conditional = self.client.get(
+            media_url, headers={"If-None-Match": etag}
+        )
+        self.assertEqual(conditional.status_code, 304, conditional.text)
+        self.assertEqual(conditional.content, b"")
+        self.assertEqual(conditional.headers.get("etag"), etag)
+        self.assertEqual(
+            conditional.headers.get("cache-control"), "private, max-age=86400"
+        )
+
+        ranged = self.client.get(media_url, headers={"Range": "bytes=10-29"})
+        self.assertEqual(ranged.status_code, 206, ranged.text)
+        self.assertEqual(ranged.content, audio[10:30])
+        self.assertEqual(
+            ranged.headers.get("content-range"), f"bytes 10-29/{len(audio)}"
+        )
+        self.assertEqual(
+            ranged.headers.get("cache-control"), "private, max-age=86400"
+        )
+        self.assertEqual(ranged.headers.get("etag"), etag)
+
+    def test_verified_recording_without_audio_is_unavailable_not_probed(self):
+        db = self.Session()
+        ended_at = get_ist_now()
+        call = CallLog(
+            provider="DOOCTI",
+            provider_call_id="1793333301.131253899",
+            from_number="1282",
+            to_number="9876543210",
+            call_status="COMPLETED",
+            call_direction="OUTBOUND",
+            duration_seconds=30,
+            started_at=ended_at,
+            ended_at=ended_at,
+            recording_status=RECORDING_STATUS_AVAILABLE,
+            recording_verified_at=ended_at,
+        )
+        db.add(call)
+        db.commit()
+        db.refresh(call)
+        verified_call_id = call.id
+        db.close()
+
+        with mock.patch.object(
+            DooctiRecordingService,
+            "match_recording_for_call",
+            side_effect=AssertionError("verified recording must not be re-probed"),
+        ) as probe:
+            detail = self.client.get(f"/api/ivr/calls/{verified_call_id}")
+            self.assertEqual(detail.status_code, 200, detail.text)
+            data = detail.json()
+            self.assertEqual(data["recording_status"], RECORDING_STATUS_UNAVAILABLE)
+            self.assertEqual(data["recording_state"], "Unavailable")
+            self.assertFalse(data["recording_available"])
+            self.assertIsNone(data["recording_url"])
+
+            listed = self.client.get("/api/ivr/calls")
+            self.assertEqual(listed.status_code, 200, listed.text)
+            item = next(
+                row
+                for row in listed.json()["items"]
+                if row["id"] == verified_call_id
+            )
+            self.assertEqual(item["recording_status"], RECORDING_STATUS_UNAVAILABLE)
+            self.assertEqual(item["recording_state"], "Unavailable")
+            self.assertFalse(item["recording_available"])
+            self.assertIsNone(item["recording_url"])
+            probe.assert_not_called()
 
     def test_upload_rejects_non_mobile_call(self):
         db = self.Session()
