@@ -1,11 +1,13 @@
 """
 Local mirror of the WA HRMS Channel Partner integration.
 
-The CRM never owns channel-partner registrations, approvals, commission rules
-or payouts. WA HRMS remains the system of record; these tables are an additive,
-read-only copy used for fast CRM screens, filtering and audit. Every row keeps
-the external WA HRMS UUID plus the (sanitised) raw API/webhook payload so fields
-that are not mapped yet are still available.
+WA HRMS remains the system of record for partner registrations, commission
+rules and payouts; these tables are an additive mirror used for fast CRM
+screens, filtering and audit. Channel partner applications can additionally be
+reviewed (approved/rejected) in CRM, with that local decision preserved across
+later WA HRMS syncs. Every row keeps the external WA HRMS UUID plus the
+(sanitised) raw API/webhook payload so fields that are not mapped yet are still
+available.
 
 Sensitive values (full PAN, Aadhaar, bank account numbers, document links) are
 never stored here. They are redacted before persistence; PAN is kept masked and
@@ -224,6 +226,12 @@ class ChannelPartnerApplication(TenantMixin, Base):
     status = Column(String(30), nullable=True, index=True)
     review_note = Column(Text, nullable=True)
     reviewed_at = Column(DateTime, nullable=True)
+    # Set when an authorised CRM user approves/rejects the application. A
+    # non-null value marks the CRM decision as authoritative and prevents a
+    # later WA HRMS sync (which may still report "pending") from overwriting it.
+    crm_review_status = Column(String(30), nullable=True)
+    crm_reviewed_by_id = Column(Integer, nullable=True)
+    crm_reviewed_by_name = Column(String(255), nullable=True)
     partner_external_id = Column(String(64), nullable=True, index=True)
 
     document_metadata_json = Column(JSON, nullable=True)

@@ -597,6 +597,41 @@ async def startup_db_client():
         except Exception as ex:
             print(f"Channel Partner settings schema check: {ex}")
 
+        # Additive CRM review columns for channel partner applications.
+        # Existing installations predate CRM-side approve/reject decisions.
+        try:
+            from sqlalchemy import inspect as sa_inspect
+
+            inspector = sa_inspect(engine)
+            if "channel_partner_applications" in inspector.get_table_names():
+                existing_columns = {
+                    column["name"]
+                    for column in inspector.get_columns(
+                        "channel_partner_applications"
+                    )
+                }
+                missing_columns = {
+                    "crm_review_status": "VARCHAR(30) NULL",
+                    "crm_reviewed_by_id": "INT NULL",
+                    "crm_reviewed_by_name": "VARCHAR(255) NULL",
+                }
+                with engine.connect() as conn:
+                    for column_name, column_type in missing_columns.items():
+                        if column_name not in existing_columns:
+                            conn.execute(
+                                text(
+                                    "ALTER TABLE channel_partner_applications "
+                                    f"ADD COLUMN {column_name} {column_type}"
+                                )
+                            )
+                            conn.commit()
+                            print(
+                                "Auto-added missing column "
+                                f"'{column_name}' to 'channel_partner_applications'."
+                            )
+        except Exception as ex:
+            print(f"Channel Partner applications schema check: {ex}")
+
         # Additive white-label/domain metadata for installations whose
         # platform_companies table predates the tenant branding columns.
         try:

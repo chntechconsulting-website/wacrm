@@ -255,7 +255,7 @@ export default function ChannelPartnerOverviewPage() {
         )}
       </Panel>
 
-      <Panel title="Jump to a section" description="Every screen below is a read-only view of the local mirror.">
+      <Panel title="Jump to a section" description="Browse the local mirror below; authorised users can review partner applications directly in CRM.">
         <div className="cp-kpi-grid">
           {QUICK_LINKS.map(({ to, label, icon: Icon, copy }) => (
             <Link key={to} to={to} className="cp-kpi">
@@ -279,8 +279,9 @@ export default function ChannelPartnerOverviewPage() {
       </Panel>
 
       <p className="cp-muted">
-        <Radio size={12} /> This module never registers partners, approves applications, adjusts commissions,
-        generates payouts or calls any WA HRMS write/payout endpoint.
+        <Radio size={12} /> This module never registers partners, adjusts commissions, generates payouts
+        or moves money. Channel Partner applications can be approved or rejected by authorised CRM users;
+        all other records mirror WA HRMS.
       </p>
     </div>
   );

@@ -167,6 +167,23 @@ def require_channel_partner_document_access(
     )
 
 
+def require_channel_partner_approve(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> User:
+    if (current_user.role or "").upper() == "ADMIN":
+        return current_user
+    if user_has_permission(current_user, "channel_partners", "approve", db):
+        return current_user
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "Forbidden: You do not have permission to approve or reject "
+            "Channel Partner applications."
+        ),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Serialisation helpers
 # ---------------------------------------------------------------------------
@@ -285,6 +302,16 @@ def _application_summary(row: ChannelPartnerApplication) -> Dict[str, Any]:
         "status": row.status,
         "panMasked": row.pan_masked,
         "gstin": row.gstin,
+        "reviewedBy": row.crm_reviewed_by_name,
+        "decisionSource": (
+            "crm"
+            if row.crm_review_status
+            else (
+                "wahrms"
+                if (row.status or "").lower() in ("approved", "rejected")
+                else None
+            )
+        ),
         "createdAt": ist_iso(row.source_created_at),
         "syncedAt": ist_iso(row.synced_at),
     }
@@ -880,6 +907,116 @@ def get_application(
     )
     if not row:
         raise HTTPException(status_code=404, detail="Application not found.")
+    return _application_detail(row)
+
+
+APPLICATION_REVIEW_STATUSES = ("approved", "rejected")
+APPLICATION_REVIEW_NOTE_MAX_LENGTH = 500
+APPLICATION_REVIEW_STATUS_ALIASES = {
+    "approve": "approved",
+    "approved": "approved",
+    "reject": "rejected",
+    "rejected": "rejected",
+}
+
+
+class ChannelPartnerApplicationStatusRequest(BaseModel):
+    status: str
+    review_note: Optional[str] = None
+
+
+@router.put("/applications/{application_id}/status")
+def update_application_status(
+    application_id: str,
+    payload: ChannelPartnerApplicationStatusRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_channel_partner_approve),
+):
+    """Approve or reject a pending channel partner application in CRM.
+
+    WA HRMS remains the integration source for applications, but the review
+    decision is recorded in the CRM mirror and protected from being reset by
+    later syncs or webhooks that still report the application as pending.
+    """
+    row = (
+        db.query(ChannelPartnerApplication)
+        .filter(ChannelPartnerApplication.external_id == application_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    raw_status = (payload.status or "").strip().lower()
+    new_status = APPLICATION_REVIEW_STATUS_ALIASES.get(raw_status)
+    if new_status not in APPLICATION_REVIEW_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail="Application status must be approved or rejected.",
+        )
+
+    current_status = (row.status or "").strip().lower()
+    if row.crm_review_status:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Application has already been {current_status} in CRM.",
+        )
+    if current_status in APPLICATION_REVIEW_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Application has already been {current_status} in WA HRMS.",
+        )
+    if current_status not in ("", "pending"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only pending applications can be reviewed.",
+        )
+
+    note = (payload.review_note or "").strip()
+    if len(note) > APPLICATION_REVIEW_NOTE_MAX_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Review note must be "
+                f"{APPLICATION_REVIEW_NOTE_MAX_LENGTH} characters or fewer."
+            ),
+        )
+    if new_status == "rejected" and not note:
+        raise HTTPException(
+            status_code=400,
+            detail="A review note is required when rejecting an application.",
+        )
+
+    reviewed_at = get_ist_now()
+    row.status = new_status
+    row.review_note = note or None
+    row.reviewed_at = reviewed_at
+    row.crm_review_status = new_status
+    row.crm_reviewed_by_id = current_user.id
+    row.crm_reviewed_by_name = current_user.username
+    raw = dict(row.raw_data) if isinstance(row.raw_data, dict) else {}
+    raw["status"] = new_status
+    raw["reviewNote"] = row.review_note
+    raw["reviewedAt"] = reviewed_at.isoformat()
+    row.raw_data = raw
+    db.commit()
+    db.refresh(row)
+
+    log_audit(
+        db=db,
+        user_id=current_user.id,
+        username=current_user.username,
+        action="REVIEW_CHANNEL_PARTNER_APPLICATION",
+        entity_type="CHANNEL_PARTNER_APPLICATION",
+        entity_id=application_id,
+        details=(
+            f"{'Approved' if new_status == 'approved' else 'Rejected'} "
+            f"channel partner application {application_id}"
+            + (f" with note: {note}" if note else ".")
+        ),
+        ip_address=request.client.host if request.client else None,
+    )
+
     return _application_detail(row)
 
 

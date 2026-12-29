@@ -60,13 +60,16 @@ from routers.workflow import confirm_finance_payment, mark_deal_won_workflow
 from schemas.lead import LeadStatusRequest, LeadUpdate
 from schemas.workflow import DealWonRequest, FinancePaymentConfirmRequest
 from routers.channel_partners import (
+    ChannelPartnerApplicationStatusRequest,
     ChannelPartnerLeadStatusRequest,
     _document_link_payload,
     _lead_payload,
     _page_meta,
     get_application_document,
+    require_channel_partner_approve,
     require_channel_partner_document_access,
     require_channel_partner_view,
+    update_application_status,
     update_partner_lead_status,
 )
 from services.channel_partner_sync import (
@@ -1807,6 +1810,124 @@ class ChannelPartnerIntegrationTests(unittest.TestCase):
         self.assertEqual(payload["syncStatus"], "FAILED")
         self.assertEqual(payload["lastSyncError"], "HTTP 422: invalid status")
         self.assertEqual(payload["pendingStatus"], "qualified")
+
+    # ------------------------------------------------------------------
+    # CRM application review
+    # ------------------------------------------------------------------
+    def _seed_application(self, external_id="app-cp-1", status="pending"):
+        upsert_application(
+            self.db,
+            {
+                "applicationId": external_id,
+                "businessName": "Review Test Partner",
+                "contactName": "Test Contact",
+                "status": status,
+                "createdAt": "2026-12-01T10:00:00+05:30",
+                "updatedAt": "2026-12-01T10:00:00+05:30",
+            },
+            commit=True,
+        )
+        return (
+            self.db.query(ChannelPartnerApplication)
+            .filter(ChannelPartnerApplication.external_id == external_id)
+            .first()
+        )
+
+    def test_review_permission_requires_approve(self):
+        admin = User(username="admin", role="ADMIN", is_active=True)
+        sales = User(username="sales", role="SALES_EXECUTIVE", is_active=True)
+        self.assertIs(
+            require_channel_partner_approve(current_user=admin, db=self.db),
+            admin,
+        )
+        with self.assertRaises(HTTPException) as ctx:
+            require_channel_partner_approve(current_user=sales, db=self.db)
+        self.assertEqual(ctx.exception.status_code, 403)
+
+    def test_application_review_approves_and_survives_resync(self):
+        row = self._seed_application()
+        admin = User(
+            id=1, username="admin", role="ADMIN", is_active=True
+        )
+        audit_calls = []
+        with patch(
+            "routers.channel_partners.log_audit",
+            side_effect=lambda **kwargs: audit_calls.append(kwargs),
+        ):
+            result = update_application_status(
+                application_id=row.external_id,
+                payload=ChannelPartnerApplicationStatusRequest(
+                    status="approved", review_note="Documents verified"
+                ),
+                request=SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")),
+                db=self.db,
+                current_user=admin,
+            )
+        self.assertEqual(result["status"], "approved")
+        self.assertEqual(result["reviewNote"], "Documents verified")
+        self.assertEqual(result["reviewedBy"], "admin")
+        self.assertEqual(result["decisionSource"], "crm")
+        self.assertTrue(audit_calls)
+        self.assertEqual(
+            audit_calls[0]["action"], "REVIEW_CHANNEL_PARTNER_APPLICATION"
+        )
+
+        # A later WA HRMS sync still reporting pending must not undo the CRM
+        # decision.
+        upsert_application(
+            self.db,
+            {
+                "applicationId": row.external_id,
+                "businessName": "Review Test Partner Updated",
+                "status": "pending",
+                "updatedAt": "2026-12-02T10:00:00+05:30",
+            },
+            commit=True,
+        )
+        self.db.refresh(row)
+        self.assertEqual(row.status, "approved")
+        self.assertEqual(row.review_note, "Documents verified")
+        self.assertEqual(row.business_name, "Review Test Partner Updated")
+        self.assertEqual(row.crm_review_status, "approved")
+
+    def test_application_reject_requires_note_and_is_single_use(self):
+        row = self._seed_application("app-cp-2")
+        admin = User(id=1, username="admin", role="ADMIN", is_active=True)
+        with self.assertRaises(HTTPException) as ctx:
+            update_application_status(
+                application_id=row.external_id,
+                payload=ChannelPartnerApplicationStatusRequest(
+                    status="rejected", review_note="  "
+                ),
+                request=SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")),
+                db=self.db,
+                current_user=admin,
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+
+        with patch("routers.channel_partners.log_audit"):
+            rejected = update_application_status(
+                application_id=row.external_id,
+                payload=ChannelPartnerApplicationStatusRequest(
+                    status="reject", review_note="Incomplete documents"
+                ),
+                request=SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")),
+                db=self.db,
+                current_user=admin,
+            )
+        self.assertEqual(rejected["status"], "rejected")
+
+        with self.assertRaises(HTTPException) as ctx:
+            update_application_status(
+                application_id=row.external_id,
+                payload=ChannelPartnerApplicationStatusRequest(
+                    status="approved", review_note="Changed my mind"
+                ),
+                request=SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")),
+                db=self.db,
+                current_user=admin,
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
 
 
 if __name__ == "__main__":

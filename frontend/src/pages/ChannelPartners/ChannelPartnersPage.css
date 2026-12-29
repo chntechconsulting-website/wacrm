@@ -108,9 +108,38 @@
   background: #fef2f2;
 }
 
+.cp-btn-approve {
+  background: #15803d;
+  border-color: #15803d;
+  color: #ffffff;
+}
+
+.cp-btn-approve:hover:not(:disabled) {
+  background: #166534;
+  border-color: #166534;
+}
+
+.cp-btn-reject {
+  background: #b91c1c;
+  border-color: #b91c1c;
+  color: #ffffff;
+}
+
+.cp-btn-reject:hover:not(:disabled) {
+  background: #991b1b;
+  border-color: #991b1b;
+}
+
 .cp-btn-small {
   padding: 6px 10px;
   font-size: 0.72rem;
+}
+
+.cp-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 
 .cp-icon-btn {

@@ -1090,13 +1090,29 @@ def upsert_application(
         db.add(row)
         db.flush()
     if not _is_stale(row.source_updated_at, incoming_time):
+        # A CRM reviewer's decision is authoritative and must not be reset to
+        # "pending" by a later WA HRMS sync or webhook that has not caught up.
+        protected = (
+            {"status", "review_note", "reviewed_at"}
+            if row.crm_review_status
+            else set()
+        )
         for key, value in values.items():
+            if key in protected:
+                continue
             setattr(row, key, value)
         if incoming_time and (
             row.source_updated_at is None or incoming_time >= row.source_updated_at
         ):
             row.source_updated_at = incoming_time
-    row.raw_data = _sanitised(raw)
+    payload = _sanitised(raw)
+    if row.crm_review_status and isinstance(payload, dict):
+        payload["status"] = row.status
+        if row.review_note is not None:
+            payload["reviewNote"] = row.review_note
+        if row.reviewed_at is not None:
+            payload["reviewedAt"] = row.reviewed_at.isoformat()
+    row.raw_data = payload
     row.synced_at = get_ist_now()
     if commit:
         db.commit()

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { FileText, Search, ShieldCheck } from 'lucide-react';
+import { Check, CheckCircle2, FileText, Search, ShieldCheck, X } from 'lucide-react';
 import API from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -70,12 +70,19 @@ export default function ChannelPartnerApplicationsPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
   const [documentState, setDocumentState] = useState({});
+  const [reviewTarget, setReviewTarget] = useState(null);
+  const [reviewNote, setReviewNote] = useState('');
+  const [reviewError, setReviewError] = useState('');
+  const [reviewing, setReviewing] = useState(false);
+  const [notice, setNotice] = useState('');
   const pendingDocumentWindowRef = useRef(null);
 
   const permission = user?.permissions?.channel_partners;
-  const canViewDocuments = (user?.role || '').toUpperCase() === 'ADMIN'
+  const isAdmin = (user?.role || '').toUpperCase() === 'ADMIN';
+  const canViewDocuments = isAdmin
     || permission?.can_edit === true
     || permission?.can_approve === true;
+  const canReview = isAdmin || permission?.can_approve === true;
 
   const closePendingDocumentWindow = useCallback(() => {
     const pendingWindow = pendingDocumentWindowRef.current;
@@ -137,6 +144,62 @@ export default function ChannelPartnerApplicationsPage() {
     event.preventDefault();
     setPage(1);
     setSearch(searchInput.trim());
+  };
+
+  const isPendingStatus = (value) => String(value || '').toLowerCase() === 'pending';
+
+  const openReview = (event, application, nextStatus) => {
+    event?.stopPropagation?.();
+    setNotice('');
+    setReviewError('');
+    setReviewNote(application?.reviewNote || '');
+    setReviewTarget({ application, status: nextStatus });
+  };
+
+  const closeReview = () => {
+    if (reviewing) return;
+    setReviewTarget(null);
+    setReviewNote('');
+    setReviewError('');
+  };
+
+  const submitReview = async () => {
+    if (!reviewTarget || reviewing) return;
+    const { application, status: nextStatus } = reviewTarget;
+    const note = reviewNote.trim();
+    if (nextStatus === 'rejected' && !note) {
+      setReviewError('A review note is required when rejecting an application.');
+      return;
+    }
+    setReviewing(true);
+    setReviewError('');
+    try {
+      const response = await API.put(
+        `/channel-partners/applications/${encodeURIComponent(application.id)}/status`,
+        { status: nextStatus, review_note: note || null },
+        { skipCache: true },
+      );
+      const updated = response.data || { ...application, status: nextStatus, reviewNote: note || null };
+      setRows((prev) => prev.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)));
+      setSelected((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
+      setNotice(
+        nextStatus === 'approved'
+          ? `Application for ${updated.businessName || application.businessName || 'partner'} approved.`
+          : `Application for ${updated.businessName || application.businessName || 'partner'} rejected.`,
+      );
+      setReviewTarget(null);
+      setReviewNote('');
+      fetchApplications(true);
+    } catch (err) {
+      const detail = err.response?.data?.detail;
+      setReviewError(
+        typeof detail === 'string' && detail
+          ? detail
+          : 'The application decision could not be saved. Please try again.',
+      );
+    } finally {
+      setReviewing(false);
+    }
   };
 
   const openDocument = async (documentType) => {
@@ -220,9 +283,16 @@ export default function ChannelPartnerApplicationsPage() {
     <div className="cp-page">
       <PageHeader
         title="Partner Applications"
-        description="Applications submitted to the WA HRMS channel partner programme. Decisions are made in WA HRMS; this screen is read-only."
+        description="Applications submitted to the WA HRMS channel partner programme. Approve or reject pending applications here in CRM."
         actions={<RefreshButton onClick={() => fetchApplications(true)} refreshing={refreshing} />}
       />
+
+      {notice ? (
+        <div className="cp-alert cp-alert-success">
+          <CheckCircle2 size={17} />
+          <div><p>{notice}</p></div>
+        </div>
+      ) : null}
 
       <Panel title="Filters" description="Search by business name, contact, email, phone or application ID.">
         <form className="cp-filters" onSubmit={applySearch}>
@@ -254,7 +324,10 @@ export default function ChannelPartnerApplicationsPage() {
             <TableShell>
               <table className="cp-table">
                 <thead>
-                  <tr><th>Business</th><th>Contact</th><th>Location</th><th>PAN</th><th>Status</th><th>Submitted</th></tr>
+                  <tr>
+                    <th>Business</th><th>Contact</th><th>Location</th><th>PAN</th><th>Status</th><th>Submitted</th>
+                    {canReview ? <th>Actions</th> : null}
+                  </tr>
                 </thead>
                 <tbody>
                   {rows.map((row) => (
@@ -265,6 +338,30 @@ export default function ChannelPartnerApplicationsPage() {
                       <td>{valueOrDash(row.panMasked)}</td>
                       <td><StatusBadge status={row.status} /></td>
                       <td>{formatDate(row.createdAt)}</td>
+                      {canReview ? (
+                        <td onClick={(event) => event.stopPropagation()}>
+                          {isPendingStatus(row.status) ? (
+                            <div className="cp-row-actions">
+                              <button
+                                type="button"
+                                className="cp-btn cp-btn-small cp-btn-approve"
+                                onClick={(event) => openReview(event, row, 'approved')}
+                              >
+                                <Check size={14} /> Approve
+                              </button>
+                              <button
+                                type="button"
+                                className="cp-btn cp-btn-small cp-btn-danger"
+                                onClick={(event) => openReview(event, row, 'rejected')}
+                              >
+                                <X size={14} /> Reject
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="cp-muted">—</span>
+                          )}
+                        </td>
+                      ) : null}
                     </tr>
                   ))}
                 </tbody>
@@ -276,10 +373,35 @@ export default function ChannelPartnerApplicationsPage() {
       </Panel>
 
       <Modal
-        open={Boolean(selected)}
+        open={Boolean(selected) && !reviewTarget}
         title={selected?.businessName || 'Application'}
         subtitle={selected ? `${titleCase(selected.entityType)} · ${selected.id}` : undefined}
         onClose={closeApplication}
+        footer={selected && !detailLoading ? (
+          <>
+            <button type="button" className="cp-btn cp-btn-secondary" onClick={closeApplication}>
+              Close
+            </button>
+            {canReview && isPendingStatus(selected.status) ? (
+              <>
+                <button
+                  type="button"
+                  className="cp-btn cp-btn-danger"
+                  onClick={() => openReview(null, selected, 'rejected')}
+                >
+                  <X size={15} /> Reject
+                </button>
+                <button
+                  type="button"
+                  className="cp-btn cp-btn-approve"
+                  onClick={() => openReview(null, selected, 'approved')}
+                >
+                  <Check size={15} /> Approve
+                </button>
+              </>
+            ) : null}
+          </>
+        ) : undefined}
         wide
       >
         {detailLoading ? <LoadingState label="Loading application detail…" /> : null}
@@ -306,6 +428,13 @@ export default function ChannelPartnerApplicationsPage() {
               { label: 'Consent', value: selected.consent === null || selected.consent === undefined ? '—' : (selected.consent ? 'Yes' : 'No') },
               { label: 'Review note', value: valueOrDash(selected.reviewNote) },
               { label: 'Reviewed at', value: formatDateTime(selected.reviewedAt) },
+              { label: 'Reviewed by', value: valueOrDash(selected.reviewedBy) },
+              {
+                label: 'Decision source',
+                value: selected.decisionSource === 'crm'
+                  ? 'CRM'
+                  : (selected.decisionSource === 'wahrms' ? 'WA HRMS' : '—'),
+              },
               { label: 'Partner', value: valueOrDash(selected.partnerExternalId) },
               { label: 'Submitted', value: formatDateTime(selected.createdAt) },
             ]} />
@@ -380,6 +509,79 @@ export default function ChannelPartnerApplicationsPage() {
                 </div>
               ) : null}
             </div>
+          </>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={Boolean(reviewTarget)}
+        title={reviewTarget?.status === 'approved' ? 'Approve application' : 'Reject application'}
+        subtitle={reviewTarget
+          ? `${reviewTarget.application?.businessName || 'Application'} · ${reviewTarget.application?.contactName || reviewTarget.application?.email || reviewTarget.application?.id}`
+          : undefined}
+        onClose={closeReview}
+        footer={(
+          <>
+            <button
+              type="button"
+              className="cp-btn cp-btn-secondary"
+              onClick={closeReview}
+              disabled={reviewing}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={`cp-btn ${reviewTarget?.status === 'approved' ? 'cp-btn-approve' : 'cp-btn-reject'}`}
+              onClick={submitReview}
+              disabled={reviewing}
+            >
+              {reviewing
+                ? 'Saving…'
+                : (reviewTarget?.status === 'approved' ? 'Confirm approval' : 'Confirm rejection')}
+            </button>
+          </>
+        )}
+      >
+        {reviewTarget ? (
+          <>
+            <div className={`cp-alert ${reviewTarget.status === 'approved' ? 'cp-alert-success' : 'cp-alert-error'}`}>
+              <div>
+                <strong>
+                  {reviewTarget.status === 'approved'
+                    ? 'Approve this channel partner application?'
+                    : 'Reject this channel partner application?'}
+                </strong>
+                <p>
+                  {reviewTarget.status === 'approved'
+                    ? 'The application status will be updated to Approved in CRM.'
+                    : 'A review note is required so the rejection reason is recorded.'}
+                </p>
+              </div>
+            </div>
+            <label className="cp-field">
+              <span>
+                Review note {reviewTarget.status === 'rejected' ? '(required)' : '(optional)'}
+              </span>
+              <textarea
+                value={reviewNote}
+                onChange={(event) => {
+                  setReviewNote(event.target.value);
+                  if (reviewError) setReviewError('');
+                }}
+                maxLength={500}
+                placeholder={reviewTarget.status === 'approved'
+                  ? 'Add an optional note for this approval…'
+                  : 'Explain why this application is being rejected…'}
+                disabled={reviewing}
+              />
+              <small>{reviewNote.length}/500 characters</small>
+            </label>
+            {reviewError ? (
+              <div className="cp-alert cp-alert-error">
+                <div>{reviewError}</div>
+              </div>
+            ) : null}
           </>
         ) : null}
       </Modal>

@@ -128,7 +128,7 @@ SYSTEM_MODULES = [
         "key": "channel_partners",
         "label": "Channel Partners",
         "category": "Sales & CRM",
-        "description": "Read-only WA HRMS mirror: partners, applications, leads, clients, coupons, commissions and payouts"
+        "description": "WA HRMS mirror for partners, leads, clients, coupons, commissions and payouts, plus CRM review of channel partner applications"
     },
     {
         "key": "integrations",
