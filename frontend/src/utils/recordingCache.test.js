@@ -98,6 +98,35 @@ test('same-origin URL and content-type validation is fail-closed', () => {
   assert.throws(() => resolveSameOriginRecordingUrl('javascript:alert(1)', ORIGIN), /HTTP\(S\)/i);
   assert.throws(() => resolveSameOriginRecordingUrl('', ORIGIN), /missing/i);
 
+  // PUBLIC_BASE_URL may emit the www. host while the app runs on the bare
+  // domain; that is the same first-party site and must be fetched first-party.
+  assert.equal(
+    resolveSameOriginRecordingUrl(
+      'https://www.crm.example.test/api/ivr/media/external/12?sig=a',
+      ORIGIN
+    ),
+    `${ORIGIN}/api/ivr/media/external/12?sig=a`
+  );
+  assert.equal(
+    resolveSameOriginRecordingUrl(
+      'https://crm.example.test/api/ivr/media/external/12?sig=a',
+      'https://www.crm.example.test'
+    ),
+    'https://www.crm.example.test/api/ivr/media/external/12?sig=a'
+  );
+  assert.throws(
+    () => resolveSameOriginRecordingUrl('https://www.evil.example/call.mp3', ORIGIN),
+    /same-origin/i
+  );
+  assert.throws(
+    () => resolveSameOriginRecordingUrl('https://www.crm.example.test:8443/call.mp3', ORIGIN),
+    /same-origin/i
+  );
+  assert.throws(
+    () => resolveSameOriginRecordingUrl('https://u:p@www.crm.example.test/call.mp3', ORIGIN),
+    /credentials/i
+  );
+
   assert.equal(isPlayableRecordingContentType('audio/mpeg'), true);
   assert.equal(isPlayableRecordingContentType('audio/mp4; codecs="mp4a"'), true);
   assert.equal(isPlayableRecordingContentType('application/octet-stream'), true);

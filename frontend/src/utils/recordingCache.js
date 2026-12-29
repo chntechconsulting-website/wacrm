@@ -91,12 +91,20 @@ const normalizeOrigin = (origin) => {
   return parsed.origin;
 };
 
+const normalizeSiteHostname = (hostname) =>
+  String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.$/, '')
+    .replace(/^www\./, '');
+
 export const resolveSameOriginRecordingUrl = (src, origin) => {
   const raw = String(src || '').trim();
   if (!raw) {
     throw new Error('Recording URL is missing.');
   }
   const baseOrigin = normalizeOrigin(origin);
+  const baseUrl = new URL(`${baseOrigin}/`);
   let parsed;
   try {
     parsed = new URL(raw, `${baseOrigin}/`);
@@ -106,13 +114,27 @@ export const resolveSameOriginRecordingUrl = (src, origin) => {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Recording URL must use HTTP(S).');
   }
-  if (parsed.origin !== baseOrigin) {
-    throw new Error('Recording URL must be same-origin.');
-  }
   if (parsed.username || parsed.password) {
     throw new Error('Recording URL must not include credentials.');
   }
-  return parsed.href;
+  if (parsed.origin === baseOrigin) {
+    return parsed.href;
+  }
+  // The backend builds absolute media URLs from PUBLIC_BASE_URL, which may
+  // point at the www. host while the CRM is opened on the bare domain (or
+  // vice versa). Those are the same first-party site; rewrite them onto the
+  // current origin before fetching so playback works from either hostname.
+  const urlSiteHost = normalizeSiteHostname(parsed.hostname);
+  const baseSiteHost = normalizeSiteHostname(baseUrl.hostname);
+  const sameSiteWwwVariant =
+    Boolean(urlSiteHost) &&
+    urlSiteHost === baseSiteHost &&
+    parsed.protocol === baseUrl.protocol &&
+    parsed.port === baseUrl.port;
+  if (!sameSiteWwwVariant) {
+    throw new Error('Recording URL must be same-origin.');
+  }
+  return `${baseOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`;
 };
 
 export const isPlayableRecordingContentType = (value) => {
