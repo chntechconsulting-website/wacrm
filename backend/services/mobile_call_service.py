@@ -9,7 +9,6 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -151,6 +150,21 @@ SIM_MATCH_LABELS = {
     SIM_MATCH_UNVERIFIED: "Office SIM not verified",
     SIM_MATCH_UNKNOWN: "SIM not reported",
 }
+
+# Server-side reconciliation for live device sessions whose final terminal
+# event was lost (for example when the Android IDLE broadcast was dropped by
+# OEM battery restrictions or the app process was killed).
+DEVICE_IDLE_FAILURE_CODE = "DEVICE_IDLE"
+DEVICE_IDLE_CONFIRM_SECONDS = 10
+DEVICE_IDLE_FAILURE_MESSAGE = (
+    "The Android phone is idle, but its final call result was not received. "
+    "The live call session was closed; check the synced Call Logs for the "
+    "final result."
+)
+DEVICE_OFFLINE_FAILURE_MESSAGE = (
+    "The Android phone stopped checking in, so this live call session "
+    "expired. Check the synced Call Logs for the final result."
+)
 
 
 def safe_json_loads(raw: Optional[str], default: Any) -> Any:
@@ -818,6 +832,108 @@ def audit_mobile_device_call(
     )
 
 
+def _mark_live_device_call_failed(
+    call: MobileDeviceCall,
+    *,
+    now: datetime,
+    failure_code: str,
+    failure_message: str,
+) -> None:
+    append_device_call_history(
+        call,
+        STATUS_CALL_FAILED,
+        failure_code=failure_code,
+        now=now,
+        extra={
+            "outcome": "FAILED",
+            "outcome_label": "Failed",
+            "failure_message": failure_message,
+            "duration_seconds": 0,
+            "duration_accuracy": None,
+            "evidence": None,
+            "ended_at": now,
+        },
+    )
+
+
+def reconcile_idle_device_calls(
+    db: Session,
+    device: MobileDevice,
+    *,
+    confirmed_idle_at: Optional[datetime],
+    now: Optional[datetime] = None,
+) -> List[MobileDeviceCall]:
+    """Close live device calls that outlived a confirmed device IDLE state.
+
+    The Android app flushes pending call events before every heartbeat and
+    reports the native telephony state in ``device.call_state``. When two
+    consecutive IDLE heartbeats (at least ``DEVICE_IDLE_CONFIRM_SECONDS`` apart)
+    arrive, any live session on the device whose last accepted event predates
+    the first IDLE heartbeat has lost its terminal event (for example due to
+    OEM battery restrictions or a killed process). Those sessions are finalized
+    as ``CALL_FAILED`` / ``DEVICE_IDLE`` so the web popup clears.
+
+    If a live session has activity newer than the confirmed idle timestamp, the
+    confirmation window is restarted instead of closing it, giving the late
+    terminal event another heartbeat interval to arrive.
+    """
+    if confirmed_idle_at is None:
+        return []
+    now = now or get_ist_now()
+    calls = (
+        db.query(MobileDeviceCall)
+        .filter(
+            MobileDeviceCall.employee_id == device.employee_id,
+            MobileDeviceCall.device_id == device.device_id,
+            MobileDeviceCall.status.in_(list(DEVICE_LIVE_STATUSES)),
+        )
+        .all()
+    )
+    if not calls:
+        return []
+    closed: List[MobileDeviceCall] = []
+    has_newer_activity = False
+    for call in calls:
+        last_activity = call.last_event_at or call.updated_at
+        if last_activity is not None and last_activity > confirmed_idle_at:
+            has_newer_activity = True
+            continue
+        _mark_live_device_call_failed(
+            call,
+            now=now,
+            failure_code=DEVICE_IDLE_FAILURE_CODE,
+            failure_message=DEVICE_IDLE_FAILURE_MESSAGE,
+        )
+        closed.append(call)
+    if not closed:
+        if has_newer_activity:
+            device.call_state_updated_at = now
+            db.commit()
+        return []
+    if has_newer_activity:
+        # Restart the idle observation window for the remaining newer session.
+        device.call_state_updated_at = now
+    db.commit()
+    if has_newer_activity:
+        db.refresh(device)
+    for call in closed:
+        db.refresh(call)
+        publish_device_call(call, "failed")
+        audit_mobile_device_call(
+            db,
+            call,
+            "MOBILE_DEVICE_CALL_FAILED",
+            (
+                f"Live device call session {call.session_id} closed because "
+                f"device {device.device_id} reported IDLE on consecutive "
+                f"heartbeats without a final call event "
+                f"(failure_code={DEVICE_IDLE_FAILURE_CODE})."
+            ),
+            username="system",
+        )
+    return closed
+
+
 def expire_stale_device_calls(
     db: Session,
     *,
@@ -829,54 +945,93 @@ def expire_stale_device_calls(
         stale_seconds = max(60, int(settings.MOBILE_DEVICE_CALL_STALE_SECONDS or 14400))
     except Exception:
         stale_seconds = 14400
-    cutoff = now - timedelta(seconds=stale_seconds)
+    try:
+        offline_seconds = max(
+            120, int(settings.MOBILE_DEVICE_CALL_OFFLINE_EXPIRY_SECONDS or 600)
+        )
+    except Exception:
+        offline_seconds = 600
+    stale_cutoff = now - timedelta(seconds=stale_seconds)
+    offline_cutoff = now - timedelta(seconds=offline_seconds)
     query = db.query(MobileDeviceCall).filter(
         MobileDeviceCall.status.in_(list(DEVICE_LIVE_STATUSES)),
-        or_(
-            MobileDeviceCall.last_event_at <= cutoff,
-            and_(
-                MobileDeviceCall.last_event_at.is_(None),
-                MobileDeviceCall.updated_at <= cutoff,
-            ),
-        ),
     )
     if employee_id is not None:
         query = query.filter(MobileDeviceCall.employee_id == employee_id)
+    candidates = query.all()
+    if not candidates:
+        return []
+    device_ids = {call.device_id for call in candidates if call.device_id}
+    devices_by_key: Dict[tuple, MobileDevice] = {}
+    if device_ids:
+        devices = (
+            db.query(MobileDevice)
+            .filter(MobileDevice.device_id.in_(list(device_ids)))
+            .all()
+        )
+        devices_by_key = {(d.employee_id, d.device_id): d for d in devices}
     expired: List[MobileDeviceCall] = []
-    for call in query.all():
-        append_device_call_history(
+    details: List[str] = []
+    for call in candidates:
+        if call.last_event_at is not None:
+            stale = call.last_event_at <= stale_cutoff
+        else:
+            stale = (
+                call.updated_at is not None and call.updated_at <= stale_cutoff
+            )
+        device = devices_by_key.get((call.employee_id, call.device_id))
+        offline = False
+        if not stale:
+            if device is None or not device.is_active:
+                offline = True
+            else:
+                seen = device.last_seen_at or device.last_heartbeat_at
+                offline = seen is None or seen <= offline_cutoff
+        if not stale and not offline:
+            continue
+        if stale:
+            failure_message = (
+                "No update was received from the device; the live call "
+                "session expired."
+            )
+            detail = (
+                f"Live device call session {call.session_id} expired after "
+                f"{stale_seconds}s without a device update."
+            )
+        else:
+            failure_message = DEVICE_OFFLINE_FAILURE_MESSAGE
+            if device is None:
+                reason_text = "its device registration is missing"
+            elif not device.is_active:
+                reason_text = "its device is inactive or revoked"
+            else:
+                reason_text = (
+                    f"its device stopped checking in for more than "
+                    f"{offline_seconds}s"
+                )
+            detail = (
+                f"Live device call session {call.session_id} expired because "
+                f"{reason_text}."
+            )
+        _mark_live_device_call_failed(
             call,
-            STATUS_CALL_FAILED,
-            failure_code="SESSION_EXPIRED",
             now=now,
-            extra={
-                "outcome": "FAILED",
-                "outcome_label": "Failed",
-                "failure_message": (
-                    "No update was received from the device; the live call "
-                    "session expired."
-                ),
-                "duration_seconds": 0,
-                "duration_accuracy": None,
-                "evidence": None,
-                "ended_at": now,
-            },
+            failure_code="SESSION_EXPIRED",
+            failure_message=failure_message,
         )
         expired.append(call)
+        details.append(detail)
     if not expired:
         return []
     db.commit()
-    for call in expired:
+    for call, detail in zip(expired, details):
         db.refresh(call)
         publish_device_call(call, "expired")
         audit_mobile_device_call(
             db,
             call,
             "MOBILE_DEVICE_CALL_FAILED",
-            (
-                f"Live device call session {call.session_id} expired after "
-                f"{stale_seconds}s without a device update."
-            ),
+            detail,
             username="system",
         )
     return expired

@@ -354,6 +354,8 @@ const FAILURE_GUIDANCE = {
     'Android blocked background delivery. Set the mobile app’s battery usage to Unrestricted and allow background activity/autostart.',
   SESSION_EXPIRED:
     'The Android phone stopped sending live updates, so this live call session expired. Check the phone and the synced Call Logs for the final result.',
+  DEVICE_IDLE:
+    'The phone is no longer on a call, but the final call result did not reach the CRM. The live session was closed; check the synced Call Logs for the final result.',
   SUPERSEDED:
     'Another call started on the phone before this live call session finished, so this live session was closed. Check the synced Call Logs for the final result.'
 };

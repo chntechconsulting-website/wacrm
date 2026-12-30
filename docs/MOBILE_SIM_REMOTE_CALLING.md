@@ -87,6 +87,7 @@ Set these environment variables for the FastAPI backend:
 | `MOBILE_CALL_DEVICE_OFFLINE_SECONDS` | No | `120` | Device is treated as offline after this long without heartbeat/receipt (mobile heartbeats every ~30s). |
 | `MOBILE_CALL_EXPIRY_SWEEP_SECONDS` | No | `5` | Background expiry sweep interval. |
 | `MOBILE_DEVICE_CALL_STALE_SECONDS` | No | `14400` | Abandoned live device-originated call sessions older than this are finalized as `CALL_FAILED` / `SESSION_EXPIRED` by the lazy expiry check and background sweep. |
+| `MOBILE_DEVICE_CALL_OFFLINE_EXPIRY_SECONDS` | No | `600` | Live device-originated call sessions are also finalized as `CALL_FAILED` / `SESSION_EXPIRED` when their device is missing, inactive/revoked, or has not checked in for this long (even before the stale timeout). |
 
 Setup steps:
 
@@ -299,6 +300,18 @@ Validation and state rules:
   (default 14400s = 4h) expire to `CALL_FAILED` / outcome `FAILED` / failure
   code `SESSION_EXPIRED` (lazily on endpoint access and in the background
   expiry sweep, audited and broadcast).
+- Live sessions also expire to `CALL_FAILED` / `SESSION_EXPIRED` when their
+  device is missing, inactive/revoked, or has not checked in for
+  `MOBILE_DEVICE_CALL_OFFLINE_EXPIRY_SECONDS` (default 600s).
+- Heartbeat reconciliation: heartbeats own `device.call_state`. When two
+  consecutive IDLE heartbeats at least 10s apart arrive, any live session on
+  that device whose last accepted event predates the first IDLE heartbeat is
+  finalized as `CALL_FAILED` / outcome `FAILED` / failure code `DEVICE_IDLE`
+  (audited and broadcast). This clears the live web popup when the final
+  terminal event was lost (for example OEM battery restrictions or a killed
+  process). A live session with activity newer than the confirmed IDLE
+  timestamp is left open and restarts the confirmation window, so a late
+  terminal event still wins.
 - An accepted event touches only `device.last_seen_at` / `updated_at`; it does
   not overwrite the heartbeat-owned `device.call_state`.
 
@@ -668,10 +681,14 @@ switching SIMs.
       `CALL_ENDED`/`CALL_FAILED`.
     - This channel is best-effort: OEM battery/background restrictions, process
       death or missing `READ_CALL_LOG` can delay or drop live updates. The web
-      recovers from `/device-calls/active`, and abandoned sessions expire
+      recovers from `/device-calls/active`; abandoned sessions expire
       server-side to `CALL_FAILED` / `SESSION_EXPIRED` after
-      `MOBILE_DEVICE_CALL_STALE_SECONDS`. The existing Android call-log sync
-      remains the only writer of CRM call-log history.
+      `MOBILE_DEVICE_CALL_STALE_SECONDS` (and earlier when the device is
+      inactive/revoked or offline for `MOBILE_DEVICE_CALL_OFFLINE_EXPIRY_SECONDS`),
+      while consecutive confirmed IDLE heartbeats close sessions whose terminal
+      event was lost as `CALL_FAILED` / `DEVICE_IDLE` without requiring an app
+      update. The existing Android call-log sync remains the only writer of CRM
+      call-log history.
 
 ---
 
@@ -969,10 +986,13 @@ directly on the Android phone in the web CRM:
   `mobile_device_call` broadcasts to the owning user, server-side lead/customer
   resolution from the reported phone only, informational Office SIM match,
   idempotent session upserts with stale/terminal guards, single-session
-  supersede, `MOBILE_DEVICE_CALL_STALE_SECONDS` expiry (default 4h) wired into
-  the existing expiry sweep, consent/revocation enforcement, and
-  `MOBILE_DEVICE_CALL_ENDED` / `MOBILE_DEVICE_CALL_FAILED` auditing. No CRM
-  call-log history rows are created by the live endpoints.
+  supersede, `MOBILE_DEVICE_CALL_STALE_SECONDS` expiry (default 4h) and
+  `MOBILE_DEVICE_CALL_OFFLINE_EXPIRY_SECONDS` offline/inactive expiry wired
+  into the existing expiry sweep, heartbeat-owned `call_state` IDLE
+  reconciliation (`DEVICE_IDLE`) for lost terminal events,
+  consent/revocation enforcement, and `MOBILE_DEVICE_CALL_ENDED` /
+  `MOBILE_DEVICE_CALL_FAILED` auditing. No CRM call-log history rows are
+  created by the live endpoints.
 - **Android/Flutter**: new `DeviceCallLiveReporter.kt` with a persistent
   coalescing queue (24h prune, CallLog lookup up to 4 attempts / ~800ms, exact
   positive CallLog evidence for `COMPLETED`, retry rules for network/401/408/

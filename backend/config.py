@@ -212,6 +212,12 @@ class Settings(BaseSettings):
     MOBILE_DEVICE_CALL_STALE_SECONDS: int = int(
         os.getenv("MOBILE_DEVICE_CALL_STALE_SECONDS", "14400")
     )
+    # A live device-call session is also closed as SESSION_EXPIRED when its
+    # device stops checking in (no heartbeat/receipt) for this long, even if
+    # the final terminal event was lost.
+    MOBILE_DEVICE_CALL_OFFLINE_EXPIRY_SECONDS: int = int(
+        os.getenv("MOBILE_DEVICE_CALL_OFFLINE_EXPIRY_SECONDS", "600")
+    )
 
     # ------------------------------------------------------------------
     # Voice Gateway + SIP/WebRTC calling (Option B)

@@ -36,6 +36,7 @@ from services.mobile_call_flow import (
     validate_customer_phone,
 )
 from services.mobile_call_service import (
+    DEVICE_IDLE_CONFIRM_SECONDS,
     DEVICE_ORIGIN_INCOMING,
     DEVICE_STATUS_RINGING,
     DIAL_ACTIVE_STATUSES,
@@ -43,6 +44,7 @@ from services.mobile_call_service import (
     device_capabilities,
     expire_due_requests,
     expire_stale_device_calls,
+    reconcile_idle_device_calls,
     revoke_devices,
     safe_json_dumps,
     serialize_device,
@@ -208,13 +210,33 @@ def register_mobile_device(
     device.permissions_json = safe_json_dumps(body.permissions or {})
     if body.sim_state is not None:
         device.sim_state_json = safe_json_dumps(body.sim_state)
-    device.call_state = _normalize_call_state(body.call_state, "IDLE")
-    device.call_state_updated_at = now
+    previous_call_state = str(device.call_state or "").strip().upper()
+    previous_call_state_at = device.call_state_updated_at
+    normalized_call_state = _normalize_call_state(body.call_state, "IDLE")
+    device.call_state = normalized_call_state
+    if (
+        normalized_call_state != previous_call_state
+        or previous_call_state_at is None
+    ):
+        device.call_state_updated_at = now
+    confirmed_idle_at = None
+    if (
+        body.call_state is not None
+        and normalized_call_state == "IDLE"
+        and previous_call_state == "IDLE"
+        and previous_call_state_at is not None
+        and (now - previous_call_state_at).total_seconds()
+        >= DEVICE_IDLE_CONFIRM_SECONDS
+    ):
+        confirmed_idle_at = previous_call_state_at
     device.last_seen_at = now
     device.last_heartbeat_at = now
 
     db.commit()
     db.refresh(device)
+    reconcile_idle_device_calls(
+        db, device, confirmed_idle_at=confirmed_idle_at, now=now
+    )
     log_audit(
         db=db,
         user_id=current_user.id,
@@ -295,6 +317,9 @@ def heartbeat_mobile_device(
     employee = _require_employee(current_user, db)
     device = get_owned_device(db, employee.id, body.device_id, require_active=True)
     now = get_ist_now()
+    previous_call_state = str(device.call_state or "").strip().upper()
+    previous_call_state_at = device.call_state_updated_at
+    reported_call_state: Optional[str] = None
 
     device.last_seen_at = now
     device.last_heartbeat_at = now
@@ -319,14 +344,32 @@ def heartbeat_mobile_device(
     if body.sim_state is not None:
         device.sim_state_json = safe_json_dumps(body.sim_state)
     if body.call_state is not None:
-        device.call_state = _normalize_call_state(body.call_state, "UNKNOWN")
-        device.call_state_updated_at = now
+        reported_call_state = _normalize_call_state(body.call_state, "UNKNOWN")
+        device.call_state = reported_call_state
+        if (
+            reported_call_state != previous_call_state
+            or previous_call_state_at is None
+        ):
+            device.call_state_updated_at = now
     if body.app_version:
         device.app_version = body.app_version.strip()[:60]
     if body.device_name:
         device.device_name = body.device_name.strip()[:150]
     db.commit()
     db.refresh(device)
+
+    confirmed_idle_at = None
+    if (
+        reported_call_state == "IDLE"
+        and previous_call_state == "IDLE"
+        and previous_call_state_at is not None
+        and (now - previous_call_state_at).total_seconds()
+        >= DEVICE_IDLE_CONFIRM_SECONDS
+    ):
+        confirmed_idle_at = previous_call_state_at
+    reconcile_idle_device_calls(
+        db, device, confirmed_idle_at=confirmed_idle_at, now=now
+    )
 
     expire_due_requests(db, employee_id=employee.id, now=now)
     expire_stale_device_calls(db, employee_id=employee.id, now=now)

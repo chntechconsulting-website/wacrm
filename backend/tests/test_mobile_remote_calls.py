@@ -2379,6 +2379,184 @@ class MobileRemoteCallTestCase(unittest.TestCase):
         # Explicit service call is idempotent once already terminal.
         self.assertEqual(expire_stale_device_calls(self.db), [])
 
+    def test_device_call_heartbeat_idle_closes_lost_terminal_session(self):
+        self._register_device()
+        before_call_logs = self.db.query(CallLog).count()
+        live = self._device_event(
+            session_id="dev-idle-lost",
+            event_id="idle-offhook",
+            origin="DEVICE_OUTGOING",
+            direction="OUTGOING",
+            status="OFFHOOK",
+            phone="9876543212",
+        )
+        self.assertEqual(live.status_code, 200, live.text)
+        row = self._device_call_row("dev-idle-lost")
+        row.last_event_at = get_ist_now() - timedelta(minutes=5)
+        self.db.commit()
+
+        # One IDLE heartbeat (even directly after registration) never closes.
+        first = self._device_heartbeat(call_state="IDLE")
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(self._device_call_row("dev-idle-lost").status, "OFFHOOK")
+
+        # An OFFHOOK heartbeat keeps the live session open.
+        busy = self._device_heartbeat(call_state="OFFHOOK")
+        self.assertEqual(busy.status_code, 200, busy.text)
+        self.assertEqual(self._device_call_row("dev-idle-lost").status, "OFFHOOK")
+
+        # First IDLE heartbeat after OFFHOOK only starts idle confirmation.
+        idle_one = self._device_heartbeat(call_state="IDLE")
+        self.assertEqual(idle_one.status_code, 200, idle_one.text)
+        self.assertEqual(self._device_call_row("dev-idle-lost").status, "OFFHOOK")
+        device = self._device()
+        self.db.refresh(device)
+        self.assertEqual(device.call_state, "IDLE")
+
+        # Next IDLE heartbeat after the confirmation window closes the session.
+        device.call_state_updated_at = get_ist_now() - timedelta(seconds=30)
+        self.db.commit()
+        idle_two = self._device_heartbeat(call_state="IDLE")
+        self.assertEqual(idle_two.status_code, 200, idle_two.text)
+
+        row = self._device_call_row("dev-idle-lost")
+        self.assertEqual(row.status, "CALL_FAILED")
+        self.assertEqual(row.outcome, "FAILED")
+        self.assertEqual(row.failure_code, "DEVICE_IDLE")
+        self.assertEqual(row.duration_seconds, 0)
+        self.assertIsNotNone(row.ended_at)
+        active = self.client.get("/api/mobile-calls/device-calls/active")
+        self.assertEqual(active.status_code, 200, active.text)
+        self.assertEqual(active.json()["calls"], [])
+        failed_ws = [
+            msg
+            for _, msg in self._device_ws_messages("dev-idle-lost")
+            if msg.get("event") == "failed"
+        ]
+        self.assertEqual(len(failed_ws), 1)
+        self.assertEqual(failed_ws[0]["call"]["failure_code"], "DEVICE_IDLE")
+        self.db.expire_all()
+        audits = (
+            self.db.query(AuditLog)
+            .filter(
+                AuditLog.action == "MOBILE_DEVICE_CALL_FAILED",
+                AuditLog.entity_id == "dev-idle-lost",
+            )
+            .all()
+        )
+        self.assertEqual(len(audits), 1)
+        self.assertEqual(self.db.query(CallLog).count(), before_call_logs)
+
+    def test_device_call_idle_reconciliation_waits_for_newer_event(self):
+        self._register_device()
+        live = self._device_event(
+            session_id="dev-idle-late",
+            event_id="late-offhook",
+            origin="DEVICE_OUTGOING",
+            direction="OUTGOING",
+            status="OFFHOOK",
+            phone="9876543215",
+        )
+        self.assertEqual(live.status_code, 200, live.text)
+        device = self._device()
+        device.call_state = "IDLE"
+        device.call_state_updated_at = get_ist_now() - timedelta(seconds=30)
+        self.db.commit()
+        row = self._device_call_row("dev-idle-late")
+        row.last_event_at = get_ist_now()
+        self.db.commit()
+
+        # A live session with activity newer than the confirmed idle timestamp
+        # is kept open and restarts the idle confirmation window.
+        hb = self._device_heartbeat(call_state="IDLE")
+        self.assertEqual(hb.status_code, 200, hb.text)
+        self.assertEqual(self._device_call_row("dev-idle-late").status, "OFFHOOK")
+        device = self._device()
+        self.db.refresh(device)
+        self.assertGreater(
+            device.call_state_updated_at,
+            get_ist_now() - timedelta(seconds=5),
+        )
+
+        # After the idle window passes with no newer activity, the next
+        # consecutive IDLE heartbeat closes the session.
+        row = self._device_call_row("dev-idle-late")
+        row.last_event_at = get_ist_now() - timedelta(minutes=2)
+        device.call_state_updated_at = get_ist_now() - timedelta(seconds=30)
+        self.db.commit()
+        hb2 = self._device_heartbeat(call_state="IDLE")
+        self.assertEqual(hb2.status_code, 200, hb2.text)
+        row = self._device_call_row("dev-idle-late")
+        self.assertEqual(row.status, "CALL_FAILED")
+        self.assertEqual(row.failure_code, "DEVICE_IDLE")
+
+    def test_device_call_expires_when_device_goes_offline_or_inactive(self):
+        self._register_device()
+        live = self._device_event(
+            session_id="dev-offline",
+            event_id="offline-offhook",
+            origin="DEVICE_OUTGOING",
+            direction="OUTGOING",
+            status="OFFHOOK",
+            phone="9876543213",
+        )
+        self.assertEqual(live.status_code, 200, live.text)
+        stale_seen = get_ist_now() - timedelta(minutes=20)
+        device = self._device()
+        device.last_seen_at = stale_seen
+        device.last_heartbeat_at = stale_seen
+        self.db.commit()
+
+        active = self.client.get("/api/mobile-calls/device-calls/active")
+        self.assertEqual(active.status_code, 200, active.text)
+        self.assertEqual(active.json()["calls"], [])
+        row = self._device_call_row("dev-offline")
+        self.assertEqual(row.status, "CALL_FAILED")
+        self.assertEqual(row.outcome, "FAILED")
+        self.assertEqual(row.failure_code, "SESSION_EXPIRED")
+        self.assertIn("stopped checking in", row.failure_message)
+        self.assertEqual(row.duration_seconds, 0)
+
+        # A revoked/inactive device closes its live session immediately even
+        # when it checked in recently.
+        now = get_ist_now()
+        device = self._device()
+        device.last_seen_at = now
+        device.last_heartbeat_at = now
+        self.db.commit()
+        second = self._device_event(
+            session_id="dev-revoked",
+            event_id="revoked-offhook",
+            origin="DEVICE_OUTGOING",
+            direction="OUTGOING",
+            status="OFFHOOK",
+            phone="9876543214",
+        )
+        self.assertEqual(second.status_code, 200, second.text)
+        revoked = self.client.post(
+            "/api/mobile-calls/devices/revoke",
+            json={"device_id": "device-admin-1", "reason": "TEST"},
+        )
+        self.assertEqual(revoked.status_code, 200, revoked.text)
+        active = self.client.get("/api/mobile-calls/device-calls/active")
+        self.assertEqual(active.status_code, 200, active.text)
+        self.assertEqual(active.json()["calls"], [])
+        row = self._device_call_row("dev-revoked")
+        self.assertEqual(row.status, "CALL_FAILED")
+        self.assertEqual(row.failure_code, "SESSION_EXPIRED")
+        self.assertIn("stopped checking in", row.failure_message)
+        self.db.expire_all()
+        audit = (
+            self.db.query(AuditLog)
+            .filter(
+                AuditLog.action == "MOBILE_DEVICE_CALL_FAILED",
+                AuditLog.entity_id == "dev-revoked",
+            )
+            .first()
+        )
+        self.assertIsNotNone(audit)
+        self.assertIn("inactive or revoked", audit.details)
+
     def test_device_call_evidence_rules_and_outcome_semantics(self):
         self._register_device()
         self.assertEqual(
