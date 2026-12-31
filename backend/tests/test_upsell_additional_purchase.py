@@ -389,8 +389,8 @@ class UpsellAdditionalPurchaseTests(unittest.TestCase):
                 "/api/integrations/waquote/documents", json=payload
             )
 
-    def _select_bank_transfer(self, proforma):
-        self._as(self.sales_user)
+    def _select_bank_transfer(self, proforma, as_user=None):
+        self._as(as_user or self.sales_user)
         response = self.client.post(
             f"/api/workflow/leads/{self.lead.id}/proforma-payment-mode",
             json={
@@ -1207,6 +1207,159 @@ class UpsellAdditionalPurchaseTests(unittest.TestCase):
         # The base sale remains counted once in total revenue and totals
         # include the additional purchase in the same overall figure.
         self.assertEqual(summary["converted_count"], 2)
+
+    def test_upsell_inherits_parent_sales_attribution_when_lead_unassigned(self):
+        base_handoff = FinanceHandoff(
+            lead_id=self.lead.id,
+            customer_id=self.customer.id,
+            quotation_id=self.base_invoice.id,
+            quotation_number=self.base_invoice.doc_number,
+            proforma_id=None,
+            proforma_number=None,
+            customer_name="Vinoth",
+            company_name="Elangovan & Brothers",
+            sales_employee_id=self.sales_emp.id,
+            sales_employee_name=self.sales_emp.name,
+            final_amount=47200.0,
+            paid_amount=47200.0,
+            status="PAID",
+            payment_status="PAID",
+            payment_mode="BANK_TRANSFER",
+            invoice_number=self.base_invoice.doc_number,
+            payment_date=datetime.utcnow() - timedelta(days=29),
+            finance_verification_status="VERIFIED",
+            support_conversion_status="READY",
+        )
+        self.db.add(base_handoff)
+        # Converted lead no longer actively assigned to a Sales employee.
+        self.lead.assigned_to = None
+        self.db.commit()
+
+        upsell = self._make_upsell_proforma(
+            added=5, doc_number="CHN/PI/2627/UP2007"
+        )
+        # Admin (not Sales) creates the Additional Purchase handoff.
+        handoff = self._select_bank_transfer(upsell, as_user=self.admin_user)
+        self.assertEqual(handoff.sales_employee_id, self.sales_emp.id)
+        self.assertEqual(handoff.sales_employee_name, self.sales_emp.name)
+
+        confirm = self._confirm(
+            handoff.id, 5900.0, "CHN/INV/2627/UP2007"
+        )
+        self.assertEqual(confirm.status_code, 200, confirm.text)
+        self.db.expire_all()
+
+        upsell_invoice = (
+            self.db.query(Quotation)
+            .filter(
+                Quotation.source_quotation_id == upsell.id,
+                Quotation.doc_type == "invoice",
+            )
+            .one()
+        )
+        # Simulate legacy data already attributed to Admin (prepared_by
+        # "admin" matches the admin employee's name) with an unmatched lead.
+        handoff = self._refresh(FinanceHandoff, handoff.id)
+        handoff.sales_employee_id = self.admin_emp.id
+        handoff.sales_employee_name = self.admin_emp.name
+        upsell_invoice.prepared_by = "admin"
+        self.db.commit()
+
+        transactions = list(RevenueService.get_won_sales_transactions(self.db))
+        upsell_tx = next(tx for tx in transactions if tx["is_upsell"])
+        self.assertEqual(upsell_tx["amount"], 5900.0)
+        self.assertEqual(upsell_tx["salesperson_id"], self.sales_emp.id)
+
+        # Strict Sales-roster reporting (own/team scope) must include the
+        # upsell under the parent deal's Sales owner instead of dropping it.
+        summary = RevenueService.get_sales_summary(
+            self.db,
+            employee_ids_filter=[self.sales_emp.id],
+            include_unassigned=False,
+        )
+        self.assertEqual(summary["total_revenue"], 53100.0)
+        self.assertEqual(summary["upsell_revenue"], 5900.0)
+        self.assertEqual(summary["upsell_transactions_count"], 1)
+        self.assertEqual(summary["upsell_payments_count"], 1)
+
+        self._as(self.admin_user)
+        revenue_response = self.client.get("/api/reports/sales-revenue")
+        self.assertEqual(
+            revenue_response.status_code, 200, revenue_response.text
+        )
+        kpis = revenue_response.json()["kpis"]
+        self.assertEqual(kpis["upsell_revenue"]["raw_val"], 0.06)
+        self.assertEqual(kpis["upsell_revenue"]["transactions_count"], 1)
+
+    def test_erp_webhook_upsell_inherits_parent_sales_when_lead_unassigned(self):
+        base_handoff = FinanceHandoff(
+            lead_id=self.lead.id,
+            customer_id=self.customer.id,
+            quotation_id=self.base_invoice.id,
+            quotation_number=self.base_invoice.doc_number,
+            proforma_id=None,
+            proforma_number=None,
+            customer_name="Vinoth",
+            company_name="Elangovan & Brothers",
+            sales_employee_id=self.sales_emp.id,
+            sales_employee_name=self.sales_emp.name,
+            final_amount=47200.0,
+            paid_amount=47200.0,
+            status="PAID",
+            payment_status="PAID",
+            payment_mode="BANK_TRANSFER",
+            invoice_number=self.base_invoice.doc_number,
+            payment_date=datetime.utcnow() - timedelta(days=29),
+            finance_verification_status="VERIFIED",
+            support_conversion_status="READY",
+        )
+        self.db.add(base_handoff)
+        self.lead.assigned_to = None
+        self.db.commit()
+
+        upsell = self._make_upsell_proforma(
+            added=4,
+            doc_number="CHN/PI/2627/UP2008",
+            subtotal=4000.0,
+            tax_total=720.0,
+            grand_total=4720.0,
+            external_proforma_id="ERP-UP-2008",
+            line_items=[self._upsell_line_item(4)],
+        )
+        response = self.client.post(
+            "/api/integrations/proforma/payments/webhook",
+            json={
+                "event": "payment.success",
+                "data": {
+                    "document": {
+                        "id": "ERP-UP-2008",
+                        "number": upsell.doc_number,
+                        "paymentStatus": "PAID",
+                    },
+                    "payment": {
+                        "id": "EXT-TXN-UP2008",
+                        "transactionId": "TXN-UP-2008",
+                        "amount": 4720.0,
+                        "method": "UPI",
+                        "paymentDate": "2026-12-02T11:00:00+05:30",
+                        "bankName": "HDFC Bank",
+                    },
+                },
+            },
+            headers=self.integration_headers,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "processed")
+
+        self.db.expire_all()
+        handoff = (
+            self.db.query(FinanceHandoff)
+            .filter(FinanceHandoff.proforma_id == upsell.id)
+            .one()
+        )
+        self.assertEqual(handoff.sales_employee_id, self.sales_emp.id)
+        self.assertEqual(handoff.sales_employee_name, self.sales_emp.name)
+        self.assertEqual(handoff.status, "PAID")
 
 
 if __name__ == "__main__":

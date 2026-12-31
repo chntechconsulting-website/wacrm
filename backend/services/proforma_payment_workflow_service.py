@@ -35,7 +35,9 @@ from models.user import User
 from models.workflow import FinanceHandoff, SupportHandoff, WorkflowTimelineEvent
 from services.permission_service import user_has_permission
 from services.upsell_service import (
+    is_sales_roster_employee,
     is_upsell_document,
+    resolve_upsell_sales_employee,
     upsell_added_licences,
 )
 from utils.payment_mode import (
@@ -292,16 +294,32 @@ class ProformaPaymentWorkflowService:
                 handoff.proforma_number = proforma.doc_number
                 handoff.licence_count = upsell_added_licences(proforma)
                 handoff.customer_id = customer.id
+                if (
+                    not handoff.sales_employee_id
+                    or not is_sales_roster_employee(
+                        db, handoff.sales_employee_id
+                    )
+                ):
+                    resolved_sales = resolve_upsell_sales_employee(
+                        db, proforma, lead=lead
+                    )
+                    if resolved_sales is not None:
+                        handoff.sales_employee_id = resolved_sales.id
+                        handoff.sales_employee_name = resolved_sales.name
             if not handoff.customer_id:
                 handoff.customer_id = customer.id
             return handoff
 
-        sales_emp = (
-            db.query(Employee).filter(Employee.id == lead.assigned_to).first()
-            if lead.assigned_to
-            else None
-        )
         if is_upsell:
+            resolved_sales = resolve_upsell_sales_employee(
+                db, proforma, lead=lead
+            )
+            sales_employee_id = (
+                resolved_sales.id if resolved_sales is not None else None
+            )
+            sales_employee_name = (
+                resolved_sales.name if resolved_sales is not None else None
+            )
             # Prefer the linked customer's/Proforma's snapshot over lead data
             # so the upsell handoff matches the existing customer record.
             handoff_customer_name = (
@@ -324,6 +342,15 @@ class ProformaPaymentWorkflowService:
                 or lead.city
             )
         else:
+            sales_emp = (
+                db.query(Employee)
+                .filter(Employee.id == lead.assigned_to)
+                .first()
+                if lead.assigned_to
+                else None
+            )
+            sales_employee_id = lead.assigned_to
+            sales_employee_name = sales_emp.name if sales_emp else None
             handoff_customer_name = lead.name
             handoff_company_name = lead.company or customer.company_name
             handoff_phone = lead.phone
@@ -351,8 +378,8 @@ class ProformaPaymentWorkflowService:
             phone=handoff_phone,
             email=handoff_email,
             address=handoff_address,
-            sales_employee_id=lead.assigned_to,
-            sales_employee_name=sales_emp.name if sales_emp else None,
+            sales_employee_id=sales_employee_id,
+            sales_employee_name=sales_employee_name,
             products_services=proforma.line_items or [],
             final_amount=float(proforma.grand_total or 0.0),
             paid_amount=float(proforma.amount_paid or 0.0),

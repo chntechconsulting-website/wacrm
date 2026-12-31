@@ -52,7 +52,12 @@ from services.purchase_details_service import build_purchase_snapshot
 from services.sales_conversion_notifications import (
     add_payment_confirmed_notifications,
 )
-from services.upsell_service import is_upsell_document, upsell_added_licences
+from services.upsell_service import (
+    is_sales_roster_employee,
+    is_upsell_document,
+    resolve_upsell_sales_employee,
+    upsell_added_licences,
+)
 from utils.lead_status import (
     STATUS_NEW,
     STATUS_WON,
@@ -1136,12 +1141,27 @@ class ProformaPaymentService:
             )
         old_status = handoff.status if handoff else "PAYMENT_PENDING"
 
-        sales_employee_id = lead.assigned_to
-        sales_employee_name = None
-        if sales_employee_id:
-            employee = db.query(Employee).filter(Employee.id == sales_employee_id).first()
-            if employee:
-                sales_employee_name = employee.name
+        if is_upsell:
+            resolved_sales = resolve_upsell_sales_employee(
+                db, proforma, lead=lead
+            )
+            sales_employee_id = (
+                resolved_sales.id if resolved_sales is not None else None
+            )
+            sales_employee_name = (
+                resolved_sales.name if resolved_sales is not None else None
+            )
+        else:
+            sales_employee_id = lead.assigned_to
+            sales_employee_name = None
+            if sales_employee_id:
+                employee = (
+                    db.query(Employee)
+                    .filter(Employee.id == sales_employee_id)
+                    .first()
+                )
+                if employee:
+                    sales_employee_name = employee.name
 
         grand_total = float(proforma.grand_total or 0.0)
         if not handoff:
@@ -1222,6 +1242,12 @@ class ProformaPaymentService:
                 handoff.phone = proforma.phone or lead.phone
             if not handoff.email:
                 handoff.email = proforma.email or lead.email
+            if is_upsell and sales_employee_id and (
+                not handoff.sales_employee_id
+                or not is_sales_roster_employee(db, handoff.sales_employee_id)
+            ):
+                handoff.sales_employee_id = sales_employee_id
+                handoff.sales_employee_name = sales_employee_name
             if not handoff.sales_employee_id:
                 handoff.sales_employee_id = sales_employee_id
             if not handoff.sales_employee_name:

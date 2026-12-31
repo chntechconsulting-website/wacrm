@@ -183,6 +183,15 @@ class RevenueService:
         transactions: List[Dict[str, Any]] = []
         seen_lead_ids: Set[int] = set()
 
+        # Upsell revenue must be attributed to a Sales employee. Admin/Finance
+        # captured documents must not be dropped by the Sales roster filter;
+        # they inherit the original purchase's Sales owner instead.
+        sales_roster_ids: Set[int] = set()
+        if any(is_upsell_document(invoice) for invoice in invoices):
+            from services.hierarchy_service import get_sales_roster_employee_ids
+
+            sales_roster_ids = set(get_sales_roster_employee_ids(db))
+
         # Step A: Process Confirmed Invoices
         for inv in invoices:
             dt = inv.issue_date or inv.created_at or datetime.min
@@ -197,36 +206,64 @@ class RevenueService:
             # the salesperson who actually closed the deal, so use that for
             # revenue attribution before the current lead owner.
             is_upsell_invoice = is_upsell_document(inv)
+            emp_id = None
             if is_upsell_invoice:
-                # Prefer this upsell's own Proforma handoff; fall back to the
-                # original deal handoff only for salesperson attribution.
-                lead_handoff = None
+                own_handoff = None
                 if inv.source_quotation_id:
-                    lead_handoff = handoff_by_proforma.get(
+                    own_handoff = handoff_by_proforma.get(
                         inv.source_quotation_id
                     )
-                if lead_handoff is None and inv.doc_number:
-                    lead_handoff = handoff_by_invoice_number.get(inv.doc_number)
-                if lead_handoff is None and lead_id:
-                    lead_handoff = handoff_by_lead.get(lead_id)
+                if own_handoff is None and inv.doc_number:
+                    own_handoff = handoff_by_invoice_number.get(inv.doc_number)
+                base_handoff = handoff_by_lead.get(lead_id) if lead_id else None
+                # Prefer the upsell's own Sales-attributed handoff, then inherit
+                # the original deal's Sales owner. Non-Sales captures (Admin,
+                # Finance, Support) are ignored so the upsell cannot disappear
+                # from Sales reports just because Finance/Admin recorded it.
+                for candidate in (
+                    own_handoff.sales_employee_id if own_handoff else None,
+                    base_handoff.sales_employee_id if base_handoff else None,
+                    inv.assigned_to,
+                    inv.created_by,
+                    lead_obj.assigned_to if lead_obj else None,
+                ):
+                    if candidate and candidate in sales_roster_ids:
+                        emp_id = candidate
+                        break
+                if (
+                    emp_id is None
+                    and inv.prepared_by
+                    and inv.prepared_by.strip()
+                ):
+                    prepared = inv.prepared_by.strip().lower()
+                    for eid in sales_roster_ids:
+                        employee = all_emps.get(eid)
+                        if (
+                            employee
+                            and employee.name
+                            and (
+                                employee.name.lower() in prepared
+                                or prepared in employee.name.lower()
+                            )
+                        ):
+                            emp_id = eid
+                            break
             else:
                 lead_handoff = handoff_by_lead.get(lead_id) if lead_id else None
-
-            # Attribute salesperson
-            emp_id = None
-            if lead_handoff and lead_handoff.sales_employee_id in all_emps:
-                emp_id = lead_handoff.sales_employee_id
-            elif inv.assigned_to and inv.assigned_to in all_emps:
-                emp_id = inv.assigned_to
-            elif inv.created_by and inv.created_by in all_emps:
-                emp_id = inv.created_by
-            elif lead_obj and lead_obj.assigned_to in all_emps:
-                emp_id = lead_obj.assigned_to
-            elif inv.prepared_by:
-                for eid, e in all_emps.items():
-                    if e.name and (e.name.lower() in inv.prepared_by.lower() or inv.prepared_by.lower() in e.name.lower()):
-                        emp_id = eid
-                        break
+                # Attribute salesperson
+                if lead_handoff and lead_handoff.sales_employee_id in all_emps:
+                    emp_id = lead_handoff.sales_employee_id
+                elif inv.assigned_to and inv.assigned_to in all_emps:
+                    emp_id = inv.assigned_to
+                elif inv.created_by and inv.created_by in all_emps:
+                    emp_id = inv.created_by
+                elif lead_obj and lead_obj.assigned_to in all_emps:
+                    emp_id = lead_obj.assigned_to
+                elif inv.prepared_by:
+                    for eid, e in all_emps.items():
+                        if e.name and (e.name.lower() in inv.prepared_by.lower() or inv.prepared_by.lower() in e.name.lower()):
+                            emp_id = eid
+                            break
 
             # Check filters
             if salesperson_id and salesperson_id > 0 and emp_id != salesperson_id:

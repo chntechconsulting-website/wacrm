@@ -18,6 +18,7 @@ from sqlalchemy import desc, or_
 from sqlalchemy.orm import Session
 
 from models.customer import Customer
+from models.employee import Employee
 from models.finance import CustomerSubscription, Payment
 from models.lead import Lead
 from models.quotation import Quotation
@@ -55,6 +56,103 @@ def _positive_int(value: Any) -> Optional[int]:
 
 def is_upsell_document(document: Any) -> bool:
     return bool(getattr(document, "is_upsell", False))
+
+
+def _sales_roster_ids(db: Session) -> Set[int]:
+    # Imported lazily to avoid a module-level cycle with hierarchy_service.
+    from services.hierarchy_service import get_sales_roster_employee_ids
+
+    return set(get_sales_roster_employee_ids(db))
+
+
+def is_sales_roster_employee(db: Session, employee_id: Optional[int]) -> bool:
+    if not employee_id:
+        return False
+    return int(employee_id) in _sales_roster_ids(db)
+
+
+def _resolve_parent_deal_document(
+    db: Session, proforma: Optional[Quotation]
+) -> Optional[Quotation]:
+    parent_id = getattr(proforma, "parent_quotation_id", None)
+    if not parent_id:
+        return None
+    parent = db.query(Quotation).filter(Quotation.id == parent_id).first()
+    seen: Set[int] = set()
+    while (
+        parent is not None
+        and is_upsell_document(parent)
+        and getattr(parent, "parent_quotation_id", None)
+        and parent.id not in seen
+    ):
+        seen.add(parent.id)
+        parent = (
+            db.query(Quotation)
+            .filter(Quotation.id == parent.parent_quotation_id)
+            .first()
+        )
+    return parent
+
+
+def find_parent_finance_handoff(
+    db: Session, proforma: Optional[Quotation]
+) -> Optional[FinanceHandoff]:
+    """Return the original purchase's Finance handoff for an upsell document."""
+    parent = _resolve_parent_deal_document(db, proforma)
+    if parent is None:
+        return None
+    conditions = [
+        FinanceHandoff.proforma_id == parent.id,
+        FinanceHandoff.quotation_id == parent.id,
+    ]
+    if parent.doc_number:
+        conditions.append(FinanceHandoff.invoice_number == parent.doc_number)
+        conditions.append(FinanceHandoff.quotation_number == parent.doc_number)
+    return (
+        db.query(FinanceHandoff)
+        .filter(
+            or_(*conditions),
+            FinanceHandoff.status != "CANCELLED",
+            FinanceHandoff.status != "REJECTED",
+        )
+        .order_by(desc(FinanceHandoff.id))
+        .first()
+    )
+
+
+def resolve_upsell_sales_employee(
+    db: Session,
+    proforma: Optional[Quotation],
+    *,
+    lead: Optional[Lead] = None,
+) -> Optional[Employee]:
+    """Resolve the Sales owner to credit for an additional purchase.
+
+    Prefer an actively assigned Sales employee on the lead, then inherit from
+    the original purchase's Sales handoff. This keeps upsells created for
+    converted or unassigned leads (for example by Admin/Finance) attributed to
+    the account's Sales owner instead of Admin/Finance or nobody.
+    """
+    if proforma is None:
+        return None
+    if lead is None and getattr(proforma, "lead_id", None):
+        lead = db.query(Lead).filter(Lead.id == proforma.lead_id).first()
+    roster_ids = _sales_roster_ids(db)
+    parent = _resolve_parent_deal_document(db, proforma)
+    parent_handoff = find_parent_finance_handoff(db, proforma)
+    candidate_ids: List[int] = []
+    if lead is not None and lead.assigned_to:
+        candidate_ids.append(int(lead.assigned_to))
+    if parent_handoff is not None and parent_handoff.sales_employee_id:
+        candidate_ids.append(int(parent_handoff.sales_employee_id))
+    if parent is not None and getattr(parent, "assigned_to", None):
+        candidate_ids.append(int(parent.assigned_to))
+    for emp_id in candidate_ids:
+        if emp_id in roster_ids:
+            employee = db.query(Employee).filter(Employee.id == emp_id).first()
+            if employee is not None:
+                return employee
+    return None
 
 
 def extract_line_item_licences(line_items: Any) -> Optional[int]:

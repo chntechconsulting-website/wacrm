@@ -2537,9 +2537,13 @@ def sales_revenue_report(
     trend_months = []
     trend_rev = []
     trend_tgt = []
-    for i in range(5, -1, -1):
-        cursor = (now.replace(day=1) - timedelta(days=i * 31)).replace(day=1)
-        next_cursor = (cursor + timedelta(days=32)).replace(day=1)
+    current_month_index = now.year * 12 + (now.month - 1)
+    for offset in range(-5, 1):
+        month_index = current_month_index + offset
+        cursor_year, cursor_month_zero = divmod(month_index, 12)
+        cursor = datetime(cursor_year, cursor_month_zero + 1, 1)
+        next_year, next_month_zero = divmod(month_index + 1, 12)
+        next_cursor = datetime(next_year, next_month_zero + 1, 1)
         trend_months.append(cursor.strftime("%b %Y"))
 
         m_sum = sum(
