@@ -511,9 +511,10 @@ class WorkflowService:
             handoff.invoice_number or ""
         ).strip()
         existing_invoice_for_lead = None
-        if is_upsell_handoff and handoff.proforma_id:
-            # Only reuse a tax invoice already created from this exact upsell
-            # Proforma; never the original purchase's invoice on the same lead.
+        if handoff.proforma_id:
+            # Only reuse a tax invoice already created from this exact
+            # Proforma. A later Proforma for the same lead is a separate
+            # purchase and must never overwrite the original invoice.
             existing_invoice_for_lead = (
                 db.query(Quotation)
                 .filter(
@@ -524,6 +525,8 @@ class WorkflowService:
                 .first()
             )
         elif handoff.lead_id and not is_upsell_handoff:
+            # Legacy handoffs predate Proforma linkage and may share the
+            # lead's existing invoice.
             existing_invoice_for_lead = (
                 db.query(Quotation)
                 .filter(
@@ -645,19 +648,38 @@ class WorkflowService:
         # Check if an official Tax Invoice already exists with this number or for this lead
         if invoice_number:
             invoice_doc = db.query(Quotation).filter(Quotation.doc_number == invoice_number).first()
-        if invoice_doc is not None and is_upsell_handoff:
-            # Never mutate an unrelated/original purchase invoice via a
-            # colliding invoice number.
-            if not (
+        if invoice_doc is not None and handoff.proforma_id:
+            invoice_proforma_matches = (
                 invoice_doc.doc_type == "invoice"
                 and invoice_doc.source_quotation_id == handoff.proforma_id
-            ):
+            )
+            if is_upsell_handoff and not invoice_proforma_matches:
+                # Never mutate an unrelated/original purchase invoice via a
+                # colliding invoice number.
                 raise ValueError(
                     "Invoice number already belongs to another billing document. "
                     "Use a new Tax Invoice number for this Additional Purchase."
                 )
-        if not invoice_doc and handoff.lead_id:
-            if is_upsell_handoff and handoff.proforma_id:
+            if (
+                not is_upsell_handoff
+                and invoice_doc.source_quotation_id
+                and invoice_doc.source_quotation_id != handoff.proforma_id
+            ):
+                raise ValueError(
+                    "Invoice number already belongs to another billing document. "
+                    "Use a new Tax Invoice number for this Proforma."
+                )
+            if (
+                handoff.lead_id
+                and invoice_doc.lead_id
+                and invoice_doc.lead_id != handoff.lead_id
+            ):
+                raise ValueError(
+                    "Invoice number already belongs to another billing document. "
+                    "Use a new Tax Invoice number for this payment."
+                )
+        if not invoice_doc:
+            if handoff.proforma_id:
                 invoice_doc = (
                     db.query(Quotation)
                     .filter(
@@ -667,8 +689,16 @@ class WorkflowService:
                     .order_by(Quotation.id.asc())
                     .first()
                 )
-            elif not is_upsell_handoff:
-                invoice_doc = db.query(Quotation).filter(Quotation.lead_id == handoff.lead_id, Quotation.doc_type == "invoice").first()
+            elif handoff.lead_id and not is_upsell_handoff:
+                invoice_doc = (
+                    db.query(Quotation)
+                    .filter(
+                        Quotation.lead_id == handoff.lead_id,
+                        Quotation.doc_type == "invoice",
+                    )
+                    .order_by(Quotation.id.asc())
+                    .first()
+                )
 
         lead_obj = db.query(Lead).filter(Lead.id == handoff.lead_id).first() if handoff.lead_id else None
         cust_obj = db.query(Customer).filter(Customer.id == handoff.customer_id).first() if handoff.customer_id else None

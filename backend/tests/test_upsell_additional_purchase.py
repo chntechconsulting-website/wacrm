@@ -1361,6 +1361,136 @@ class UpsellAdditionalPurchaseTests(unittest.TestCase):
         self.assertEqual(handoff.sales_employee_name, self.sales_emp.name)
         self.assertEqual(handoff.status, "PAID")
 
+    def test_second_proforma_payment_creates_separate_invoice_and_counts_both_payments(self):
+        base_proforma = Quotation(
+            doc_type="proforma",
+            doc_number="CHN/PI/2627/0008",
+            status="issued",
+            payment_status="paid",
+            lead_id=self.lead.id,
+            customer_id=self.customer.id,
+            customer_name="Vinoth",
+            company_name="Elangovan & Brothers",
+            phone="9043799530",
+            email="vinoth@example.test",
+            address="12 Mount Road, Chennai",
+            state="Tamil Nadu",
+            state_code="33",
+            selected_bundle="hr_atm",
+            product_category="wahrms",
+            subtotal=40000.0,
+            cgst=3600.0,
+            sgst=3600.0,
+            tax_total=7200.0,
+            grand_total=47200.0,
+            amount_paid=47200.0,
+            issue_date=datetime.utcnow() - timedelta(days=31),
+            line_items=self.base_invoice.line_items,
+        )
+        self.db.add(base_proforma)
+        self.db.flush()
+        base_proforma_id = base_proforma.id
+        self.base_invoice.source_quotation_id = base_proforma_id
+        self.base_invoice.source_quotation_number = base_proforma.doc_number
+
+        second_proforma = Quotation(
+            doc_type="proforma",
+            doc_number="CHN/PI/2627/0030",
+            status="issued",
+            payment_status="unpaid",
+            lead_id=self.lead.id,
+            customer_id=self.customer.id,
+            customer_name="Vinoth",
+            company_name="Elangovan & Brothers",
+            phone="9043799530",
+            email="vinoth@example.test",
+            address="12 Mount Road, Chennai",
+            state="Tamil Nadu",
+            state_code="33",
+            selected_bundle="hr_atm",
+            product_category="wahrms",
+            is_upsell=False,
+            subtotal=5000.0,
+            cgst=450.0,
+            sgst=450.0,
+            tax_total=900.0,
+            grand_total=5900.0,
+            amount_paid=0.0,
+            issue_date=datetime.utcnow(),
+            line_items=[self._upsell_line_item(5)],
+        )
+        self.db.add(second_proforma)
+        self.db.commit()
+        second_proforma_id = second_proforma.id
+        base_invoice_id = self.base_invoice.id
+
+        handoff = self._select_bank_transfer(second_proforma)
+        self.assertEqual(handoff.proforma_id, second_proforma_id)
+        handoff_id = handoff.id
+        response = self._confirm(handoff_id, 5900.0, "CHN/INV/26/0012")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.db.expire_all()
+
+        # The original base invoice stays completely untouched.
+        original = self._refresh(Quotation, base_invoice_id)
+        self.assertEqual(original.doc_number, "CHN/INV/26/0001")
+        self.assertEqual(original.grand_total, 47200.0)
+        self.assertEqual(original.amount_paid, 47200.0)
+        self.assertEqual(original.payment_status, "paid")
+        self.assertEqual(original.source_quotation_id, base_proforma_id)
+
+        # The second Proforma gets its own invoice with its own line items.
+        second_invoice = (
+            self.db.query(Quotation)
+            .filter(
+                Quotation.source_quotation_id == second_proforma_id,
+                Quotation.doc_type == "invoice",
+            )
+            .one()
+        )
+        self.assertNotEqual(second_invoice.id, base_invoice_id)
+        self.assertEqual(second_invoice.doc_number, "CHN/INV/26/0012")
+        self.assertEqual(second_invoice.grand_total, 5900.0)
+        self.assertEqual(second_invoice.amount_paid, 5900.0)
+        self.assertEqual(second_invoice.payment_status, "paid")
+        self.assertEqual(
+            second_invoice.line_items, [self._upsell_line_item(5)]
+        )
+        self.assertFalse(second_invoice.is_upsell)
+
+        payment = (
+            self.db.query(Payment)
+            .filter(Payment.finance_handoff_id == handoff_id)
+            .one()
+        )
+        self.assertEqual(payment.invoice_id, second_invoice.id)
+        self.assertEqual(payment.proforma_id, second_proforma_id)
+        self.assertEqual(payment.amount, 5900.0)
+
+        summary = RevenueService.get_sales_summary(self.db)
+        self.assertEqual(summary["total_revenue"], 53100.0)
+        self.assertEqual(summary["collected_revenue"], 53100.0)
+        self.assertEqual(summary["successful_payments_count"], 2)
+        self.assertEqual(summary["upsell_revenue"], 0.0)
+
+        self._as(self.admin_user)
+        revenue_response = self.client.get("/api/reports/sales-revenue")
+        self.assertEqual(
+            revenue_response.status_code, 200, revenue_response.text
+        )
+        report = revenue_response.json()
+        self.assertEqual(report["kpis"]["total_revenue"]["raw_val"], 0.53)
+        self.assertEqual(report["kpis"]["total_revenue"]["payments_count"], 2)
+        won_rows = [
+            row for row in report["deals_details"] if row["origin"] != "PIPELINE"
+        ]
+        self.assertEqual(len(won_rows), 1)
+        self.assertEqual(won_rows[0]["raw_amount"], 53100.0)
+        self.assertEqual(
+            set(won_rows[0]["invoice_ids"]),
+            {base_invoice_id, second_invoice.id},
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
