@@ -210,6 +210,10 @@ class LeadEnquiryOut(BaseModel):
 
 class LeadOut(LeadBase):
     id: int
+    # Response models must serialize legacy/imported rows even when they contain
+    # malformed email strings. Keep strict EmailStr validation on create/update
+    # inputs, but do not reject existing database values while reading them.
+    email: Optional[str] = None
     # Permanent, globally unique serial number from the lead_numbers sequence.
     # It is independent of list filters, pagination and sort order, and it is
     # never reused after a lead is deleted. The database primary key remains
