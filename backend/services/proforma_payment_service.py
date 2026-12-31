@@ -52,6 +52,7 @@ from services.purchase_details_service import build_purchase_snapshot
 from services.sales_conversion_notifications import (
     add_payment_confirmed_notifications,
 )
+from services.upsell_service import is_upsell_document, upsell_added_licences
 from utils.lead_status import (
     STATUS_NEW,
     STATUS_WON,
@@ -917,6 +918,22 @@ class ProformaPaymentService:
         )
         if customer:
             return customer
+        if is_upsell_document(proforma):
+            # Additional purchases always belong to an existing customer and
+            # must never create or duplicate a customer record.
+            if lead.phone:
+                customer = (
+                    db.query(Customer)
+                    .filter(Customer.phone == lead.phone)
+                    .order_by(Customer.id.asc())
+                    .first()
+                )
+                if customer:
+                    return customer
+            raise ValueError(
+                "Existing customer not found for Additional Purchase Proforma "
+                f"#{proforma.doc_number}."
+            )
         customer = Customer(
             company_name=lead.company or lead.name or "Valued Customer",
             contact_name=lead.name or "Valued Customer",
@@ -1096,16 +1113,18 @@ class ProformaPaymentService:
         transaction_id: str,
         now: datetime,
     ) -> Tuple[FinanceHandoff, str]:
+        is_upsell = is_upsell_document(proforma)
         handoff = (
             db.query(FinanceHandoff)
             .filter(FinanceHandoff.proforma_id == proforma.id)
             .order_by(desc(FinanceHandoff.id))
             .first()
         )
-        if not handoff:
+        if not handoff and not is_upsell:
             # A handoff created before the Proforma was linked can still be
             # reused, but a handoff belonging to a *different* Proforma on the
-            # same Lead must never be updated by this payment.
+            # same Lead must never be updated by this payment. Upsells never
+            # use this legacy lead-level fallback.
             handoff = (
                 db.query(FinanceHandoff)
                 .filter(
@@ -1129,13 +1148,24 @@ class ProformaPaymentService:
             handoff = FinanceHandoff(
                 lead_id=lead.id,
                 customer_id=customer.id,
-                quotation_id=proforma.source_quotation_id or proforma.id,
-                quotation_number=proforma.source_quotation_number or proforma.doc_number,
+                quotation_id=(
+                    proforma.id
+                    if is_upsell
+                    else (proforma.source_quotation_id or proforma.id)
+                ),
+                quotation_number=(
+                    proforma.doc_number
+                    if is_upsell
+                    else (proforma.source_quotation_number or proforma.doc_number)
+                ),
                 quotation_url=proforma.pdf_url,
                 proforma_id=proforma.id,
                 proforma_number=proforma.doc_number,
                 selected_bundle=proforma.selected_bundle,
                 product_category=proforma.product_category,
+                licence_count=(
+                    upsell_added_licences(proforma) if is_upsell else None
+                ),
                 customer_name=proforma.customer_name or lead.name,
                 company_name=proforma.company_name or lead.company,
                 phone=proforma.phone or lead.phone,
@@ -1157,15 +1187,30 @@ class ProformaPaymentService:
             db.add(handoff)
             db.flush()
         else:
-            if not handoff.proforma_id:
+            if is_upsell:
+                # Upsell handoffs always reference their own Proforma and carry
+                # only the added licence count; never the parent's document.
+                handoff.proforma_id = proforma.id
+                handoff.proforma_number = proforma.doc_number
+                handoff.quotation_id = proforma.id
+                handoff.quotation_number = proforma.doc_number
+                handoff.licence_count = upsell_added_licences(proforma)
+                handoff.customer_id = customer.id
+            elif not handoff.proforma_id:
                 handoff.proforma_id = proforma.id
             if not handoff.proforma_number:
                 handoff.proforma_number = proforma.doc_number
             if not handoff.quotation_id:
-                handoff.quotation_id = proforma.source_quotation_id or proforma.id
+                handoff.quotation_id = (
+                    proforma.id
+                    if is_upsell
+                    else (proforma.source_quotation_id or proforma.id)
+                )
             if not handoff.quotation_number:
                 handoff.quotation_number = (
-                    proforma.source_quotation_number or proforma.doc_number
+                    proforma.doc_number
+                    if is_upsell
+                    else (proforma.source_quotation_number or proforma.doc_number)
                 )
             if not handoff.quotation_url:
                 handoff.quotation_url = proforma.pdf_url
@@ -1495,7 +1540,10 @@ class ProformaPaymentService:
         existing_payment = (
             db.query(Payment)
             .filter(
-                Payment.invoice_id == proforma.id,
+                or_(
+                    Payment.invoice_id == proforma.id,
+                    Payment.proforma_id == proforma.id,
+                ),
                 Payment.transaction_reference == transaction_id,
             )
             .first()
@@ -1596,10 +1644,11 @@ class ProformaPaymentService:
             event.payment_id = payment.id
 
             # ---- Lead status -> WON ------------------------------------
+            is_upsell = is_upsell_document(proforma)
             old_lead_status = lead.status or STATUS_NEW
             canonical_old = normalize_lead_status(old_lead_status)
             status_changed = False
-            if canonical_old not in WON_OR_CONVERTED_STATUSES:
+            if not is_upsell and canonical_old not in WON_OR_CONVERTED_STATUSES:
                 lead.status = STATUS_WON
                 status_changed = True
                 db.add(
@@ -1613,15 +1662,17 @@ class ProformaPaymentService:
                 )
             # An existing WON or CONVERTED_TO_SUPPORT status is left untouched.
             # CONVERTED_TO_SUPPORT is a later lifecycle state, so a late
-            # payment must not downgrade it back to WON.
+            # payment must not downgrade it back to WON. An upsell payment also
+            # never changes the original lead's status or legacy mirrors.
 
             # Keep the legacy QuoteTask mirrors in step with the Proforma.
-            lead.quotetask_quotation_status = payment_status
-            lead.quotetask_po_status = payment_status
-            lead.quotetask_quotation_number = proforma.doc_number
-            lead.quotetask_po_number = proforma.doc_number
-            lead.quotetask_quotation_amount = float(proforma.grand_total or 0.0)
-            lead.quotetask_synced_at = now
+            if not is_upsell:
+                lead.quotetask_quotation_status = payment_status
+                lead.quotetask_po_status = payment_status
+                lead.quotetask_quotation_number = proforma.doc_number
+                lead.quotetask_po_number = proforma.doc_number
+                lead.quotetask_quotation_amount = float(proforma.grand_total or 0.0)
+                lead.quotetask_synced_at = now
 
             # ---- Activity timeline -------------------------------------
             payment_description = (
@@ -1666,6 +1717,17 @@ class ProformaPaymentService:
                         ),
                         created_at=now,
                     )
+                )
+
+            # ---- Additional purchase licence activation ----------------
+            if is_upsell and fully_paid:
+                from services.finance_service import FinanceService
+
+                FinanceService.ensure_subscription_for_handoff(
+                    db,
+                    finance_handoff,
+                    performed_by_id=None,
+                    commit=False,
                 )
 
             # ---- Workflow timeline -------------------------------------
@@ -1870,7 +1932,12 @@ class ProformaPaymentService:
     def payment_history(db: Session, proforma: Quotation, limit: int = 100) -> Dict[str, Any]:
         payments = (
             db.query(Payment)
-            .filter(Payment.invoice_id == proforma.id)
+            .filter(
+                or_(
+                    Payment.invoice_id == proforma.id,
+                    Payment.proforma_id == proforma.id,
+                )
+            )
             .order_by(desc(Payment.payment_date), desc(Payment.id))
             .limit(limit)
             .all()

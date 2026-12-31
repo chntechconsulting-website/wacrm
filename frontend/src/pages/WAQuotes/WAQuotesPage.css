@@ -925,3 +925,304 @@
     padding: 12px;
   }
 }
+
+/* Additional purchase (upsell) badges and expandable customer history */
+.waquotes-doc-number-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.waquotes-history-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #475569;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.waquotes-history-toggle:hover,
+.waquotes-history-toggle.active {
+  background: #f0fdfa;
+  border-color: #99f6e4;
+  color: #0f766e;
+}
+
+.waquotes-upsell-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.64rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #fff1f2;
+  color: #be123c;
+  border: 1px solid #fecdd3;
+  white-space: nowrap;
+}
+
+.waquotes-parent-ref {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.waquotes-history-row td {
+  padding: 0;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.waquotes-table tr.waquotes-history-row:hover td {
+  background: #f8fafc;
+}
+
+.waquotes-history-panel {
+  padding: 14px 18px 16px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+
+.waquotes-history-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.waquotes-history-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  color: #0f172a;
+}
+
+.waquotes-history-subtitle {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
+.waquotes-history-count {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #0f766e;
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  border-radius: 999px;
+  padding: 3px 9px;
+  white-space: nowrap;
+}
+
+.waquotes-history-empty,
+.waquotes-history-error {
+  font-size: 0.78rem;
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+
+.waquotes-history-empty {
+  color: #64748b;
+  background: #ffffff;
+  border: 1px dashed #cbd5e1;
+}
+
+.waquotes-history-error {
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+}
+
+.waquotes-history-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.waquotes-history-metric {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.waquotes-history-metric span {
+  font-size: 0.63rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #64748b;
+  line-height: 1.25;
+}
+
+.waquotes-history-metric strong {
+  font-size: 0.86rem;
+  color: #0f172a;
+  word-break: break-word;
+}
+
+.waquotes-history-metric-due strong {
+  color: #b91c1c;
+}
+
+.waquotes-history-table-wrap {
+  overflow-x: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.waquotes-history-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  min-width: 640px;
+}
+
+.waquotes-history-table th {
+  padding: 8px 10px;
+  font-size: 0.64rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #64748b;
+  background: #f1f5f9;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.waquotes-history-table td {
+  padding: 8px 10px;
+  font-size: 0.76rem;
+  color: #334155;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+
+.waquotes-history-table tr:last-child td {
+  border-bottom: none;
+}
+
+.waquotes-history-table tr.is-current td {
+  background: #f0fdfa;
+}
+
+.waquotes-history-table td strong {
+  color: #0f172a;
+  margin-right: 5px;
+}
+
+.waquotes-history-table .waquotes-upsell-badge,
+.waquotes-history-table .waquotes-parent-ref {
+  display: inline-flex;
+  margin: 2px 4px 0 0;
+}
+
+.waquotes-current-pill {
+  display: inline-block;
+  margin: 2px 4px 0 0;
+  font-size: 0.6rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #ccfbf1;
+  color: #0f766e;
+  white-space: nowrap;
+}
+
+.waquotes-history-sync {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #475569;
+  text-transform: uppercase;
+}
+
+.waquotes-history-payments {
+  margin-top: 12px;
+}
+
+.waquotes-history-payments-title {
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #475569;
+  margin-bottom: 6px;
+}
+
+.waquotes-history-payment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.waquotes-history-payment-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1.2fr) minmax(70px, 1fr) minmax(80px, 1fr) minmax(70px, 0.8fr) minmax(60px, 0.7fr);
+  gap: 8px;
+  align-items: center;
+  padding: 6px 10px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  font-size: 0.72rem;
+  color: #475569;
+}
+
+.waquotes-history-payment-row strong {
+  color: #15803d;
+}
+
+@media (max-width: 1024px) {
+  .waquotes-history-panel {
+    padding: 12px 14px;
+  }
+}
+
+@media (max-width: 767px) {
+  .waquotes-history-panel {
+    padding: 10px 12px;
+  }
+
+  .waquotes-history-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr));
+  }
+
+  .waquotes-history-payment-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 420px) {
+  .waquotes-history-metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .waquotes-history-head {
+    flex-direction: column;
+  }
+}

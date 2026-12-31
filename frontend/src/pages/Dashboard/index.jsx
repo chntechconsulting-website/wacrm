@@ -392,6 +392,14 @@ const Dashboard = () => {
         .reduce((acc, curr) => acc + (curr.count || 0), 0);
   const convertedCount = stats?.converted_leads ?? 0;
   const lostCount = stats?.lost_leads ?? 0;
+  const upsellSummary = stats?.upsell_revenue || {};
+  const upsellRevenueAmount = Number(upsellSummary.total_revenue || 0);
+  const upsellCollectedAmount = Number(upsellSummary.collected_revenue || 0);
+  const upsellDealsCount = Number(
+    upsellSummary.deals_count ?? upsellSummary.transactions_count ?? 0
+  );
+  const formatUpsellCurrency = (amount) =>
+    `₹${Math.round(Number(amount) || 0).toLocaleString('en-IN')}`;
 
   // Source breakdown calculation directly from database counts
   const sourceLeadCounts = stats?.source_lead_counts || [];
@@ -1055,6 +1063,33 @@ const Dashboard = () => {
             <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: '600' }}>{isEmployeeRole ? 'My Lost' : 'Lost Leads'}</div>
             <div style={{ fontSize: '1.5rem', fontWeight: '800', color: '#0f172a', lineHeight: '1.2' }}>
               {lostCount.toLocaleString()}
+            </div>
+          </div>
+        </div>
+
+        {/* Upsell Revenue (Additional Purchases by Existing Customers) */}
+        <div
+          className="stat-card"
+          style={{ padding: '18px 20px', borderRadius: '16px', transition: 'all 0.2s ease' }}
+          title="Revenue from additional purchases by existing customers"
+        >
+          <div style={{
+            width: '46px', height: '46px', borderRadius: '14px',
+            backgroundColor: 'rgba(20, 184, 166, 0.12)', color: '#0d9488',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0
+          }}>
+            <TrendingUp size={22} />
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: '600' }}>
+              Upsell Revenue
+            </div>
+            <div style={{ fontSize: '1.5rem', fontWeight: '800', color: '#0d9488', lineHeight: '1.2' }}>
+              {formatUpsellCurrency(upsellRevenueAmount)}
+            </div>
+            <div style={{ fontSize: '0.64rem', color: '#64748b', fontWeight: '600', marginTop: '2px' }}>
+              {upsellDealsCount.toLocaleString()} additional purchase{upsellDealsCount === 1 ? '' : 's'}
+              {upsellCollectedAmount > 0 ? ` · ${formatUpsellCurrency(upsellCollectedAmount)} collected` : ''}
             </div>
           </div>
         </div>

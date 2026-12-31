@@ -23,7 +23,11 @@ import {
   ArrowUpRight,
   Plus,
   Pencil,
-  Link2
+  Link2,
+  ChevronDown,
+  ChevronRight,
+  History,
+  Sparkles
 } from 'lucide-react';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { getCompanyById, resolveIssuerCompanyId } from '../../utils/companyBranding';
@@ -105,6 +109,12 @@ const WAQuotesPage = () => {
 
   // Existing quotation -> existing lead linking
   const [showLinkLeadModal, setShowLinkLeadModal] = useState(false);
+
+  // Expandable customer purchase history (existing-customer transactions)
+  const [expandedHistoryKey, setExpandedHistoryKey] = useState(null);
+  const [historyByCustomer, setHistoryByCustomer] = useState({});
+  const [historyLoadingId, setHistoryLoadingId] = useState(null);
+  const [historyError, setHistoryError] = useState(null);
 
   const { user } = useAuth();
   const userRole = (user?.role || '').toUpperCase();
@@ -357,6 +367,50 @@ const WAQuotesPage = () => {
     return fetchDocumentDetail(doc);
   };
 
+  const handleToggleHistory = async (doc) => {
+    if (!doc) return;
+    const rowKey = documentKey(doc) || String(doc.id || doc.number || '');
+    if (expandedHistoryKey === rowKey) {
+      setExpandedHistoryKey(null);
+      return;
+    }
+    setExpandedHistoryKey(rowKey);
+    const customerId = doc.customerId || doc.customer_id || null;
+    if (!customerId) return;
+    if (historyByCustomer[customerId]) return;
+    setHistoryLoadingId(customerId);
+    setHistoryError(null);
+    try {
+      const res = await API.get(`/customers/${customerId}/upsell-context`);
+      setHistoryByCustomer((prev) => ({ ...prev, [customerId]: res.data || {} }));
+    } catch (err) {
+      try {
+        const fallbackRes = await API.get('/integrations/waquote/documents', {
+          params: { customerId },
+        });
+        const docs = fallbackRes.data?.documents || [];
+        setHistoryByCustomer((prev) => ({
+          ...prev,
+          [customerId]: {
+            history: docs,
+            documents: docs,
+            payments: [],
+            summary: null,
+            fallback: true,
+          },
+        }));
+      } catch (fallbackErr) {
+        setHistoryError(
+          fallbackErr.response?.data?.detail
+          || err.response?.data?.detail
+          || 'Unable to load customer purchase history.'
+        );
+      }
+    } finally {
+      setHistoryLoadingId(null);
+    }
+  };
+
   const handleEditDoc = async (doc) => {
     if (!doc) return;
     let fullDoc = doc;
@@ -405,7 +459,13 @@ const WAQuotesPage = () => {
       docNumber: fullDoc.number || fullDoc.doc_number || '',
       selectedBundle: fullDoc.selectedBundle || fullDoc.selected_bundle || null,
       productCategory: productCategory || getCompanyById(companyId)?.productCategory || 'wahrms',
-      preparedBy: fullDoc.preparedBy || fullDoc.prepared_by || ''
+      preparedBy: fullDoc.preparedBy || fullDoc.prepared_by || '',
+      isUpsell: Boolean(fullDoc.isUpsell || fullDoc.is_upsell),
+      is_upsell: Boolean(fullDoc.isUpsell || fullDoc.is_upsell),
+      parentQuotationId: fullDoc.parentQuotationId || fullDoc.parent_quotation_id || null,
+      parentQuotationNumber: fullDoc.parentQuotationNumber || fullDoc.parent_quotation_number || null,
+      upsellOriginalLicences: fullDoc.upsellOriginalLicences ?? fullDoc.upsell_original_licences ?? null,
+      upsellAddedLicences: fullDoc.upsellAddedLicences ?? fullDoc.upsell_added_licences ?? null
     });
     setShowQuoteModal(true);
   };
@@ -977,11 +1037,36 @@ const WAQuotesPage = () => {
                   const total = doc.financials?.grandTotal ?? doc.grandTotal ?? 0;
                   const balance = doc.financials?.balance ?? doc.balance ?? (paymentStatus === 'paid' ? 0 : total);
                   const isBiometric = (doc.productCategory || 'wahrms').toLowerCase() === 'biometric';
+                  const isUpsellDoc = Boolean(doc.isUpsell || doc.is_upsell);
+                  const parentQuotationNumber = doc.parentQuotationNumber || doc.parent_quotation_number || null;
+                  const customerId = doc.customerId || doc.customer_id || null;
+                  const rowKey = documentKey(doc) || String(doc.id || doc.number || '');
+                  const historyOpen = expandedHistoryKey === rowKey;
+                  const historyContext = customerId ? historyByCustomer[customerId] : null;
+                  const historyDocs = historyContext?.history || historyContext?.documents || [];
+                  const historyPayments = historyContext?.payments || [];
+                  const historySummary = historyContext?.summary || null;
+                  const currentDocNumericId = String(doc.rawId ?? documentKey(doc));
 
                   return (
-                    <tr key={doc.id || doc.number}>
+                    <React.Fragment key={doc.id || doc.number}>
+                    <tr>
                       <td>
-                        <strong style={{ color: '#0f172a', display: 'block' }}>{doc.number}</strong>
+                        <div className="waquotes-doc-number-row">
+                          <strong style={{ color: '#0f172a' }}>{doc.number}</strong>
+                          {customerId && (
+                            <button
+                              type="button"
+                              className={`waquotes-history-toggle ${historyOpen ? 'active' : ''}`}
+                              onClick={() => handleToggleHistory(doc)}
+                              title={historyOpen ? 'Hide customer purchase history' : 'Show customer purchase history'}
+                              aria-label="Toggle customer purchase history"
+                              aria-expanded={historyOpen}
+                            >
+                              {historyOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                            </button>
+                          )}
+                        </div>
                         <span className={`waquotes-doc-status waquotes-doc-status-${docStatus}`}>
                           {docStatus}
                         </span>
@@ -1006,6 +1091,22 @@ const WAQuotesPage = () => {
                           {doc.sourceQuotationNumber && (
                             <span style={{ fontSize: '0.69rem', color: '#0f766e', fontWeight: 600 }}>
                               From {doc.sourceQuotationNumber}
+                            </span>
+                          )}
+                          {isUpsellDoc && (
+                            <span
+                              className="waquotes-upsell-badge"
+                              title={`Additional purchase${parentQuotationNumber ? ` linked to ${parentQuotationNumber}` : ''}`}
+                            >
+                              <Sparkles size={10} /> Upsell
+                              {(doc.upsellAddedLicences ?? doc.upsell_added_licences)
+                                ? ` +${doc.upsellAddedLicences ?? doc.upsell_added_licences}`
+                                : ''}
+                            </span>
+                          )}
+                          {parentQuotationNumber && (
+                            <span className="waquotes-parent-ref">
+                              Parent: {parentQuotationNumber}
                             </span>
                           )}
                           {docType === 'proforma' && (
@@ -1193,6 +1294,155 @@ const WAQuotesPage = () => {
                         </div>
                       </td>
                     </tr>
+                    {historyOpen && (
+                      <tr className="waquotes-history-row">
+                        <td colSpan="9">
+                          <div className="waquotes-history-panel">
+                            <div className="waquotes-history-head">
+                              <div>
+                                <strong className="waquotes-history-title">
+                                  <History size={15} /> Customer Purchase History
+                                </strong>
+                                <span className="waquotes-history-subtitle">
+                                  {customerName}
+                                  {companyName ? ` • ${companyName}` : ''}
+                                  {customerId ? ` • Customer #${customerId}` : ''}
+                                </span>
+                              </div>
+                              <span className="waquotes-history-count">
+                                {historyDocs.length} transaction{historyDocs.length === 1 ? '' : 's'}
+                              </span>
+                            </div>
+
+                            {historyLoadingId === customerId ? (
+                              <div className="waquotes-history-empty">Loading purchase history...</div>
+                            ) : historyError && !historyContext ? (
+                              <div className="waquotes-history-error">{historyError}</div>
+                            ) : historyContext ? (
+                              <>
+                                {historySummary && (
+                                  <div className="waquotes-history-metrics">
+                                    <div className="waquotes-history-metric">
+                                      <span>Original Employees</span>
+                                      <strong>{historySummary.originalEmployeeCount ?? 0}</strong>
+                                    </div>
+                                    <div className="waquotes-history-metric">
+                                      <span>Additional Employees</span>
+                                      <strong>{historySummary.additionalEmployeeCount ?? 0}</strong>
+                                    </div>
+                                    <div className="waquotes-history-metric">
+                                      <span>Total Purchased</span>
+                                      <strong>{historySummary.totalPurchasedEmployees ?? 0}</strong>
+                                    </div>
+                                    <div className="waquotes-history-metric">
+                                      <span>Active Licences</span>
+                                      <strong>{historySummary.activeEmployeeLicences ?? 0}</strong>
+                                    </div>
+                                    <div className="waquotes-history-metric">
+                                      <span>Total Value</span>
+                                      <strong>{formatINR(historySummary.totalPurchaseValue || 0)}</strong>
+                                    </div>
+                                    <div className="waquotes-history-metric">
+                                      <span>Total Paid</span>
+                                      <strong>{formatINR(historySummary.totalPaidAmount || 0)}</strong>
+                                    </div>
+                                    <div className="waquotes-history-metric waquotes-history-metric-due">
+                                      <span>Outstanding</span>
+                                      <strong>{formatINR(historySummary.outstandingBalance || 0)}</strong>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {historyDocs.length === 0 ? (
+                                  <div className="waquotes-history-empty">
+                                    No previous billing transactions found for this customer.
+                                  </div>
+                                ) : (
+                                  <div className="waquotes-history-table-wrap">
+                                    <table className="waquotes-history-table">
+                                      <thead>
+                                        <tr>
+                                          <th>Document #</th>
+                                          <th>Type</th>
+                                          <th>Date</th>
+                                          <th style={{ textAlign: 'right' }}>Total</th>
+                                          <th style={{ textAlign: 'right' }}>Paid</th>
+                                          <th style={{ textAlign: 'right' }}>Balance</th>
+                                          <th>Payment</th>
+                                          <th>ERP Sync</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {historyDocs.map((entry) => {
+                                          const entryId = String(entry.rawId ?? String(entry.id || '').replace('local_', ''));
+                                          const entryType = (entry.docType || entry.doc_type || 'document').toLowerCase();
+                                          const entryPayment = (entry.paymentStatus || entry.payment_status || 'unpaid').toLowerCase();
+                                          const entryTotal = entry.financials?.grandTotal ?? entry.grandTotal ?? 0;
+                                          const entryPaid = entry.amountPaid ?? entry.financials?.totalPaid ?? 0;
+                                          const entryBalance = entry.balance ?? entry.financials?.balance ?? Math.max(0, entryTotal - entryPaid);
+                                          const entryUpsell = Boolean(entry.isUpsell || entry.is_upsell);
+                                          const entryParent = entry.parentQuotationNumber || entry.parent_quotation_number || null;
+                                          const entryIsCurrent = Boolean(entryId) && entryId === currentDocNumericId;
+                                          return (
+                                            <tr key={entry.id || entry.number} className={entryIsCurrent ? 'is-current' : ''}>
+                                              <td>
+                                                <strong>{entry.number || entry.doc_number || '—'}</strong>
+                                                {entryIsCurrent && <span className="waquotes-current-pill">This document</span>}
+                                                {entryUpsell && <span className="waquotes-upsell-badge"><Sparkles size={10} /> Upsell</span>}
+                                                {entryParent && <span className="waquotes-parent-ref">Parent: {entryParent}</span>}
+                                              </td>
+                                              <td style={{ textTransform: 'capitalize' }}>{entryType}</td>
+                                              <td>{entry.issueDateFormatted || formatDocDate(null, entry.issueDate)}</td>
+                                              <td style={{ textAlign: 'right' }}>{formatINR(entryTotal)}</td>
+                                              <td style={{ textAlign: 'right', color: '#15803d' }}>{formatINR(entryPaid)}</td>
+                                              <td style={{ textAlign: 'right', color: entryBalance > 0 ? '#b91c1c' : '#15803d' }}>
+                                                {formatINR(entryBalance)}
+                                              </td>
+                                              <td>
+                                                <span className={`waquotes-payment-badge waquotes-payment-${entryPayment}`}>
+                                                  {entryPayment}
+                                                </span>
+                                              </td>
+                                              <td>
+                                                <span className="waquotes-history-sync">
+                                                  {entry.destinationSyncStatus || '—'}
+                                                </span>
+                                              </td>
+                                            </tr>
+                                          );
+                                        })}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+
+                                {historyPayments.length > 0 && (
+                                  <div className="waquotes-history-payments">
+                                    <div className="waquotes-history-payments-title">Payment History</div>
+                                    <div className="waquotes-history-payment-list">
+                                      {historyPayments.map((payment) => (
+                                        <div key={payment.id} className="waquotes-history-payment-row">
+                                          <span>{payment.paymentNumber || `Payment #${payment.id}`}</span>
+                                          <span>{payment.method || payment.payment_method || payment.type || '—'}</span>
+                                          <span>{payment.paymentDate ? formatDocDate(null, payment.paymentDate) : '—'}</span>
+                                          <strong>{formatINR(payment.amount || 0)}</strong>
+                                          <span style={{ textTransform: 'capitalize' }}>{payment.status || '—'}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <div className="waquotes-history-empty">
+                                Expand to load customer transactions.
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    </React.Fragment>
                   );
                 })
               )}
@@ -1271,6 +1521,32 @@ const WAQuotesPage = () => {
                   <div className="waquotes-detail-item">
                     <label>Source Quotation</label>
                     <strong style={{ color: '#0f766e' }}>{selectedDoc.sourceQuotationNumber}</strong>
+                  </div>
+                )}
+                {(selectedDoc.isUpsell || selectedDoc.is_upsell) && (
+                  <div className="waquotes-detail-item">
+                    <label>Purchase Type</label>
+                    <strong style={{ color: '#be123c' }}>Additional Purchase (Upsell)</strong>
+                  </div>
+                )}
+                {(selectedDoc.parentQuotationNumber || selectedDoc.parent_quotation_number) && (
+                  <div className="waquotes-detail-item">
+                    <label>Original Purchase</label>
+                    <strong style={{ color: '#0f766e' }}>
+                      {selectedDoc.parentQuotationNumber || selectedDoc.parent_quotation_number}
+                    </strong>
+                  </div>
+                )}
+                {selectedDoc.upsellOriginalLicences != null && (
+                  <div className="waquotes-detail-item">
+                    <label>Original Employees</label>
+                    <strong>{selectedDoc.upsellOriginalLicences}</strong>
+                  </div>
+                )}
+                {selectedDoc.upsellAddedLicences != null && (
+                  <div className="waquotes-detail-item">
+                    <label>Additional Employees</label>
+                    <strong>{selectedDoc.upsellAddedLicences}</strong>
                   </div>
                 )}
               </div>

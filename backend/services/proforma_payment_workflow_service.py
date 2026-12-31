@@ -34,6 +34,10 @@ from models.quotation import Quotation
 from models.user import User
 from models.workflow import FinanceHandoff, SupportHandoff, WorkflowTimelineEvent
 from services.permission_service import user_has_permission
+from services.upsell_service import (
+    is_upsell_document,
+    upsell_added_licences,
+)
 from utils.payment_mode import (
     FINANCE_VERIFICATION_AWAITING_PAYMENT,
     FINANCE_VERIFICATION_CLARIFICATION,
@@ -224,6 +228,11 @@ class ProformaPaymentWorkflowService:
         )
         if handoff:
             return handoff
+        # Legacy lead-level handoffs belong to the original purchase. An upsell
+        # Proforma must always get its own independent handoff so Finance
+        # activation, invoices and ERP sync never touch the parent purchase.
+        if is_upsell_document(proforma):
+            return None
         handoff = (
             db.query(FinanceHandoff)
             .filter(
@@ -263,6 +272,7 @@ class ProformaPaymentWorkflowService:
         customer: Customer,
         proforma: Quotation,
     ) -> FinanceHandoff:
+        is_upsell = is_upsell_document(proforma)
         handoff = cls.find_handoff(db, lead, proforma)
         if handoff:
             if not handoff.proforma_id:
@@ -273,6 +283,15 @@ class ProformaPaymentWorkflowService:
                 handoff.proforma_number = proforma.doc_number
                 handoff.final_amount = float(proforma.grand_total or 0.0)
                 handoff.paid_amount = float(proforma.amount_paid or 0.0)
+            if is_upsell:
+                # Upsells always reference their own Proforma, never the
+                # parent/source quotation, and carry only the added licences.
+                handoff.quotation_id = proforma.id
+                handoff.quotation_number = proforma.doc_number
+                handoff.proforma_id = proforma.id
+                handoff.proforma_number = proforma.doc_number
+                handoff.licence_count = upsell_added_licences(proforma)
+                handoff.customer_id = customer.id
             if not handoff.customer_id:
                 handoff.customer_id = customer.id
             return handoff
@@ -282,21 +301,56 @@ class ProformaPaymentWorkflowService:
             if lead.assigned_to
             else None
         )
+        if is_upsell:
+            # Prefer the linked customer's/Proforma's snapshot over lead data
+            # so the upsell handoff matches the existing customer record.
+            handoff_customer_name = (
+                proforma.customer_name
+                or customer.contact_name
+                or lead.name
+                or customer.company_name
+            )
+            handoff_company_name = (
+                proforma.company_name
+                or customer.company_name
+                or lead.company
+            )
+            handoff_phone = proforma.phone or customer.phone or lead.phone
+            handoff_email = proforma.email or customer.email or lead.email
+            handoff_address = (
+                proforma.address
+                or customer.location
+                or lead.location
+                or lead.city
+            )
+        else:
+            handoff_customer_name = lead.name
+            handoff_company_name = lead.company or customer.company_name
+            handoff_phone = lead.phone
+            handoff_email = lead.email
+            handoff_address = lead.location or lead.city
         handoff = FinanceHandoff(
             lead_id=lead.id,
             customer_id=customer.id,
-            quotation_id=proforma.source_quotation_id or proforma.id,
+            quotation_id=(
+                proforma.id
+                if is_upsell
+                else (proforma.source_quotation_id or proforma.id)
+            ),
             quotation_number=proforma.doc_number,
             quotation_url=proforma.pdf_url,
             proforma_id=proforma.id,
             proforma_number=proforma.doc_number,
             selected_bundle=proforma.selected_bundle,
             product_category=proforma.product_category,
-            customer_name=lead.name,
-            company_name=lead.company or customer.company_name,
-            phone=lead.phone,
-            email=lead.email,
-            address=lead.location or lead.city,
+            licence_count=(
+                upsell_added_licences(proforma) if is_upsell else None
+            ),
+            customer_name=handoff_customer_name,
+            company_name=handoff_company_name,
+            phone=handoff_phone,
+            email=handoff_email,
+            address=handoff_address,
             sales_employee_id=lead.assigned_to,
             sales_employee_name=sales_emp.name if sales_emp else None,
             products_services=proforma.line_items or [],
@@ -645,6 +699,14 @@ class ProformaPaymentWorkflowService:
         # Reading the payment details must never create or mutate records.
         customer = cls.find_customer(db, lead)
         proforma = cls.resolve_proforma(db, lead, customer, proforma_id)
+        if is_upsell_document(proforma) and proforma.customer_id:
+            linked_customer = (
+                db.query(Customer)
+                .filter(Customer.id == proforma.customer_id)
+                .first()
+            )
+            if linked_customer:
+                customer = linked_customer
         handoff = cls.find_handoff(db, lead, proforma)
 
         finance_verified_by_name = None
@@ -693,6 +755,24 @@ class ProformaPaymentWorkflowService:
         elif proforma.line_items:
             products = proforma.line_items
 
+        is_upsell = is_upsell_document(proforma)
+        client_name = (
+            proforma.customer_name
+            or (customer.contact_name if customer else None)
+            or lead.name
+        ) if is_upsell else lead.name
+        company_name = (
+            proforma.company_name
+            or (customer.company_name if customer else None)
+            or lead.company
+            or (handoff.company_name if handoff else None)
+        ) if is_upsell else (
+            lead.company
+            or (customer.company_name if customer else None)
+            or (handoff.company_name if handoff else None)
+        )
+        phone = (proforma.phone or (customer.phone if customer else None) or lead.phone) if is_upsell else lead.phone
+        email = (proforma.email or (customer.email if customer else None) or lead.email) if is_upsell else lead.email
         return {
             "lead_id": lead.id,
             "customer_id": (
@@ -700,16 +780,19 @@ class ProformaPaymentWorkflowService:
                 if customer
                 else (proforma.customer_id or (handoff.customer_id if handoff else None))
             ),
-            "client_name": lead.name,
-            "company_name": (
-                lead.company
-                or (customer.company_name if customer else None)
-                or (handoff.company_name if handoff else None)
-            ),
-            "phone": lead.phone,
-            "email": lead.email,
+            "client_name": client_name,
+            "company_name": company_name,
+            "phone": phone,
+            "email": email,
             "proforma_id": proforma.id,
             "proforma_number": proforma.doc_number,
+            "is_upsell": is_upsell,
+            "parent_quotation_id": getattr(proforma, "parent_quotation_id", None),
+            "licence_count": (
+                upsell_added_licences(proforma)
+                if is_upsell
+                else getattr(handoff, "licence_count", None)
+            ),
             "proforma_amount": float(proforma.grand_total or 0.0),
             "amount_paid": float(proforma.amount_paid or 0.0),
             "proforma_url": proforma.pdf_url,
@@ -821,8 +904,23 @@ class ProformaPaymentWorkflowService:
 
         mode = require_payment_mode(payment_mode)
         lead = cls.resolve_lead(db, lead_id)
-        customer = cls.resolve_customer(db, lead)
+        customer = cls.find_customer(db, lead)
         proforma = cls.resolve_proforma(db, lead, customer, proforma_id)
+        if is_upsell_document(proforma):
+            if proforma.customer_id:
+                linked_customer = (
+                    db.query(Customer)
+                    .filter(Customer.id == proforma.customer_id)
+                    .first()
+                )
+                if linked_customer:
+                    customer = linked_customer
+            if not customer:
+                raise ProformaPaymentWorkflowError(
+                    "The existing customer for this Additional Purchase Proforma was not found."
+                )
+        else:
+            customer = cls.resolve_customer(db, lead)
 
         if str(proforma.status or "").strip().lower() == "cancelled":
             raise ProformaPaymentWorkflowError(

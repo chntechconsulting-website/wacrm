@@ -20,8 +20,9 @@ from services.hierarchy_service import (
     ROLE_SUPPORT_MANAGER,
     normalize_role,
 )
-from services.permission_service import is_support_lead_authorized
+from services.permission_service import is_support_lead_authorized, is_finance_team
 from services.purchase_details_service import build_support_purchase_details
+from services.upsell_service import build_customer_upsell_context
 from services.business_development_service import (
     apply_customer_department_scope,
     ensure_customer_department_access,
@@ -196,6 +197,57 @@ def get_customer_purchase_details(
     if not details:
         raise HTTPException(status_code=404, detail="Purchase details are not available.")
     return details
+
+@router.get("/{customer_id}/upsell-context")
+def get_customer_upsell_context(
+    customer_id: int,
+    parent_quotation_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Safe additional-purchase context for Sales, Admin and Finance.
+
+    Returns previous purchases, subscriptions, pricing and payment history.
+    Support-only purchase details (negotiation notes, support handover
+    internals) are never included here.
+    """
+    norm_role = normalize_role(current_user.role)
+    if norm_role in SUPPORT_ROLES or _is_support_actor(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Support users cannot access Sales upsell context.",
+        )
+    allowed_sales = {
+        ROLE_ADMIN,
+        ROLE_SALES_MANAGER,
+        ROLE_SALES_LEAD,
+        ROLE_SALES_EXECUTIVE,
+    }
+    if norm_role not in allowed_sales and not is_finance_team(current_user, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Only Sales, Admin and Finance can access upsell context.",
+        )
+
+    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    ensure_customer_department_access(customer, current_user, db)
+
+    include_payment_notes = norm_role == ROLE_ADMIN or is_finance_team(
+        current_user, db
+    )
+    try:
+        return build_customer_upsell_context(
+            db,
+            customer,
+            parent_quotation_id=parent_quotation_id,
+            include_payment_notes=include_payment_notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
 
 @router.delete("/{customer_id}")
 def delete_customer(

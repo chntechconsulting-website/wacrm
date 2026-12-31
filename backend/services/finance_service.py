@@ -14,6 +14,7 @@ from models.employee import Employee
 from models.user import User
 from models.workflow import FinanceHandoff
 from services.tax_invoice_builder import build_tax_invoice_model_pdf, CHN_COMPANY_INFO
+from services.upsell_service import is_upsell_document, upsell_added_licences
 from utils.document_status import invoice_document_status
 from utils.payment_status import (
     FINANCE_STATUS_PAID,
@@ -162,7 +163,10 @@ def _paid_workflow_entries(db: Session) -> List[Dict[str, Any]]:
         db.query(Payment).filter(Payment.status == "PAID")
     ).all()
     paid_payment_invoice_ids = {
-        payment.invoice_id for payment in payments if payment.invoice_id
+        doc_id
+        for payment in payments
+        for doc_id in (payment.invoice_id, payment.proforma_id)
+        if doc_id
     }
     paid_payment_handoff_ids = {
         payment.finance_handoff_id
@@ -533,7 +537,10 @@ class FinanceService:
         )
 
         paid_payment_invoice_ids = {
-            p.invoice_id for p in paid_payments if p.invoice_id
+            doc_id
+            for p in paid_payments
+            for doc_id in (p.invoice_id, p.proforma_id)
+            if doc_id
         }
         paid_payment_handoff_ids = {
             p.finance_handoff_id for p in paid_payments if p.finance_handoff_id
@@ -981,7 +988,17 @@ class FinanceService:
         if not inv:
             return None
 
-        payments = db.query(Payment).filter(Payment.invoice_id == inv.id).order_by(desc(Payment.payment_date)).all()
+        payments = (
+            db.query(Payment)
+            .filter(
+                or_(
+                    Payment.invoice_id == inv.id,
+                    Payment.proforma_id == inv.id,
+                )
+            )
+            .order_by(desc(Payment.payment_date))
+            .all()
+        )
         payment_list = [
             {
                 "id": p.id,
@@ -1695,6 +1712,22 @@ class FinanceService:
         ):
             return None
 
+        proforma = None
+        if handoff.proforma_id:
+            proforma = (
+                db.query(Quotation)
+                .filter(Quotation.id == handoff.proforma_id)
+                .first()
+            )
+        if proforma is not None and is_upsell_document(proforma):
+            return FinanceService._ensure_upsell_subscription(
+                db,
+                handoff,
+                proforma,
+                performed_by_id=performed_by_id,
+                commit=commit,
+            )
+
         existing = (
             db.query(CustomerSubscription)
             .filter(CustomerSubscription.finance_handoff_id == handoff.id)
@@ -1794,6 +1827,209 @@ class FinanceService:
                 },
                 performed_by_id=performed_by_id,
                 created_at=start_date,
+            )
+        )
+        if commit:
+            db.commit()
+            db.refresh(subscription)
+        return subscription
+
+    @staticmethod
+    def _ensure_upsell_subscription(
+        db: Session,
+        handoff: FinanceHandoff,
+        proforma: Quotation,
+        *,
+        performed_by_id: Optional[int] = None,
+        commit: bool = False,
+    ) -> Optional[CustomerSubscription]:
+        """Increment (or create) the active contract for an Additional Purchase.
+
+        Idempotent per Finance handoff: the SubscriptionHistory details record
+        the upsell handoff/proforma so retries, webhook replays and the
+        Subscription page backfill never add the same licences twice.
+        """
+        added = upsell_added_licences(proforma)
+        if added <= 0:
+            added = int(handoff.licence_count or 0)
+        if added <= 0:
+            return None
+
+        now = _naive_datetime(
+            handoff.payment_date
+            or handoff.confirmed_at
+            or datetime.utcnow()
+        )
+
+        direct = (
+            db.query(CustomerSubscription)
+            .filter(CustomerSubscription.finance_handoff_id == handoff.id)
+            .first()
+        )
+        if direct is not None:
+            return direct
+
+        # Idempotency marker across all contracts for this customer.
+        histories = (
+            db.query(SubscriptionHistory)
+            .filter(SubscriptionHistory.customer_id == handoff.customer_id)
+            .all()
+        )
+        for history in histories:
+            details = history.details if isinstance(history.details, dict) else {}
+            if details.get("source") != "UPSELL_ADDITIONAL_PURCHASE":
+                continue
+            if (
+                details.get("upsell_finance_handoff_id") == handoff.id
+                or details.get("finance_handoff_id") == handoff.id
+            ):
+                linked = (
+                    db.query(CustomerSubscription)
+                    .filter(CustomerSubscription.id == history.subscription_id)
+                    .first()
+                )
+                if linked is not None:
+                    return linked
+
+        subscription = (
+            db.query(CustomerSubscription)
+            .filter(
+                CustomerSubscription.customer_id == handoff.customer_id,
+                CustomerSubscription.status.in_(["ACTIVE", "UPCOMING_RENEWAL"]),
+            )
+            .order_by(CustomerSubscription.id.asc())
+            .first()
+        )
+
+        total_amount = float(handoff.paid_amount or 0.0)
+        if total_amount <= 0:
+            total_amount = float(handoff.final_amount or 0.0)
+        if total_amount <= 0:
+            total_amount = float(proforma.grand_total or 0.0)
+        total_amount = round(total_amount, 2)
+        subscription_amount = round(total_amount / 1.18, 2)
+        tax_amount = round(total_amount - subscription_amount, 2)
+
+        if subscription is None:
+            bundle_code = str(
+                proforma.selected_bundle or handoff.selected_bundle or ""
+            ).strip() or None
+            category = str(
+                proforma.product_category
+                or handoff.product_category
+                or ""
+            ).strip().upper() or "WAHRMS"
+            plan_code = "business"
+            plan_name = "WAHRMS Business"
+            if category == "BIOMETRIC":
+                plan_code = "biometric"
+                plan_name = "WAHRMS Biometric"
+            elif category == "COMBINED":
+                plan_name = "WAHRMS + Biometric"
+            elif bundle_code:
+                plan_name = f"WAHRMS {bundle_code.replace('_', ' ').title()}"
+
+            subscription = CustomerSubscription(
+                subscription_number=FinanceService.next_subscription_number(
+                    db, now
+                ),
+                customer_id=handoff.customer_id,
+                lead_id=handoff.lead_id,
+                finance_handoff_id=handoff.id,
+                plan_code=plan_code,
+                plan_name=plan_name,
+                bundle_code=bundle_code,
+                product_category=category,
+                billing_cycle="yearly",
+                licence_count=added,
+                subscription_amount=subscription_amount,
+                tax_amount=tax_amount,
+                total_amount=total_amount,
+                status="ACTIVE",
+                start_date=now,
+                renewal_date=now + timedelta(days=365),
+                addons_data=handoff.addons_summary or [],
+                sales_employee_id=handoff.sales_employee_id,
+                notes=(
+                    f"Created from Additional Purchase Finance handoff "
+                    f"#{handoff.id} (Proforma #{proforma.doc_number})"
+                ),
+                created_at=now,
+            )
+            db.add(subscription)
+            db.flush()
+            subscription._crm_created = True
+            db.add(
+                SubscriptionHistory(
+                    subscription_id=subscription.id,
+                    customer_id=handoff.customer_id,
+                    action_type="CREATE",
+                    new_plan=plan_name,
+                    new_amount=total_amount,
+                    details={
+                        "source": "UPSELL_ADDITIONAL_PURCHASE",
+                        "finance_handoff_id": handoff.id,
+                        "upsell_finance_handoff_id": handoff.id,
+                        "proforma_id": proforma.id,
+                        "proforma_number": proforma.doc_number,
+                        "parent_quotation_id": getattr(
+                            proforma, "parent_quotation_id", None
+                        ),
+                        "added_licences": added,
+                        "licence_count": added,
+                    },
+                    performed_by_id=performed_by_id,
+                    created_at=now,
+                )
+            )
+            if commit:
+                db.commit()
+                db.refresh(subscription)
+            return subscription
+
+        old_licences = int(subscription.licence_count or 0)
+        new_licences = old_licences + added
+        old_total = float(subscription.total_amount or 0.0)
+        new_total = round(old_total + total_amount, 2)
+        subscription.licence_count = new_licences
+        subscription.subscription_amount = round(
+            float(subscription.subscription_amount or 0.0) + subscription_amount,
+            2,
+        )
+        subscription.tax_amount = round(
+            float(subscription.tax_amount or 0.0) + tax_amount, 2
+        )
+        subscription.total_amount = new_total
+        subscription.updated_at = now
+        db.add(
+            SubscriptionHistory(
+                subscription_id=subscription.id,
+                customer_id=subscription.customer_id,
+                action_type="UPGRADE",
+                old_plan=subscription.plan_name,
+                new_plan=subscription.plan_name,
+                old_amount=old_total,
+                new_amount=new_total,
+                details={
+                    "source": "UPSELL_ADDITIONAL_PURCHASE",
+                    "reason": (
+                        f"Additional purchase: +{added} employee licences "
+                        f"(Proforma #{proforma.doc_number})"
+                    ),
+                    "finance_handoff_id": handoff.id,
+                    "upsell_finance_handoff_id": handoff.id,
+                    "proforma_id": proforma.id,
+                    "proforma_number": proforma.doc_number,
+                    "parent_quotation_id": getattr(
+                        proforma, "parent_quotation_id", None
+                    ),
+                    "added_licences": added,
+                    "old_licence_count": old_licences,
+                    "new_licence_count": new_licences,
+                    "licence_count": new_licences,
+                },
+                performed_by_id=performed_by_id,
+                created_at=now,
             )
         )
         if commit:

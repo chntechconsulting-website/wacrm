@@ -1398,6 +1398,14 @@ def dashboard_stats(
         "dashboard_type": dashboard_context["dashboard_type"],
         "role": dashboard_context["role"],
         "department": dashboard_context["department"],
+        "upsell_revenue": {
+            "total_revenue": dashboard_sales["upsell_revenue"],
+            "collected_revenue": dashboard_sales["upsell_collected_revenue"],
+            "transactions_count": dashboard_sales["upsell_transactions_count"],
+            "deals_count": dashboard_sales["upsell_deals_count"],
+            "payments_count": dashboard_sales["upsell_payments_count"],
+            "transactions": dashboard_sales["upsell_transactions"],
+        },
         "total_leads": total_leads,
         "new_leads": new_leads,
         "assigned_leads": assigned_leads,
@@ -2478,6 +2486,19 @@ def sales_revenue_report(
             "collected_raw": round(paid_rev_val / 100000.0, 2),
             "payments_count": payments_count,
             "transactions_count": len(revenue_transactions),
+        },
+        "upsell_revenue": {
+            "value": format_inr(sales_summary["upsell_revenue"]),
+            "raw_val": round(sales_summary["upsell_revenue"] / 100000.0, 2),
+            "collected_revenue": format_inr(
+                sales_summary["upsell_collected_revenue"]
+            ),
+            "collected_raw": round(
+                sales_summary["upsell_collected_revenue"] / 100000.0, 2
+            ),
+            "payments_count": sales_summary["upsell_payments_count"],
+            "deals_count": sales_summary["upsell_deals_count"],
+            "transactions_count": sales_summary["upsell_transactions_count"],
         },
         "target": {
             "value": format_inr(team_target),

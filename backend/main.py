@@ -1465,7 +1465,11 @@ async def startup_db_client():
                     "logo_ref": "VARCHAR(100) NULL",
                     "issuer_gstin": "VARCHAR(50) NULL",
                     "issuer_pan": "VARCHAR(50) NULL",
-                    "document_prefix": "VARCHAR(50) NULL"
+                    "document_prefix": "VARCHAR(50) NULL",
+                    "is_upsell": "TINYINT(1) NOT NULL DEFAULT 0",
+                    "parent_quotation_id": "INT NULL",
+                    "upsell_original_licences": "INT NULL",
+                    "upsell_added_licences": "INT NULL"
                 }
                 for col_name, col_type in missing_q_cols.items():
                     if col_name not in q_cols:
@@ -1562,6 +1566,11 @@ async def startup_db_client():
                     "quotations",
                     "ix_quotations_lead_type_status",
                     "ALTER TABLE quotations ADD INDEX ix_quotations_lead_type_status (lead_id, doc_type, status)",
+                ),
+                (
+                    "quotations",
+                    "ix_quotations_parent_quotation_id",
+                    "ALTER TABLE quotations ADD INDEX ix_quotations_parent_quotation_id (parent_quotation_id)",
                 ),
             ]
             try:

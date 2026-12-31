@@ -543,15 +543,210 @@ const applyBundlePlanToItems = (items = [], bundleCode, plan) => {
   });
 };
 
+const applyUpsellLicenceCountToItems = (items = [], rawCount) => {
+  const count = toPositiveInteger(rawCount);
+  if (!count) return items;
+  return items.map((item) => {
+    if (!item.isBundleDetail && !isPerEmployeeAddon(item)) return item;
+    const duration = toPositiveInteger(item.durationMonths) || 12;
+    const updated = {
+      ...item,
+      durationMonths: duration,
+      onboardingCount: count,
+      qty: duration * count,
+      quantityMode: 'auto'
+    };
+    if (updated.isBundleDetail) {
+      updated.description = formatBundleDescription({
+        baseDescription: updated.baseDescription || updated.name || 'WAHRMS Subscription',
+        planName: updated.planName,
+        durationMonths: duration,
+        onboardingCount: count,
+        unitPrice: updated.rate
+      });
+    } else {
+      const addonTitle = String(
+        updated.name || updated.baseDescription || updated.description || 'Add-on'
+      ).split(/\r?\n/)[0].trim();
+      updated.description = formatBundleDescription({
+        baseDescription: addonTitle,
+        durationMonths: duration,
+        onboardingCount: count,
+        unitPrice: updated.rate
+      });
+    }
+    return updated;
+  });
+};
+
+const findBaseSubscriptionRawItems = (context) => {
+  const base = context?.baseDocument;
+  if (!base) return [];
+  if (Array.isArray(base.lineItems) && base.lineItems.length > 0) {
+    return base.lineItems;
+  }
+  const history = Array.isArray(context?.history) ? context.history : [];
+  const baseId = Number(base.rawId ?? base.id);
+  const match = history.find((doc) => {
+    const docId = Number(doc.rawId ?? String(doc.id || '').replace('local_', ''));
+    return docId && docId === baseId;
+  });
+  return Array.isArray(match?.lineItems) ? match.lineItems : [];
+};
+
+const buildUpsellInitialLineItems = ({
+  context,
+  initialData,
+  bundles,
+  category,
+  addedCount
+}) => {
+  const pricing = context?.pricing || {};
+  const base = context?.baseDocument || {};
+  const isBio = String(category || '').toLowerCase() === 'biometric';
+  const bundleCode = normalizeBundleCodeValue(
+    pricing.bundleCode
+      || base.selectedBundle
+      || initialData.selectedBundle
+      || initialData.selected_bundle
+      || (isBio ? 'bio_standard' : 'hr_atm')
+  );
+  const planCode = String(
+    pricing.planCode
+      || initialData.selectedPlan
+      || initialData.selected_plan
+      || ''
+  ).trim().toLowerCase();
+  const duration = toPositiveInteger(pricing.durationMonths) || 12;
+  const count = toPositiveInteger(addedCount) || '';
+
+  const rawBaseItems = findBaseSubscriptionRawItems(context);
+  let built = [];
+  if (rawBaseItems.length > 0) {
+    const mapped = rawBaseItems.map((item, idx) =>
+      buildSavedLineItem(item, idx, bundleCode, isBio)
+    );
+    built = mapped.filter((item) => item.isBundleDetail);
+  }
+
+  if (built.length === 0) {
+    const source = getBundleSourceByCode(bundleCode, bundles);
+    if (source) {
+      const availablePlans = getBundlePlans(source);
+      const resolvedPlan = getPlanByCode(availablePlans, planCode)
+        || getPlanByCode(availablePlans, getDefaultPlanCode(availablePlans));
+      const effectivePlanCode = resolvedPlan?.code || planCode || getDefaultPlanCode(availablePlans);
+      const bundleItems = getBundleLineItems({ ...source, bundleCode }).map((item, idx) =>
+        buildMasterBundleLineItem(item, idx, bundleCode, isBio, effectivePlanCode, availablePlans)
+      );
+      built = bundleItems.filter((item) => item.isBundleDetail);
+    }
+  }
+
+  if (built.length === 0) {
+    built = [{
+      id: `upsell-subscription-${Date.now()}`,
+      isBundleItem: true,
+      isBundleDetail: true,
+      bundleId: bundleCode || null,
+      itemCode: 'UPSELL_SUB',
+      name: 'Additional Employee Licences',
+      baseDescription: pricing.baseDescription || 'WAHRMS Subscription — Additional Employees',
+      planCode: planCode || 'custom',
+      planName: pricing.planName || 'Custom',
+      planRate: null,
+      isCustomPlan: !planCode || planCode === 'custom',
+      durationMonths: duration,
+      onboardingCount: count,
+      qty: count ? duration * count : 0,
+      rate: pricing.unitPrice ?? '',
+      hsn: isBio ? '85437099' : '998314',
+      gstRate: 0.18,
+      discount: 0,
+      quantityMode: 'auto',
+      description: formatBundleDescription({
+        baseDescription: pricing.baseDescription || 'WAHRMS Subscription — Additional Employees',
+        planName: pricing.planName || 'Custom',
+        durationMonths: duration,
+        onboardingCount: count,
+        unitPrice: pricing.unitPrice ?? ''
+      })
+    }];
+  }
+
+  const unitPrice = Number(pricing.unitPrice);
+  const hasUnitPrice = Number.isFinite(unitPrice) && unitPrice > 0;
+  return built.map((item) => {
+    const nextDuration = toPositiveInteger(item.durationMonths) || duration;
+    const nextCount = count || toPositiveInteger(item.onboardingCount) || '';
+    const nextRate = hasUnitPrice ? unitPrice : item.rate;
+    const planCodeValue = item.planCode || planCode || '';
+    const planNameValue = item.planName || pricing.planName || '';
+    const updated = {
+      ...item,
+      bundleId: item.bundleId || bundleCode || null,
+      isBundleItem: true,
+      isBundleDetail: true,
+      planCode: planCodeValue,
+      planName: planNameValue,
+      durationMonths: nextDuration,
+      onboardingCount: nextCount,
+      rate: nextRate,
+      qty: nextCount ? nextDuration * nextCount : 0,
+      quantityMode: 'auto'
+    };
+    updated.description = formatBundleDescription({
+      baseDescription: updated.baseDescription || updated.name || 'WAHRMS Subscription',
+      planName: updated.planName,
+      durationMonths: updated.durationMonths,
+      onboardingCount: updated.onboardingCount,
+      unitPrice: updated.rate
+    });
+    return updated;
+  });
+};
+
 export default function QuotationModal({
   isOpen,
   onClose,
   initialData = {},
-  onSuccess
+  onSuccess,
+  isUpsell = false,
+  upsellContext = null
 }) {
-  if (!isOpen) return null;
-
+  const isUpsellMode = Boolean(
+    isUpsell
+    || initialData?.isUpsell
+    || initialData?.is_upsell
+    || upsellContext
+    || initialData?.upsellContext
+  );
+  const resolvedUpsellContext = upsellContext || initialData?.upsellContext || null;
   const isEditMode = Boolean(initialData?.id || initialData?.docId);
+  const upsellSummary = resolvedUpsellContext?.summary || {};
+  const upsellBaseDoc = resolvedUpsellContext?.baseDocument || null;
+  const resolvedUpsellLeadId = initialData.leadId
+    ?? upsellBaseDoc?.leadId
+    ?? resolvedUpsellContext?.customer?.convertedFromLead
+    ?? null;
+  const resolvedUpsellCustomerId = initialData.customerId
+    ?? resolvedUpsellContext?.customer?.id
+    ?? null;
+  const resolvedUpsellParentId = resolvedUpsellContext?.parentQuotationId
+    ?? upsellBaseDoc?.rawId
+    ?? initialData.parentQuotationId
+    ?? initialData.parent_quotation_id
+    ?? null;
+  const resolvedUpsellOriginalLicences = upsellSummary.originalEmployeeCount
+    ?? upsellBaseDoc?.licenceCount
+    ?? initialData.upsellOriginalLicences
+    ?? initialData.upsell_original_licences
+    ?? null;
+  const upsellBaseNumber = resolvedUpsellContext?.parentQuotationNumber
+    || upsellBaseDoc?.number
+    || initialData.parentQuotationNumber
+    || initialData.parent_quotation_number
+    || null;
 
   const getLoggedInUser = () => {
     try {
@@ -567,7 +762,9 @@ export default function QuotationModal({
   const isFinance = userRole === 'FINANCE';
   const isFinanceOrAdmin = userRole === 'ADMIN' || userRole === 'FINANCE';
 
-  const [docType, setDocType] = useState(initialData.docType || 'quotation');
+  const [docType, setDocType] = useState(() => (
+    isUpsellMode ? 'proforma' : (initialData.docType || 'quotation')
+  ));
   const [selectedCompanyId, setSelectedCompanyId] = useState(() => resolveIssuerCompanyId(initialData));
   const [customerName, setCustomerName] = useState(initialData.name || initialData.customerName || '');
   const [companyName, setCompanyName] = useState(initialData.company || initialData.companyName || '');
@@ -584,6 +781,10 @@ export default function QuotationModal({
     (initialData.productCategory || initialData.product_category || 'wahrms').toLowerCase()
   );
   const [allowDuplicateIntent, setAllowDuplicateIntent] = useState(Boolean(initialData.allowDuplicate));
+  const [upsellAddedLicences, setUpsellAddedLicences] = useState(() => {
+    const initial = initialData.upsellAddedLicences ?? initialData.upsell_added_licences ?? '';
+    return initial ? String(initial) : '';
+  });
   const [previewDocData, setPreviewDocData] = useState(null);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
 
@@ -658,7 +859,7 @@ export default function QuotationModal({
   // Synchronize state whenever modal opens or initialData changes
   useEffect(() => {
     if (isOpen) {
-      const type = (initialData.docType || 'quotation').toLowerCase();
+      const type = isUpsellMode ? 'proforma' : (initialData.docType || 'quotation').toLowerCase();
       setDocType(type);
       const incomingCompany = resolveIssuerCompanyId(initialData);
       setSelectedCompanyId(incomingCompany);
@@ -674,14 +875,18 @@ export default function QuotationModal({
       setGstin(initialData.gstin || '');
       setPreparedBy(initialData.preparedBy || initialData.employeeName || getLoggedInUserName());
 
+      const upsellPricing = resolvedUpsellContext?.pricing || {};
       const incomingCategory = (
         initialData.productCategory
         || initialData.product_category
+        || upsellPricing.productCategory
         || getCompanyById(incomingCompany)?.productCategory
         || 'wahrms'
       ).toLowerCase();
       setProductCategory(incomingCategory);
       setAllowDuplicateIntent(Boolean(initialData.allowDuplicate));
+      const initialAddedLicences = initialData.upsellAddedLicences ?? initialData.upsell_added_licences ?? '';
+      setUpsellAddedLicences(initialAddedLicences ? String(initialAddedLicences) : '');
 
       const incomingBundle = initialData.selectedBundle || initialData.selected_bundle || null;
       const selection = buildInitialBundleSelection(initialData, bundles);
@@ -691,6 +896,14 @@ export default function QuotationModal({
       if (initialData.lineItems && Array.isArray(initialData.lineItems) && initialData.lineItems.length > 0) {
         const isBio = incomingCategory === 'biometric';
         setLineItems(initialData.lineItems.map((item, idx) => buildSavedLineItem(item, idx, incomingBundle, isBio)));
+      } else if (isUpsellMode && !isEditMode) {
+        setLineItems(buildUpsellInitialLineItems({
+          context: resolvedUpsellContext,
+          initialData,
+          bundles,
+          category: incomingCategory,
+          addedCount: initialAddedLicences
+        }));
       } else {
         const isBio = incomingCategory === 'biometric';
         const builtItems = [];
@@ -751,10 +964,25 @@ export default function QuotationModal({
 
   // Initialize line items
   const [lineItems, setLineItems] = useState(() => {
-    const initialCategory = (initialData.productCategory || initialData.product_category || 'wahrms').toLowerCase();
+    const initialCategory = (
+      initialData.productCategory
+      || initialData.product_category
+      || resolvedUpsellContext?.pricing?.productCategory
+      || 'wahrms'
+    ).toLowerCase();
     if (initialData.lineItems && initialData.lineItems.length > 0) {
       const incomingBundle = initialData.selectedBundle || initialData.selected_bundle || null;
       return initialData.lineItems.map((item, idx) => buildSavedLineItem(item, idx, incomingBundle, initialCategory === 'biometric'));
+    }
+    if (isUpsellMode && !isEditMode) {
+      const initialAdded = initialData.upsellAddedLicences ?? initialData.upsell_added_licences ?? '';
+      return buildUpsellInitialLineItems({
+        context: resolvedUpsellContext,
+        initialData,
+        bundles,
+        category: initialCategory,
+        addedCount: initialAdded
+      });
     }
     const isBio = initialCategory === 'biometric';
     const builtItems = [];
@@ -814,6 +1042,10 @@ export default function QuotationModal({
 
   // Update terms on docType toggle
   const handleTypeChange = (newType) => {
+    if (isUpsellMode) {
+      setError('Additional purchases are issued as a Proforma Invoice only.');
+      return;
+    }
     if (newType === 'invoice' && !isFinance) {
       setError('Tax Invoices can only be created and issued by the Finance Team.');
       return;
@@ -1109,6 +1341,9 @@ export default function QuotationModal({
         updated.qty = calculatedQty === null ? 0 : calculatedQty;
         updated.quantityMode = 'auto';
       }
+      if (isUpsellMode && field === 'onboardingCount' && rawValue !== '') {
+        setUpsellAddedLicences(String(rawValue));
+      }
 
       if (updated.isBundleDetail) {
         updated.description = formatBundleDescription({
@@ -1141,8 +1376,44 @@ export default function QuotationModal({
 
   const [showDuplicateConflict, setShowDuplicateConflict] = useState(false);
 
+  if (!isOpen) return null;
+
+  const resolveUpsellAddedLicences = () => {
+    const fromState = toPositiveInteger(upsellAddedLicences) || 0;
+    if (fromState > 0) return fromState;
+    return lineItems.reduce((max, item) => {
+      if (!item?.isBundleDetail && !isPerEmployeeAddon(item)) return max;
+      const count = toPositiveInteger(item.onboardingCount) || 0;
+      return count > max ? count : max;
+    }, 0);
+  };
+
+  const validateUpsellBeforeSave = () => {
+    if (!isUpsellMode) return '';
+    if (!resolvedUpsellCustomerId) {
+      return 'An existing customer is required for an additional purchase.';
+    }
+    if (!resolvedUpsellParentId) {
+      return resolvedUpsellContext?.baseDocumentError
+        || 'A previous purchase document is required for an additional purchase.';
+    }
+    if (!resolveUpsellAddedLicences()) {
+      return 'Enter the number of additional employee licences (greater than zero).';
+    }
+    return '';
+  };
+
+  const handleUpsellLicenceChange = (raw) => {
+    if (raw !== '' && !/^\d+$/.test(raw)) return;
+    setUpsellAddedLicences(raw);
+    const count = toPositiveInteger(raw);
+    if (count) {
+      setLineItems(prev => applyUpsellLicenceCountToItems(prev, count));
+    }
+  };
+
   const buildDocPayload = (overrideAllowDuplicate = false, statusOverride = null) => {
-    return {
+    const payload = {
       doc_type: docType,
       selected_bundle: selectedBundles[0] || null,
       product_category: productCategory,
@@ -1180,6 +1451,28 @@ export default function QuotationModal({
       status: statusOverride || 'issued',
       payment_status: 'unpaid'
     };
+    if (isUpsellMode) {
+      return {
+        ...payload,
+        doc_type: 'proforma',
+        source_quotation_id: null,
+        source_quotation_number: null,
+        is_upsell: true,
+        parent_quotation_id: resolvedUpsellParentId ? Number(resolvedUpsellParentId) : null,
+        upsell_original_licences: (
+          resolvedUpsellOriginalLicences !== null
+          && resolvedUpsellOriginalLicences !== undefined
+          && resolvedUpsellOriginalLicences !== ''
+        )
+          ? Number(resolvedUpsellOriginalLicences)
+          : null,
+        upsell_added_licences: resolveUpsellAddedLicences() || null,
+        lead_id: resolvedUpsellLeadId ? Number(resolvedUpsellLeadId) : null,
+        customer_id: resolvedUpsellCustomerId ? Number(resolvedUpsellCustomerId) : null,
+        terms_and_conditions: ''
+      };
+    }
+    return payload;
   };
 
 
@@ -1312,6 +1605,11 @@ export default function QuotationModal({
       setError(planError);
       return;
     }
+    const upsellError = validateUpsellBeforeSave();
+    if (upsellError) {
+      setError(upsellError);
+      return;
+    }
     try {
       setSaving(true);
       setError('');
@@ -1412,6 +1710,11 @@ export default function QuotationModal({
       setError(planError);
       return;
     }
+    const upsellError = validateUpsellBeforeSave();
+    if (upsellError) {
+      setError(upsellError);
+      return;
+    }
     const targetStatus = pendingSaveStatus === 'draft' ? 'draft' : 'issued';
     try {
       setSaving(true);
@@ -1472,6 +1775,23 @@ export default function QuotationModal({
   };
 
 
+  const upsellAddedCount = isUpsellMode ? resolveUpsellAddedLicences() : 0;
+  const upsellOriginalCount = Number(
+    upsellSummary.originalEmployeeCount ?? resolvedUpsellOriginalLicences ?? 0
+  ) || 0;
+  const upsellHistoricalAdditional = Number(upsellSummary.additionalEmployeeCount || 0) || 0;
+  const previousUpsellAdded = Number(
+    initialData.upsellAddedLicences ?? initialData.upsell_added_licences ?? 0
+  ) || 0;
+  const upsellProjectedAdditional = Math.max(
+    0,
+    upsellHistoricalAdditional - (isEditMode ? previousUpsellAdded : 0) + upsellAddedCount
+  );
+  const upsellProjectedTotal = upsellOriginalCount + upsellProjectedAdditional;
+  const formatUpsellMoney = (value) => (
+    `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+  );
+
   return (
     <div className="quote-modal-overlay">
       <div className="quote-modal-container">
@@ -1493,53 +1813,77 @@ export default function QuotationModal({
               />
             </div>
             <div>
-              <h3>{isEditMode ? `Edit ${docType.toUpperCase()}` : 'Billing & Quotation Studio'}</h3>
+              <h3>
+                {isUpsellMode
+                  ? (isEditMode ? 'Edit Additional Purchase Proforma' : 'Additional Purchase — Proforma Invoice')
+                  : (isEditMode ? `Edit ${docType.toUpperCase()}` : 'Billing & Quotation Studio')}
+              </h3>
               <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.85)' }}>
-                {isEditMode
-                  ? (initialData.docNumber ? `Document #${initialData.docNumber}` : 'Updating existing document')
-                  : `${activeCompany.legalName} • GSTIN: ${activeCompany.gstin}`}
+                {isUpsellMode
+                  ? (
+                    upsellBaseNumber
+                      ? `Linked to original purchase #${upsellBaseNumber} • Same customer account`
+                      : `Additional employee licences for customer account${resolvedUpsellCustomerId ? ` #${resolvedUpsellCustomerId}` : ''}`
+                  )
+                  : (isEditMode
+                    ? (initialData.docNumber ? `Document #${initialData.docNumber}` : 'Updating existing document')
+                    : `${activeCompany.legalName} • GSTIN: ${activeCompany.gstin}`)}
               </div>
             </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <div className="quote-type-toggle">
-              <button 
-                type="button" 
-                onClick={() => handleTypeChange('quotation')}
-                className={`quote-type-btn ${docType === 'quotation' ? 'active' : ''}`}
-                disabled={isReadOnly}
-              >
-                Quotation
-              </button>
-              <button 
-                type="button" 
-                onClick={() => handleTypeChange('proforma')}
-                className={`quote-type-btn ${docType === 'proforma' ? 'active' : ''}`}
-                disabled={isReadOnly}
-              >
-                Proforma Invoice
-              </button>
-              {isFinance ? (
-                <button 
-                  type="button" 
-                  onClick={() => handleTypeChange('invoice')}
-                  className={`quote-type-btn ${docType === 'invoice' ? 'active' : ''}`}
+              {isUpsellMode ? (
+                <button
+                  type="button"
+                  className="quote-type-btn active"
+                  disabled
+                  title="Additional purchases are issued as a Proforma Invoice"
+                  style={{ opacity: 0.95, cursor: 'default' }}
                 >
-                  Tax Invoice
+                  Proforma Invoice (Additional Purchase)
                 </button>
               ) : (
-                docType === 'invoice' && (
+                <>
                   <button 
                     type="button" 
-                    className="quote-type-btn active"
-                    disabled
-                    title="Tax Invoices are issued exclusively by Finance"
-                    style={{ opacity: 0.9, cursor: 'default' }}
+                    onClick={() => handleTypeChange('quotation')}
+                    className={`quote-type-btn ${docType === 'quotation' ? 'active' : ''}`}
+                    disabled={isReadOnly}
                   >
-                    Tax Invoice (View Only)
+                    Quotation
                   </button>
-                )
+                  <button 
+                    type="button" 
+                    onClick={() => handleTypeChange('proforma')}
+                    className={`quote-type-btn ${docType === 'proforma' ? 'active' : ''}`}
+                    disabled={isReadOnly}
+                  >
+                    Proforma Invoice
+                  </button>
+                  {isFinance ? (
+                    <button 
+                      type="button" 
+                      onClick={() => handleTypeChange('invoice')}
+                      className={`quote-type-btn ${docType === 'invoice' ? 'active' : ''}`}
+                    >
+                      Tax Invoice
+                    </button>
+                  ) : (
+                    docType === 'invoice' && (
+                      <button 
+                        type="button" 
+                        className="quote-type-btn active"
+                        disabled
+                        title="Tax Invoices are issued exclusively by Finance"
+                        style={{ opacity: 0.9, cursor: 'default' }}
+                      >
+                        Tax Invoice (View Only)
+                      </button>
+                    )
+                  )}
+                </>
               )}
             </div>
             <button 
@@ -1702,6 +2046,81 @@ export default function QuotationModal({
               <span>Category: <strong style={{ color: '#0f766e' }}>{activeCompany.productCategory === 'biometric' ? 'Biometric & Hardware' : 'WAHRMS Software'}</strong></span>
             </div>
           </div>
+
+          {/* Upsell: existing customer purchase summary + licence input */}
+          {isUpsellMode && (
+            <div className="quote-upsell-panel">
+              <div className="quote-upsell-head">
+                <div>
+                  <h4 className="quote-upsell-title">
+                    <Sparkles size={16} /> Existing Customer — Additional Purchase
+                  </h4>
+                  <p className="quote-upsell-subtitle">
+                    Separate Proforma Invoice linked to the same customer. Original invoices and payments remain untouched.
+                  </p>
+                </div>
+                {upsellBaseNumber && (
+                  <span className="quote-upsell-parent-badge">Original: #{upsellBaseNumber}</span>
+                )}
+              </div>
+
+              {resolvedUpsellContext?.baseDocumentError && (
+                <div className="quote-upsell-warning">
+                  <AlertCircle size={15} /> {resolvedUpsellContext.baseDocumentError}
+                </div>
+              )}
+
+              <div className="quote-upsell-licence-row">
+                <div className="quote-field quote-upsell-licence-field">
+                  <label htmlFor="upsell-added-licences">Additional Employee Licences *</label>
+                  <input
+                    id="upsell-added-licences"
+                    type="number"
+                    min="1"
+                    step="1"
+                    inputMode="numeric"
+                    value={upsellAddedLicences}
+                    onChange={(e) => handleUpsellLicenceChange(e.target.value)}
+                    placeholder="e.g. 10"
+                  />
+                </div>
+                <div className="quote-upsell-licence-note">
+                  Pricing and duration are inherited from the original purchase. Active employee licences update only after Finance confirms the additional payment.
+                </div>
+              </div>
+
+              <div className="quote-upsell-metrics">
+                <div className="quote-upsell-metric">
+                  <span>Original Employees</span>
+                  <strong>{upsellOriginalCount}</strong>
+                </div>
+                <div className="quote-upsell-metric quote-upsell-metric-highlight">
+                  <span>Additional Employees</span>
+                  <strong>{upsellAddedCount || '—'}</strong>
+                </div>
+                <div className="quote-upsell-metric">
+                  <span>Total Purchased Employees</span>
+                  <strong>{upsellProjectedTotal}</strong>
+                </div>
+                <div className="quote-upsell-metric">
+                  <span>Active Employee Licences</span>
+                  <strong>{upsellSummary.activeEmployeeLicences ?? '—'}</strong>
+                </div>
+                <div className="quote-upsell-metric">
+                  <span>Total Purchase Value</span>
+                  <strong>{formatUpsellMoney(upsellSummary.totalPurchaseValue)}</strong>
+                </div>
+                <div className="quote-upsell-metric">
+                  <span>Total Paid Amount</span>
+                  <strong>{formatUpsellMoney(upsellSummary.totalPaidAmount)}</strong>
+                </div>
+                <div className="quote-upsell-metric quote-upsell-metric-due">
+                  <span>Outstanding Balance</span>
+                  <strong>{formatUpsellMoney(upsellSummary.outstandingBalance)}</strong>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Section 1: Customer Details */}
           <div className="quote-section">

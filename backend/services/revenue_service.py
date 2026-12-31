@@ -27,6 +27,7 @@ from models.workflow import FinanceHandoff, SupportHandoff
 from models.employee import Employee
 from models.customer import Customer
 from models.sales_target import SalesTarget
+from services.upsell_service import is_upsell_document
 from utils.document_status import invoice_document_status
 
 
@@ -117,7 +118,42 @@ class RevenueService:
         # Map active employees
         all_emps = {e.id: e for e in db.query(Employee).all()}
         all_custs = {c.id: c for c in db.query(Customer).all()}
-        handoff_by_lead = {h.lead_id: h for h in handoffs if h.lead_id}
+
+        # Additional-purchase (upsell) Finance handoffs belong to a separate
+        # Proforma on the same lead. They must never override the original
+        # deal's handoff/salesperson attribution. Keep all handoffs indexed by
+        # Proforma so an upsell invoice can still find its own handoff.
+        handoff_doc_ids = {
+            doc_id
+            for handoff in handoffs
+            for doc_id in (handoff.proforma_id, handoff.quotation_id)
+            if doc_id
+        }
+        upsell_handoff_doc_ids: Set[int] = set()
+        if handoff_doc_ids:
+            upsell_handoff_doc_ids = {
+                row.id
+                for row in db.query(Quotation.id, Quotation.is_upsell)
+                .filter(Quotation.id.in_(handoff_doc_ids))
+                .all()
+                if row.is_upsell
+            }
+        handoff_by_lead = {}
+        handoff_by_proforma: Dict[int, FinanceHandoff] = {}
+        handoff_by_invoice_number: Dict[str, FinanceHandoff] = {}
+        for handoff in handoffs:
+            is_upsell_handoff = (
+                handoff.proforma_id in upsell_handoff_doc_ids
+                or handoff.quotation_id in upsell_handoff_doc_ids
+            )
+            if handoff.proforma_id:
+                handoff_by_proforma.setdefault(handoff.proforma_id, handoff)
+            if handoff.invoice_number:
+                handoff_by_invoice_number.setdefault(
+                    handoff.invoice_number, handoff
+                )
+            if handoff.lead_id and not is_upsell_handoff:
+                handoff_by_lead[handoff.lead_id] = handoff
 
         # Batch-load leads referenced by invoices. The previous loop issued one
         # SELECT per invoice, which made dashboard/report latency grow with the
@@ -160,7 +196,21 @@ class RevenueService:
             # the lead's current owner out of Sales. The finance handoff keeps
             # the salesperson who actually closed the deal, so use that for
             # revenue attribution before the current lead owner.
-            lead_handoff = handoff_by_lead.get(lead_id) if lead_id else None
+            is_upsell_invoice = is_upsell_document(inv)
+            if is_upsell_invoice:
+                # Prefer this upsell's own Proforma handoff; fall back to the
+                # original deal handoff only for salesperson attribution.
+                lead_handoff = None
+                if inv.source_quotation_id:
+                    lead_handoff = handoff_by_proforma.get(
+                        inv.source_quotation_id
+                    )
+                if lead_handoff is None and inv.doc_number:
+                    lead_handoff = handoff_by_invoice_number.get(inv.doc_number)
+                if lead_handoff is None and lead_id:
+                    lead_handoff = handoff_by_lead.get(lead_id)
+            else:
+                lead_handoff = handoff_by_lead.get(lead_id) if lead_id else None
 
             # Attribute salesperson
             emp_id = None
@@ -197,7 +247,11 @@ class RevenueService:
             source = (lead_obj.source if lead_obj else None) or "Direct"
 
             transactions.append({
-                "deal_key": f"lead_{lead_id}" if lead_id else f"invoice_{inv.id}",
+                "deal_key": (
+                    f"upsell_invoice_{inv.id}"
+                    if is_upsell_invoice
+                    else (f"lead_{lead_id}" if lead_id else f"invoice_{inv.id}")
+                ),
                 "invoice_id": inv.id,
                 "lead_id": lead_id,
                 "customer_id": customer_id,
@@ -213,13 +267,17 @@ class RevenueService:
                 "status": "Won",
                 "document_status": invoice_document_status(inv),
                 "doc_type": "invoice",
-                "origin": "INVOICE"
+                "origin": "INVOICE",
+                "is_upsell": is_upsell_invoice,
+                "parent_quotation_id": getattr(inv, "parent_quotation_id", None),
+                "upsell_added_licences": getattr(inv, "upsell_added_licences", None),
             })
 
-            if lead_id:
+            if lead_id and not is_upsell_invoice:
                 # A zero-value invoice is not a sale, so it must not hide a
                 # genuine won lead. Only invoices that represent money claim
-                # the lead for deduplication.
+                # the lead for deduplication. Upsell invoices are additional
+                # purchases on an existing deal and never hide the base sale.
                 if amt > 0 or collected > 0:
                     seen_lead_ids.add(lead_id)
 
@@ -288,7 +346,10 @@ class RevenueService:
                 "date": dt,
                 "status": "Won",
                 "doc_type": "deal",
-                "origin": "LEAD_WON"
+                "origin": "LEAD_WON",
+                "is_upsell": False,
+                "parent_quotation_id": None,
+                "upsell_added_licences": None,
             })
             seen_lead_ids.add(lead.id)
 
@@ -353,11 +414,28 @@ class RevenueService:
             if float(transaction.get("amount") or 0.0) > 0
             or float(transaction.get("collected_amount") or 0.0) > 0
         ]
+        upsell_transactions = [
+            transaction
+            for transaction in transactions
+            if transaction.get("is_upsell")
+        ]
+        upsell_revenue_transactions = [
+            transaction
+            for transaction in revenue_transactions
+            if transaction.get("is_upsell")
+        ]
+        upsell_converted_transactions = [
+            transaction
+            for transaction in converted_transactions
+            if transaction.get("is_upsell")
+        ]
 
         return {
             "transactions": transactions,
             "converted_transactions": converted_transactions,
             "revenue_transactions": revenue_transactions,
+            "upsell_transactions": upsell_transactions,
+            "upsell_revenue_transactions": upsell_revenue_transactions,
             "converted_count": len(converted_transactions),
             "sales_transactions_count": len(revenue_transactions),
             "successful_payments_count": sum(
@@ -372,6 +450,21 @@ class RevenueService:
             "collected_revenue": sum(
                 float(transaction.get("collected_amount") or 0.0)
                 for transaction in revenue_transactions
+            ),
+            "upsell_revenue": sum(
+                float(transaction.get("amount") or 0.0)
+                for transaction in upsell_revenue_transactions
+            ),
+            "upsell_collected_revenue": sum(
+                float(transaction.get("collected_amount") or 0.0)
+                for transaction in upsell_revenue_transactions
+            ),
+            "upsell_transactions_count": len(upsell_transactions),
+            "upsell_deals_count": len(upsell_converted_transactions),
+            "upsell_payments_count": sum(
+                1
+                for transaction in upsell_revenue_transactions
+                if float(transaction.get("collected_amount") or 0.0) > 0
             ),
         }
 

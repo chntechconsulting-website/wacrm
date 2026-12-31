@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, Float, DateTime, ForeignKey, JSON, Index
+from sqlalchemy import Column, Integer, String, Text, Float, DateTime, ForeignKey, JSON, Index, Boolean
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from database import Base
@@ -35,6 +35,13 @@ class Quotation(TenantMixin, Base):
     customer_id = Column(Integer, ForeignKey("customers.id"), index=True, nullable=True)
     source_quotation_id = Column(Integer, ForeignKey("quotations.id"), index=True, nullable=True)
     source_quotation_number = Column(String(100), nullable=True)
+    # Existing-customer additional purchase (upsell). The parent document is
+    # the customer's original purchase; an upsell document always remains a
+    # separate row so its payment and ERP sync lifecycle stay independent.
+    is_upsell = Column(Boolean, default=False, nullable=False)
+    parent_quotation_id = Column(Integer, ForeignKey("quotations.id"), index=True, nullable=True)
+    upsell_original_licences = Column(Integer, nullable=True)
+    upsell_added_licences = Column(Integer, nullable=True)
     created_by = Column(Integer, ForeignKey("employees.id"), index=True, nullable=True)
     created_by_user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=True)
     assigned_to = Column(Integer, ForeignKey("employees.id"), index=True, nullable=True)

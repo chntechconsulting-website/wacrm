@@ -62,6 +62,13 @@ from services.quotation_lead_link_service import (
     link_quotation_to_lead,
     serialize_lead_brief,
 )
+from services.upsell_service import (
+    extract_line_item_licences,
+    get_document_licence_count,
+    is_upsell_document,
+    resolve_base_document,
+    resolve_linked_lead,
+)
 from utils.document_status import (
     invoice_document_status,
     normalize_invoice_document_status,
@@ -98,6 +105,13 @@ class CreateDocumentRequest(BaseModel):
     customer_id: Optional[int] = None
     source_quotation_id: Optional[int] = None
     source_quotation_number: Optional[str] = None
+
+    # Existing-customer additional purchase (upsell) metadata. An upsell is
+    # always a new Proforma linked to the same customer and parent purchase.
+    is_upsell: Optional[bool] = False
+    parent_quotation_id: Optional[int] = None
+    upsell_original_licences: Optional[int] = None
+    upsell_added_licences: Optional[int] = None
 
     
     customer_name: str
@@ -258,6 +272,34 @@ def _serialize_issuer_fields(record: Quotation) -> Dict[str, Any]:
     }
 
 
+def _serialize_upsell_fields(
+    record: Quotation,
+    db: Optional[Session] = None,
+    *,
+    parent_numbers: Optional[Dict[int, str]] = None,
+) -> Dict[str, Any]:
+    is_upsell = bool(getattr(record, "is_upsell", False))
+    parent_id = getattr(record, "parent_quotation_id", None)
+    parent_number = None
+    if parent_id:
+        if parent_numbers is not None:
+            parent_number = parent_numbers.get(parent_id)
+        elif db is not None:
+            parent = (
+                db.query(Quotation.id, Quotation.doc_number)
+                .filter(Quotation.id == parent_id)
+                .first()
+            )
+            parent_number = parent[1] if parent else None
+    return {
+        "isUpsell": is_upsell,
+        "parentQuotationId": parent_id,
+        "parentQuotationNumber": parent_number,
+        "upsellOriginalLicences": getattr(record, "upsell_original_licences", None),
+        "upsellAddedLicences": getattr(record, "upsell_added_licences", None),
+    }
+
+
 def _resolve_quotation_document(doc_id: str, db: Session) -> Quotation:
     clean_id = str(doc_id or "").replace("local_", "").strip()
     record = None
@@ -343,7 +385,7 @@ def _serialize_document_payments(db: Session, r: Quotation, limit: int = 100) ->
 
     rows = (
         db.query(Payment)
-        .filter(Payment.invoice_id == r.id)
+        .filter(or_(Payment.invoice_id == r.id, Payment.proforma_id == r.id))
         .order_by(desc(Payment.payment_date), desc(Payment.id))
         .limit(limit)
         .all()
@@ -417,6 +459,7 @@ def _serialize_document_detail(r: Quotation, db: Session) -> Dict[str, Any]:
         **_serialize_issuer_fields(r),
         "sourceQuotationId": r.source_quotation_id,
         "sourceQuotationNumber": r.source_quotation_number,
+        **_serialize_upsell_fields(r, db),
         "termsAndConditions": (
             "" if r.doc_type == "proforma" else (r.terms_and_conditions or "")
         ),
@@ -671,6 +714,7 @@ def get_waquote_summary(
             Quotation.phone,
             Quotation.grand_total,
             Quotation.amount_paid,
+            Quotation.is_upsell,
         )
     ).all()
 
@@ -727,12 +771,14 @@ def get_waquote_summary(
     #    invoice exists for the same lead and category.
     invoice_categories_by_lead = {}
     for inv in all_active_invoices:
-        if not inv.lead_id:
+        if not inv.lead_id or getattr(inv, "is_upsell", False):
             continue
         categories = invoice_categories_by_lead.setdefault(inv.lead_id, set())
         categories.add((inv.product_category or "").strip().lower())
 
     for pf in all_active_proformas:
+        if getattr(pf, "is_upsell", False):
+            continue
         categories = invoice_categories_by_lead.get(pf.lead_id)
         if categories is None:
             continue
@@ -756,6 +802,8 @@ def get_waquote_summary(
 
     invoice_categories_by_identity = {}
     for inv in all_active_invoices:
+        if getattr(inv, "is_upsell", False):
+            continue
         amount = round(float(inv.grand_total or 0.0), 2)
         if amount <= 0:
             continue
@@ -768,7 +816,7 @@ def get_waquote_summary(
             dependent.add(category)
 
     for pf in all_active_proformas:
-        if pf.id in superseded_proforma_ids:
+        if pf.id in superseded_proforma_ids or getattr(pf, "is_upsell", False):
             continue
         amount = round(float(pf.grand_total or 0.0), 2)
         if amount <= 0:
@@ -973,6 +1021,10 @@ def list_waquote_documents(
                 Quotation.destination_synced_at,
                 Quotation.destination_sync_error,
                 Quotation.destination_sync_attempts,
+                Quotation.is_upsell,
+                Quotation.parent_quotation_id,
+                Quotation.upsell_original_licences,
+                Quotation.upsell_added_licences,
                 Quotation.created_at,
             )
         )
@@ -983,6 +1035,17 @@ def list_waquote_documents(
         linked_leads = {
             lead.id: lead
             for lead in db.query(Lead).filter(Lead.id.in_(linked_lead_ids)).all()
+        }
+    linked_parent_ids = {
+        r.parent_quotation_id for r in local_records if getattr(r, "parent_quotation_id", None)
+    }
+    linked_parent_numbers = {}
+    if linked_parent_ids:
+        linked_parent_numbers = {
+            row.id: row.doc_number
+            for row in db.query(Quotation.id, Quotation.doc_number)
+            .filter(Quotation.id.in_(linked_parent_ids))
+            .all()
         }
     local_formatted = []
     for r in local_records:
@@ -1022,6 +1085,7 @@ def list_waquote_documents(
             **_serialize_issuer_fields(r),
             "sourceQuotationId": r.source_quotation_id,
             "sourceQuotationNumber": r.source_quotation_number,
+            **_serialize_upsell_fields(r, parent_numbers=linked_parent_numbers),
             "pdfUrl": r.pdf_url,
             "leadId": r.lead_id,
             "lead": serialize_lead_brief(linked_leads.get(r.lead_id)),
@@ -1312,10 +1376,81 @@ def create_document(
         else:
             target_assigned_to = lead.assigned_to or creator_emp_id
 
+    customer = None
     if payload.customer_id:
         customer = db.query(Customer).filter(Customer.id == payload.customer_id).first()
         if customer:
             ensure_customer_department_access(customer, current_user, db)
+
+    # Existing-customer Additional Purchase (upsell): must be a new Proforma
+    # linked to the same customer and an existing base purchase document.
+    upsell_mode = bool(payload.is_upsell)
+    upsell_base = None
+    upsell_original = None
+    upsell_added = None
+    if upsell_mode:
+        if doc_type_norm != "proforma":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Additional purchases must be created as a Proforma Invoice.",
+            )
+        if not payload.customer_id or not customer:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="An existing customer is required for an additional purchase.",
+            )
+        requested_added = 0
+        try:
+            requested_added = int(payload.upsell_added_licences or 0)
+        except (TypeError, ValueError):
+            requested_added = 0
+        line_added = extract_line_item_licences(payload.line_items)
+        added_from_request = requested_added if requested_added > 0 else line_added
+        if not added_from_request:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Additional employee licence count must be greater than zero.",
+            )
+        try:
+            upsell_base = resolve_base_document(
+                db,
+                customer,
+                parent_quotation_id=payload.parent_quotation_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+            ) from exc
+        if not upsell_base:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No previous purchase document was found for this customer.",
+            )
+        resolved_original = get_document_licence_count(
+            db, upsell_base, customer_id=customer.id
+        )
+        upsell_original = resolved_original or int(
+            payload.upsell_original_licences or 0
+        )
+        upsell_added = int(added_from_request)
+
+        linked_lead = resolve_linked_lead(
+            db,
+            customer,
+            requested_lead_id=payload.lead_id,
+            base_document=upsell_base,
+        )
+        if linked_lead:
+            lead = linked_lead
+            payload.lead_id = linked_lead.id
+            target_assigned_to = linked_lead.assigned_to or creator_emp_id
+        else:
+            lead = None
+            payload.lead_id = None
+        # An upsell never links to a quotation/proforma that could make the
+        # legacy same-lead dedupe reuse or hide the separate purchase.
+        payload.source_quotation_id = None
+        payload.source_quotation_number = None
 
     # DUPLICATE QUOTATION PREVENTION (Per Product Category)
     if doc_type_norm == "quotation" and not payload.allow_duplicate:
@@ -1403,6 +1538,40 @@ def create_document(
 
     issuer_values = _resolved_issuer_values(payload, cat_norm, default_prefix=prefix)
 
+    doc_customer_name = payload.customer_name
+    doc_company_name = payload.company_name
+    doc_phone = payload.phone
+    doc_email = payload.email
+    doc_address = payload.address
+    doc_state = payload.state
+    doc_state_code = payload.state_code
+    doc_gstin = payload.gstin
+    if upsell_mode and customer:
+        base_doc = upsell_base
+        doc_customer_name = payload.customer_name or customer.contact_name
+        doc_company_name = payload.company_name or customer.company_name or ""
+        doc_phone = payload.phone or customer.phone or ""
+        doc_email = payload.email or customer.email or ""
+        doc_address = (
+            payload.address
+            or (base_doc.address if base_doc and base_doc.address else "")
+            or customer.location
+            or ""
+        )
+        doc_state = (
+            payload.state
+            or (base_doc.state if base_doc and base_doc.state else None)
+            or "Tamil Nadu"
+        )
+        doc_state_code = (
+            payload.state_code
+            or (base_doc.state_code if base_doc and base_doc.state_code else None)
+            or "33"
+        )
+        doc_gstin = payload.gstin or (
+            base_doc.gstin if base_doc and base_doc.gstin else ""
+        )
+
     new_doc = Quotation(
         doc_type=doc_type_norm,
         selected_bundle=payload.selected_bundle,
@@ -1414,19 +1583,23 @@ def create_document(
         document_prefix=issuer_values["document_prefix"],
         source_quotation_id=payload.source_quotation_id,
         source_quotation_number=payload.source_quotation_number,
+        is_upsell=upsell_mode,
+        parent_quotation_id=upsell_base.id if upsell_mode and upsell_base else None,
+        upsell_original_licences=upsell_original if upsell_mode else None,
+        upsell_added_licences=upsell_added if upsell_mode else None,
         doc_number=doc_num,
         status=doc_status,
         payment_status=payload.payment_status,
         lead_id=payload.lead_id,
         customer_id=payload.customer_id,
-        customer_name=payload.customer_name,
-        company_name=payload.company_name,
-        phone=payload.phone,
-        email=payload.email,
-        address=payload.address,
-        state=payload.state,
-        state_code=payload.state_code,
-        gstin=payload.gstin,
+        customer_name=doc_customer_name,
+        company_name=doc_company_name,
+        phone=doc_phone,
+        email=doc_email,
+        address=doc_address,
+        state=doc_state,
+        state_code=doc_state_code,
+        gstin=doc_gstin,
         tax_mode=payload.tax_mode,
         subtotal=payload.subtotal,
         cgst=payload.cgst,
@@ -1456,37 +1629,74 @@ def create_document(
 
     # Only issued documents update the lead's official quotation reference and
     # sales timeline. Drafts must stay isolated until they are actually issued.
-    if payload.lead_id and doc_status == "issued":
-        lead = db.query(Lead).filter(Lead.id == payload.lead_id).first()
+    # Upsell proformas must never overwrite the lead's original quotation
+    # reference or move a WON customer back to PROPOSAL SENT.
+    if new_doc.lead_id and doc_status == "issued":
+        lead = db.query(Lead).filter(Lead.id == new_doc.lead_id).first()
         if lead:
-            lead.quotetask_quotation_id = str(new_doc.id)
-            lead.quotetask_quotation_number = new_doc.doc_number
-            lead.quotetask_quotation_status = new_doc.status
-            lead.quotetask_quotation_amount = new_doc.grand_total
-            if lead.status not in ["PROPOSAL SENT", "NEGOTIATION", "WON", "CONVERTED", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"]:
-                lead.status = "PROPOSAL SENT"
-            
-            # Log lead activity
             emp_id = current_user.employee.id if (current_user and current_user.employee) else None
-            activity = LeadActivity(
-                lead_id=lead.id,
-                employee_id=emp_id,
-                performed_by=emp_id,
-                activity_type="PROPOSAL_CREATED",
-                description=f"Issued {new_doc.doc_type.capitalize()} #{new_doc.doc_number} ({new_doc.product_category.upper()}) for Rs. {new_doc.grand_total:,.2f}"
-            )
-            db.add(activity)
-            db.commit()
+            if upsell_mode:
+                activity = LeadActivity(
+                    lead_id=lead.id,
+                    customer_id=new_doc.customer_id,
+                    employee_id=emp_id,
+                    performed_by=emp_id,
+                    activity_type="PROPOSAL_CREATED",
+                    related_entity_type="LEAD",
+                    related_entity_id=lead.id,
+                    description=(
+                        f"Issued Additional Purchase Proforma #{new_doc.doc_number} "
+                        f"({new_doc.product_category.upper()}) for "
+                        f"{new_doc.upsell_added_licences or 0} additional employee licences"
+                        + (
+                            f" (base purchase #{upsell_base.doc_number})"
+                            if upsell_base
+                            else ""
+                        )
+                        + f", Total: Rs. {new_doc.grand_total:,.2f}"
+                    ),
+                )
+                db.add(activity)
+                db.commit()
+            else:
+                lead.quotetask_quotation_id = str(new_doc.id)
+                lead.quotetask_quotation_number = new_doc.doc_number
+                lead.quotetask_quotation_status = new_doc.status
+                lead.quotetask_quotation_amount = new_doc.grand_total
+                if lead.status not in ["PROPOSAL SENT", "NEGOTIATION", "WON", "CONVERTED", "CONVERTED_TO_SUPPORT", "CONVERTED TO SUPPORT"]:
+                    lead.status = "PROPOSAL SENT"
+
+                activity = LeadActivity(
+                    lead_id=lead.id,
+                    employee_id=emp_id,
+                    performed_by=emp_id,
+                    activity_type="PROPOSAL_CREATED",
+                    description=f"Issued {new_doc.doc_type.capitalize()} #{new_doc.doc_number} ({new_doc.product_category.upper()}) for Rs. {new_doc.grand_total:,.2f}"
+                )
+                db.add(activity)
+                db.commit()
 
     # Record AuditLog for document creation / invoice issuance
-    audit_action = "INVOICE_ISSUED" if new_doc.doc_type == "invoice" else f"{new_doc.doc_type.upper()}_CREATED"
+    if upsell_mode:
+        audit_action = "UPSELL_PROFORMA_CREATED"
+        audit_details = (
+            f"Created Additional Purchase Proforma #{new_doc.doc_number} "
+            f"({new_doc.product_category.upper()}) for customer #{new_doc.customer_id} "
+            f"({new_doc.customer_name} / {new_doc.company_name or 'N/A'}), "
+            f"Parent: #{upsell_base.doc_number if upsell_base else 'N/A'}, "
+            f"Original licences: {upsell_original or 0}, Added licences: {upsell_added or 0}, "
+            f"Total: Rs. {new_doc.grand_total:,.2f}, Status: {new_doc.status}"
+        )
+    else:
+        audit_action = "INVOICE_ISSUED" if new_doc.doc_type == "invoice" else f"{new_doc.doc_type.upper()}_CREATED"
+        audit_details = f"Created {new_doc.doc_type} #{new_doc.doc_number} ({new_doc.product_category.upper()}) for {new_doc.customer_name} ({new_doc.company_name or 'N/A'}), Total: Rs. {new_doc.grand_total:,.2f}, Status: {new_doc.status}"
     audit_entry = AuditLog(
         user_id=current_user.id if current_user else None,
         username=current_user.username if current_user else "SYSTEM",
         action=audit_action,
         entity_type="INVOICE" if new_doc.doc_type == "invoice" else "QUOTATION",
         entity_id=str(new_doc.id),
-        details=f"Created {new_doc.doc_type} #{new_doc.doc_number} ({new_doc.product_category.upper()}) for {new_doc.customer_name} ({new_doc.company_name or 'N/A'}), Total: Rs. {new_doc.grand_total:,.2f}, Status: {new_doc.status}"
+        details=audit_details,
     )
     db.add(audit_entry)
     db.commit()
@@ -1556,6 +1766,7 @@ def create_document(
             **_serialize_issuer_fields(new_doc),
             "sourceQuotationId": new_doc.source_quotation_id,
             "sourceQuotationNumber": new_doc.source_quotation_number,
+            **_serialize_upsell_fields(new_doc, db),
             "status": invoice_document_status(new_doc),
             "grandTotal": new_doc.grand_total,
             "pdfUrl": new_doc.pdf_url,
@@ -1763,6 +1974,33 @@ def update_waquote_document(
                 detail="Access Denied: Only authorized Finance Team members can edit, issue, or finalize Tax Invoices."
             )
 
+    is_upsell_edit = is_upsell_document(r)
+    has_upsell_children = (
+        db.query(Quotation.id)
+        .filter(Quotation.parent_quotation_id == r.id)
+        .first()
+        is not None
+    )
+    if has_upsell_children:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "This original purchase document is linked to an Additional "
+                "Purchase and cannot be modified. Edit the additional purchase "
+                "Proforma instead."
+            ),
+        )
+    if payload.is_upsell and not is_upsell_edit:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Additional purchase metadata can only be set when creating a new Proforma Invoice.",
+        )
+    if is_upsell_edit and target_type != r.doc_type:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An Additional Purchase Proforma cannot be converted into another document type directly.",
+        )
+
     plan_error = validate_custom_plan_items(payload.line_items)
     if plan_error:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=plan_error)
@@ -1800,14 +2038,30 @@ def update_waquote_document(
     r.round_off = payload.round_off
     r.grand_total = payload.grand_total
     r.line_items = payload.line_items
+    if is_upsell_edit:
+        # Additional-purchase metadata stays linked to the same customer and
+        # parent purchase. Only the added employee count follows the edited
+        # Proforma line items.
+        updated_added = None
+        try:
+            requested_added = int(payload.upsell_added_licences or 0)
+            if requested_added > 0:
+                updated_added = requested_added
+        except (TypeError, ValueError):
+            updated_added = None
+        if updated_added is None:
+            updated_added = extract_line_item_licences(payload.line_items)
+        if updated_added:
+            r.upsell_added_licences = updated_added
     if payload.selected_bundle is not None:
         r.selected_bundle = payload.selected_bundle
     if payload.product_category is not None:
         r.product_category = target_product_category
-    if payload.source_quotation_id is not None:
-        r.source_quotation_id = payload.source_quotation_id
-    if payload.source_quotation_number is not None:
-        r.source_quotation_number = payload.source_quotation_number
+    if not is_upsell_edit:
+        if payload.source_quotation_id is not None:
+            r.source_quotation_id = payload.source_quotation_id
+        if payload.source_quotation_number is not None:
+            r.source_quotation_number = payload.source_quotation_number
     if target_type == "proforma":
         # Proforma Invoices do not carry Terms & Conditions.
         r.terms_and_conditions = ""
@@ -1826,7 +2080,8 @@ def update_waquote_document(
 
     # Only issued documents update the lead's official quotation reference.
     # Saving or editing a draft must not overwrite an issued quotation record.
-    if r.lead_id and new_status == "issued":
+    # Upsell proformas never replace the lead's original quotation reference.
+    if r.lead_id and new_status == "issued" and not is_upsell_edit:
         lead = db.query(Lead).filter(Lead.id == r.lead_id).first()
         if lead:
             lead.quotetask_quotation_id = str(r.id)
@@ -1838,7 +2093,10 @@ def update_waquote_document(
             db.commit()
 
     # Record AuditLog for document modification
-    audit_action = "INVOICE_UPDATED" if r.doc_type == "invoice" else f"{r.doc_type.upper()}_UPDATED"
+    if is_upsell_edit:
+        audit_action = f"UPSELL_{r.doc_type.upper()}_UPDATED"
+    else:
+        audit_action = "INVOICE_UPDATED" if r.doc_type == "invoice" else f"{r.doc_type.upper()}_UPDATED"
     audit_entry = AuditLog(
         user_id=current_user.id if current_user else None,
         username=current_user.username if current_user else "SYSTEM",
@@ -1862,6 +2120,7 @@ def update_waquote_document(
             **_serialize_issuer_fields(r),
             "sourceQuotationId": r.source_quotation_id,
             "sourceQuotationNumber": r.source_quotation_number,
+            **_serialize_upsell_fields(r, db),
             "status": invoice_document_status(r),
             "grandTotal": r.grand_total,
             "pdfUrl": r.pdf_url

@@ -20,6 +20,11 @@ from services.billing_terms import default_terms_for_category
 from services.finance_service import FinanceService
 from services.media_signing import canonical_upload_path
 from services.purchase_details_service import build_purchase_snapshot
+from services.upsell_service import (
+    apply_upsell_metadata_to_invoice,
+    is_upsell_document,
+    upsell_added_licences,
+)
 from services.sales_conversion_notifications import (
     add_payment_confirmed_notifications,
     mark_sales_conversion_notifications_completed,
@@ -245,8 +250,17 @@ class WorkflowService:
             db.commit()
             db.refresh(customer)
 
-        # 2. Extract quotation details
-        quotation = db.query(Quotation).filter(Quotation.lead_id == lead.id).order_by(desc(Quotation.created_at)).first()
+        # 2. Extract quotation details. Additional Purchase Proformas must
+        # never be mistaken for the original deal's quotation here.
+        quotation = (
+            db.query(Quotation)
+            .filter(
+                Quotation.lead_id == lead.id,
+                Quotation.is_upsell.isnot(True),
+            )
+            .order_by(desc(Quotation.created_at))
+            .first()
+        )
         if not quotation and lead.quotetask_quotation_number:
             quotation = db.query(Quotation).filter(Quotation.doc_number == lead.quotetask_quotation_number).first()
 
@@ -272,8 +286,25 @@ class WorkflowService:
         sales_emp_id = sales_emp.id if sales_emp else lead.assigned_to
         sales_emp_name = sales_emp.name if sales_emp else "Unassigned Sales"
 
-        # 4. Create or update Finance Handoff
-        handoff = db.query(FinanceHandoff).filter(FinanceHandoff.lead_id == lead.id).first()
+        # 4. Create or update Finance Handoff. Never adopt an Additional
+        # Purchase handoff for the original deal.
+        handoff = None
+        for candidate in (
+            db.query(FinanceHandoff)
+            .filter(FinanceHandoff.lead_id == lead.id)
+            .order_by(FinanceHandoff.id.asc())
+            .all()
+        ):
+            if candidate.proforma_id:
+                candidate_proforma = (
+                    db.query(Quotation)
+                    .filter(Quotation.id == candidate.proforma_id)
+                    .first()
+                )
+                if candidate_proforma and is_upsell_document(candidate_proforma):
+                    continue
+            handoff = candidate
+            break
         is_new = False
         if not handoff:
             is_new = True
@@ -417,15 +448,20 @@ class WorkflowService:
         # The linked Proforma is the financial source of truth for the amount
         # Finance verifies. Fall back to the handoff snapshot only for legacy
         # handoffs that have no Proforma link at all.
-        expected_amount = 0.0
+        proforma_for_handoff = None
         if handoff.proforma_id:
-            proforma_for_amount = (
+            proforma_for_handoff = (
                 db.query(Quotation)
                 .filter(Quotation.id == handoff.proforma_id)
                 .first()
             )
-            if proforma_for_amount:
-                expected_amount = float(proforma_for_amount.grand_total or 0.0)
+        is_upsell_handoff = bool(
+            proforma_for_handoff
+            and is_upsell_document(proforma_for_handoff)
+        )
+        expected_amount = 0.0
+        if proforma_for_handoff:
+            expected_amount = float(proforma_for_handoff.grand_total or 0.0)
         if expected_amount <= 0:
             expected_amount = float(handoff.final_amount or 0.0)
 
@@ -475,7 +511,19 @@ class WorkflowService:
             handoff.invoice_number or ""
         ).strip()
         existing_invoice_for_lead = None
-        if handoff.lead_id:
+        if is_upsell_handoff and handoff.proforma_id:
+            # Only reuse a tax invoice already created from this exact upsell
+            # Proforma; never the original purchase's invoice on the same lead.
+            existing_invoice_for_lead = (
+                db.query(Quotation)
+                .filter(
+                    Quotation.source_quotation_id == handoff.proforma_id,
+                    Quotation.doc_type == "invoice",
+                )
+                .order_by(Quotation.id.asc())
+                .first()
+            )
+        elif handoff.lead_id and not is_upsell_handoff:
             existing_invoice_for_lead = (
                 db.query(Quotation)
                 .filter(
@@ -529,6 +577,15 @@ class WorkflowService:
         cur_emp = db.query(Employee).filter(Employee.user_id == current_user.id).first()
         performed_emp_id = cur_emp.id if cur_emp else None
 
+        if is_upsell_handoff and proforma_for_handoff:
+            handoff.quotation_id = proforma_for_handoff.id
+            handoff.quotation_number = proforma_for_handoff.doc_number
+            handoff.proforma_id = proforma_for_handoff.id
+            handoff.proforma_number = proforma_for_handoff.doc_number
+            handoff.licence_count = upsell_added_licences(proforma_for_handoff)
+            if proforma_for_handoff.customer_id:
+                handoff.customer_id = proforma_for_handoff.customer_id
+
         # Update Finance Handoff
         handoff.status = "PAID"
         handoff.payment_status = (
@@ -566,7 +623,7 @@ class WorkflowService:
         # 1. Synchronize to Deal/Lead. A deal that has already advanced to
         # Converted to Support keeps that later lifecycle state.
         lead = db.query(Lead).filter(Lead.id == handoff.lead_id).first()
-        if lead:
+        if lead and not is_upsell_handoff:
             previous_lead_status = lead.status
             lead.quotetask_quotation_status = "PAID"
             lead.quotetask_po_status = "PAID"
@@ -588,20 +645,44 @@ class WorkflowService:
         # Check if an official Tax Invoice already exists with this number or for this lead
         if invoice_number:
             invoice_doc = db.query(Quotation).filter(Quotation.doc_number == invoice_number).first()
+        if invoice_doc is not None and is_upsell_handoff:
+            # Never mutate an unrelated/original purchase invoice via a
+            # colliding invoice number.
+            if not (
+                invoice_doc.doc_type == "invoice"
+                and invoice_doc.source_quotation_id == handoff.proforma_id
+            ):
+                raise ValueError(
+                    "Invoice number already belongs to another billing document. "
+                    "Use a new Tax Invoice number for this Additional Purchase."
+                )
         if not invoice_doc and handoff.lead_id:
-            invoice_doc = db.query(Quotation).filter(Quotation.lead_id == handoff.lead_id, Quotation.doc_type == "invoice").first()
+            if is_upsell_handoff and handoff.proforma_id:
+                invoice_doc = (
+                    db.query(Quotation)
+                    .filter(
+                        Quotation.source_quotation_id == handoff.proforma_id,
+                        Quotation.doc_type == "invoice",
+                    )
+                    .order_by(Quotation.id.asc())
+                    .first()
+                )
+            elif not is_upsell_handoff:
+                invoice_doc = db.query(Quotation).filter(Quotation.lead_id == handoff.lead_id, Quotation.doc_type == "invoice").first()
 
         lead_obj = db.query(Lead).filter(Lead.id == handoff.lead_id).first() if handoff.lead_id else None
         cust_obj = db.query(Customer).filter(Customer.id == handoff.customer_id).first() if handoff.customer_id else None
 
         source_quote = None
-        if handoff.quotation_id:
+        if is_upsell_handoff and proforma_for_handoff:
+            source_quote = proforma_for_handoff
+        elif handoff.quotation_id:
             source_quote = db.query(Quotation).filter(Quotation.id == handoff.quotation_id).first()
-            if source_quote:
-                source_quote.payment_status = (
-                    "partial" if is_partial_payment else "paid"
-                )
-                source_quote.amount_paid = paid_amount
+        if source_quote:
+            source_quote.payment_status = (
+                "partial" if is_partial_payment else "paid"
+            )
+            source_quote.amount_paid = paid_amount
 
         # Resolve the proforma/PO that this invoice bills so billing summaries
         # can count the deal once instead of adding invoice and proforma twice.
@@ -694,7 +775,14 @@ class WorkflowService:
             db.add(invoice_doc)
             db.flush()
 
-        handoff.quotation_number = invoice_doc.doc_number
+        if is_upsell_handoff:
+            apply_upsell_metadata_to_invoice(invoice_doc, source_proforma)
+
+        handoff.quotation_number = (
+            source_proforma.doc_number
+            if is_upsell_handoff and source_proforma
+            else invoice_doc.doc_number
+        )
         handoff.invoice_url = f"/api/integrations/waquote/invoices/{invoice_doc.id}/download"
 
         # Record the verified receipt in the Finance payment ledger. The
@@ -769,7 +857,12 @@ class WorkflowService:
             action="INVOICE_ISSUED",
             entity_type="INVOICE",
             entity_id=str(invoice_doc.id),
-            details=f"Finance issued Tax Invoice #{invoice_number} for Deal #{handoff.lead_id} ({handoff.customer_name}). Paid: Rs. {paid_amount:,.2f} via {payment_mode_label(payment_mode)}."
+            details=(
+                f"Finance issued Tax Invoice #{invoice_number} for "
+                f"{'Additional Purchase ' if is_upsell_handoff else ''}Deal #{handoff.lead_id} "
+                f"({handoff.customer_name}). Paid: Rs. {paid_amount:,.2f} via "
+                f"{payment_mode_label(payment_mode)}."
+            )
         )
         db.add(audit_log)
 

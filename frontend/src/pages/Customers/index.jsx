@@ -18,7 +18,8 @@ import {
   Clock,
   CheckCircle,
   FileText,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Sparkles
 } from 'lucide-react';
 
 const Customers = () => {
@@ -30,6 +31,13 @@ const Customers = () => {
   const isSupportRole = userRole.includes('SUPPORT') || userDept === 'SUPPORT';
   const isAdmin = userRole === 'ADMIN';
   const canViewPurchaseDetails = isAdmin || isSupportRole;
+  const canCreateUpsell = !isSupportRole && (
+    isAdmin
+    || userRole.includes('SALES')
+    || userRole.includes('FINANCE')
+    || userDept.includes('SALES')
+    || userDept.includes('FINANCE')
+  );
 
   const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -44,6 +52,11 @@ const Customers = () => {
   const [customerDocs, setCustomerDocs] = useState([]);
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [customerDocCategory, setCustomerDocCategory] = useState('all');
+  const [showUpsellModal, setShowUpsellModal] = useState(false);
+  const [upsellInitialData, setUpsellInitialData] = useState({});
+  const [upsellContext, setUpsellContext] = useState(null);
+  const [upsellLoading, setUpsellLoading] = useState(false);
+  const [upsellError, setUpsellError] = useState('');
   const autoOpenedCustomerRef = useRef(false);
 
   const handleCreateDocForCustomer = (cust, type = 'quotation', category = 'wahrms') => {
@@ -60,6 +73,82 @@ const Customers = () => {
       state: 'Tamil Nadu'
     });
     setShowCustomerBillingModal(true);
+  };
+
+  const handleStartUpsell = async (cust) => {
+    if (!cust) return;
+    setUpsellLoading(true);
+    setUpsellError('');
+    try {
+      const res = await API.get(`/customers/${cust.id}/upsell-context`);
+      const context = res.data || {};
+      let baseDetail = null;
+      if (context.parentQuotationId) {
+        try {
+          const detailRes = await API.get(`/integrations/waquote/documents/${context.parentQuotationId}`);
+          baseDetail = detailRes.data?.document || detailRes.data || null;
+        } catch (_) {}
+      }
+      const base = context.baseDocument || {};
+      const customer = context.customer || {};
+      const pricing = context.pricing || {};
+      const summary = context.summary || {};
+      const docCustomer = baseDetail?.customer || {};
+      const docAddress = docCustomer.address || {};
+      const customerId = customer.id || cust.id;
+      const leadId = base.leadId || baseDetail?.leadId || customer.convertedFromLead || cust.converted_from_lead || null;
+      const productCategory = (
+        pricing.productCategory
+        || base.productCategory
+        || baseDetail?.productCategory
+        || baseDetail?.product_category
+        || 'wahrms'
+      ).toLowerCase();
+      const bundleCode = (
+        pricing.bundleCode
+        || base.selectedBundle
+        || baseDetail?.selectedBundle
+        || (productCategory === 'biometric' ? 'bio_standard' : 'hr_atm')
+      );
+      setUpsellContext(context);
+      setUpsellInitialData({
+        isUpsell: true,
+        docType: 'proforma',
+        productCategory,
+        selectedBundle: bundleCode,
+        selectedPlan: pricing.planCode || '',
+        companyId: baseDetail?.companyId || baseDetail?.company_id || undefined,
+        customerId,
+        leadId,
+        parentQuotationId: context.parentQuotationId || base.rawId || null,
+        parentQuotationNumber: context.parentQuotationNumber || base.number || null,
+        upsellOriginalLicences: summary.originalEmployeeCount ?? base.licenceCount ?? null,
+        name: docCustomer.name || customer.contactName || cust.contact_name || '',
+        company: docCustomer.companyName || customer.companyName || cust.company_name || '',
+        phone: docCustomer.phone || customer.phone || cust.phone || '',
+        email: docCustomer.email || customer.email || cust.email || '',
+        address: docAddress.line1 || customer.location || cust.location || '',
+        state: docAddress.state || base.state || 'Tamil Nadu',
+        stateCode: docAddress.stateCode || base.stateCode || undefined,
+        gstin: docCustomer.gstin || base.gstin || ''
+      });
+      setShowUpsellModal(true);
+    } catch (err) {
+      setUpsellError(
+        err.response?.data?.detail
+        || 'Unable to load customer purchase history for an additional purchase.'
+      );
+    } finally {
+      setUpsellLoading(false);
+    }
+  };
+
+  const refreshCustomerDocs = async (customerId) => {
+    if (!customerId) return;
+    try {
+      const docRes = await API.get('/integrations/waquote/documents', { params: { customerId } });
+      setCustomerDocs(docRes.data?.documents || []);
+    } catch (_) {}
   };
 
   const fetchCustomers = async () => {
@@ -151,10 +240,16 @@ const Customers = () => {
   const handleBillingSuccess = async () => {
     setShowCustomerBillingModal(false);
     if (selectedCustomer) {
-      try {
-        const docRes = await API.get('/integrations/waquote/documents', { params: { customerId: selectedCustomer.id } });
-        setCustomerDocs(docRes.data?.documents || []);
-      } catch (_) {}
+      await refreshCustomerDocs(selectedCustomer.id);
+    }
+  };
+
+  const handleUpsellSuccess = async () => {
+    setShowUpsellModal(false);
+    setUpsellContext(null);
+    setUpsellError('');
+    if (selectedCustomer) {
+      await refreshCustomerDocs(selectedCustomer.id);
     }
   };
 
@@ -312,7 +407,24 @@ const Customers = () => {
                       >
                         <FileSpreadsheet size={13} /> + Bio PI
                       </button>
+                      {canCreateUpsell && (
+                        <button
+                          type="button"
+                          onClick={() => handleStartUpsell(selectedCustomer)}
+                          className="btn btn-outline"
+                          disabled={upsellLoading}
+                          style={{ fontSize: '0.78rem', fontWeight: 700, color: '#be123c', borderColor: '#fecdd3', backgroundColor: '#fff1f2', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', padding: '7px 10px', gridColumn: 'span 2' }}
+                          title="Add employee licences for this existing customer as a separate Proforma Invoice"
+                        >
+                          <Sparkles size={13} /> {upsellLoading ? 'Loading Purchase History...' : 'Additional Purchase (Upsell)'}
+                        </button>
+                      )}
                     </div>
+                    {upsellError && (
+                      <div style={{ marginTop: '10px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', borderRadius: '8px', padding: '8px 10px', fontSize: '0.78rem', fontWeight: 600 }}>
+                        {upsellError}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -558,6 +670,20 @@ const Customers = () => {
         onClose={() => setShowCustomerBillingModal(false)}
         initialData={customerBillingData}
         onSuccess={handleBillingSuccess}
+      />
+
+      {/* Existing-customer Additional Purchase (Upsell) Proforma */}
+      <QuotationModal
+        isOpen={showUpsellModal}
+        onClose={() => {
+          setShowUpsellModal(false);
+          setUpsellContext(null);
+          setUpsellError('');
+        }}
+        initialData={upsellInitialData}
+        isUpsell
+        upsellContext={upsellContext}
+        onSuccess={handleUpsellSuccess}
       />
     </div>
   );
