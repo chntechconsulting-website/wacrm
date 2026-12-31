@@ -80,6 +80,13 @@ from models.channel_partner import (
     ChannelPartnerWebhookEvent,
     ChannelPartnerWebhookRejection,
 )
+from models.wahrms_onboarding import (
+    WahrmsOnboardingCase,
+    WahrmsOnboardingIntegration,
+    WahrmsOnboardingSyncCheckpoint,
+    WahrmsOnboardingWebhookEvent,
+    WahrmsOnboardingWebhookRejection,
+)
 from models.platform import (
     PlatformCompany,
     PlatformCompanyModule,
@@ -191,6 +198,11 @@ __all__ = [
     "ChannelPartnerSyncRun",
     "ChannelPartnerWebhookEvent",
     "ChannelPartnerWebhookRejection",
+    "WahrmsOnboardingCase",
+    "WahrmsOnboardingIntegration",
+    "WahrmsOnboardingSyncCheckpoint",
+    "WahrmsOnboardingWebhookEvent",
+    "WahrmsOnboardingWebhookRejection",
     "PlatformCompany",
     "PlatformCompanyModule",
     "PlatformInvoice",

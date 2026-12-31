@@ -1,16 +1,27 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
+  Ban,
   Building2,
+  CalendarClock,
   CheckCircle2,
   ClipboardList,
   Clock,
   Copy,
   ExternalLink,
+  FileText,
   Link2,
+  List,
+  MessageSquare,
+  PauseCircle,
+  Pencil,
+  Play,
   RefreshCw,
+  RotateCcw,
   Search,
+  Send,
+  Settings as SettingsIcon,
   UserPlus,
   Wallet,
   X,
@@ -24,9 +35,12 @@ import {
   JsonBlock,
   KpiCard,
   LoadingState,
+  Modal,
   PageHeader,
   Panel,
   StatusBadge,
+  TableShell,
+  buildQuery,
   formatBps,
   formatDateTime,
   formatMoney,
@@ -36,6 +50,7 @@ import {
 } from './ChannelPartnerShared';
 
 const RECENT_KEY = 'cp_onboarding_recent_v1';
+const ONBOARDING_API = '/wahrms-onboarding';
 
 const PLAN_OPTIONS = [
   { value: 'professional', label: 'Professional' },
@@ -70,6 +85,20 @@ const ADD_ON_OPTIONS = [
   { value: 'live_expense_trip', label: 'Live Expense & Trip' },
   { value: 'device_trust', label: 'Device Trust' },
   { value: 'biometric_device_setup', label: 'Biometric Device Setup' },
+];
+
+const STAGES = [
+  'draft',
+  'link_sent',
+  'link_expired',
+  'trial_active',
+  'trial_over',
+  'paid',
+  'form_sent',
+  'form_received',
+  'completed',
+  'cancelled',
+  'refunded',
 ];
 
 const STAGE_TONES = {
@@ -109,14 +138,24 @@ const PAYMENT_TONES = {
   cancelled: 'red',
 };
 
+const NOTE_CHANNELS = [
+  { value: 'note', label: 'Note' },
+  { value: 'call', label: 'Call' },
+  { value: 'email', label: 'Email' },
+  { value: 'whatsapp', label: 'WhatsApp' },
+  { value: 'meeting', label: 'Meeting' },
+];
+
 const PRICING_FIELDS = new Set([
   'planId',
   'serviceType',
   'billingCycle',
   'employeeCount',
   'addOns',
+  'addOnSeats',
   'locationCount',
   'couponCode',
+  'manualDiscountBps',
 ]);
 
 const emptyForm = (user) => ({
@@ -136,6 +175,7 @@ const emptyForm = (user) => ({
   billingCycle: 'yearly',
   employeeCount: 20,
   addOns: [],
+  addOnSeats: {},
   locationCount: '',
   captureMethods: ['face_id'],
   requestedSubdomain: '',
@@ -143,6 +183,7 @@ const emptyForm = (user) => ({
   notes: '',
   trialDays: 7,
   couponCode: '',
+  manualDiscountBps: '',
   leadRef: '',
 });
 
@@ -182,6 +223,19 @@ const safeHttpUrl = (value) => {
   }
 };
 
+const unwrapOnboarding = (value) => {
+  if (
+    value
+    && typeof value === 'object'
+    && !value.id
+    && value.onboarding
+    && typeof value.onboarding === 'object'
+  ) {
+    return value.onboarding;
+  }
+  return value;
+};
+
 const readRecent = () => {
   try {
     const parsed = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
@@ -216,23 +270,63 @@ const optionalText = (value) => {
   return text || undefined;
 };
 
+const cleanAddOnSeats = (seats) => {
+  if (!seats || typeof seats !== 'object') return undefined;
+  const cleaned = {};
+  Object.entries(seats).forEach(([code, value]) => {
+    const seatCount = toInteger(value);
+    if (code && seatCount !== null && seatCount > 0) cleaned[code] = seatCount;
+  });
+  return Object.keys(cleaned).length ? cleaned : undefined;
+};
+
+const validateAddOnSeats = (seats) => {
+  if (!seats || typeof seats !== 'object') return '';
+  for (const [code, value] of Object.entries(seats)) {
+    if (value === '' || value === null || value === undefined) continue;
+    const seatCount = Number(value);
+    if (!Number.isInteger(seatCount) || seatCount < 1) {
+      const option = ADD_ON_OPTIONS.find((item) => item.value === code);
+      return `Seats for ${option?.label || code} must be a whole number of at least 1.`;
+    }
+  }
+  return '';
+};
+
+const validateManualDiscount = (value) => {
+  if (value === '' || value === null || value === undefined) return '';
+  const bps = Number(value);
+  if (!Number.isInteger(bps) || bps < 0 || bps > 5000) {
+    return 'Manual discount must be a whole number between 0 and 5000 basis points (0–50%).';
+  }
+  return '';
+};
+
 const buildQuotePayload = (form) => {
   const locationCount = toInteger(form.locationCount);
+  const manualDiscountBps = toInteger(form.manualDiscountBps);
+  const addOnSeats = cleanAddOnSeats(form.addOnSeats);
   return {
     planId: form.planId,
     billingCycle: form.billingCycle,
     employeeCount: toInteger(form.employeeCount),
     serviceType: form.serviceType,
     addOns: form.addOns.length ? form.addOns : undefined,
+    addOnSeats: addOnSeats || undefined,
     locationCount: locationCount && locationCount > 0 ? locationCount : undefined,
     couponCode: optionalText(form.couponCode),
     contactEmail: optionalText(form.contactEmail),
     gstin: optionalText(form.gstin),
+    manualDiscountBps: manualDiscountBps === null || form.manualDiscountBps === ''
+      ? undefined
+      : manualDiscountBps,
   };
 };
 
 const buildCreatePayload = (form) => {
   const locationCount = toInteger(form.locationCount);
+  const manualDiscountBps = toInteger(form.manualDiscountBps);
+  const addOnSeats = cleanAddOnSeats(form.addOnSeats);
   const requiresCapture = form.serviceType === 'atm' || form.serviceType === 'both';
   return {
     companyName: form.companyName.trim(),
@@ -259,11 +353,139 @@ const buildCreatePayload = (form) => {
     state: optionalText(form.state),
     pincode: optionalText(form.pincode),
     addOns: form.addOns.length ? form.addOns : undefined,
+    addOnSeats: addOnSeats || undefined,
     locationCount: locationCount && locationCount > 0 ? locationCount : undefined,
     trialDays: form.trialDays === '' ? undefined : toInteger(form.trialDays),
     couponCode: optionalText(form.couponCode),
+    manualDiscountBps: manualDiscountBps === null || form.manualDiscountBps === ''
+      ? undefined
+      : manualDiscountBps,
     leadRef: optionalText(form.leadRef),
   };
+};
+
+const editFormFromOnboarding = (data) => {
+  const stateCode = data?.stateCode || '33';
+  const stateFromCode = INDIAN_STATES.find((item) => item.code === stateCode);
+  return {
+    companyName: data?.companyName || '',
+    contactName: data?.contactName || '',
+    contactEmail: data?.contactEmail || '',
+    contactPhone: data?.contactPhone || '',
+    stateCode,
+    state: data?.state || stateFromCode?.name || 'Tamil Nadu',
+    planId: data?.planId || 'professional',
+    serviceType: data?.serviceType || 'both',
+    billingCycle: data?.billingCycle || 'yearly',
+    employeeCount: data?.employeeCount ?? '',
+    requestedSubdomain: data?.requestedSubdomain || '',
+    salesAgentName: data?.salesAgentName || '',
+    notes: data?.notes || '',
+    captureMethods: Array.isArray(data?.captureMethods) ? data.captureMethods : [],
+    gstin: data?.gstin || '',
+    addressLine1: data?.addressLine1 || '',
+    addressLine2: data?.addressLine2 || '',
+    city: data?.city || '',
+    pincode: data?.pincode || '',
+    addOns: Array.isArray(data?.addOns) ? data.addOns : [],
+    addOnSeats: data?.addOnSeats && typeof data.addOnSeats === 'object' ? data.addOnSeats : {},
+    locationCount: data?.locationCount ?? '',
+    trialDays: data?.trialDays ?? '',
+    couponCode: data?.couponCode || '',
+    manualDiscountBps: data?.manualDiscountBps ?? '',
+    leadRef: data?.leadRef || '',
+  };
+};
+
+const canonicalEditForm = (form) => {
+  const requiresCapture = form.serviceType === 'atm' || form.serviceType === 'both';
+  const locationCount = toInteger(form.locationCount);
+  const trialDays = form.trialDays === '' || form.trialDays === null || form.trialDays === undefined
+    ? null
+    : toInteger(form.trialDays);
+  const manualDiscountBps = form.manualDiscountBps === '' || form.manualDiscountBps === null || form.manualDiscountBps === undefined
+    ? null
+    : toInteger(form.manualDiscountBps);
+  return {
+    companyName: String(form.companyName || '').trim(),
+    contactName: String(form.contactName || '').trim(),
+    contactEmail: String(form.contactEmail || '').trim(),
+    contactPhone: String(form.contactPhone || '').trim(),
+    stateCode: form.stateCode,
+    state: String(form.state || '').trim(),
+    planId: form.planId,
+    serviceType: form.serviceType,
+    billingCycle: form.billingCycle,
+    employeeCount: toInteger(form.employeeCount),
+    requestedSubdomain: String(form.requestedSubdomain || '').trim(),
+    salesAgentName: String(form.salesAgentName || '').trim(),
+    notes: String(form.notes || '').trim(),
+    captureMethods: form.serviceType === 'biometric_payroll'
+      ? ['biometric']
+      : requiresCapture
+        ? form.captureMethods
+        : form.captureMethods,
+    gstin: String(form.gstin || '').trim(),
+    addressLine1: String(form.addressLine1 || '').trim(),
+    addressLine2: String(form.addressLine2 || '').trim(),
+    city: String(form.city || '').trim(),
+    pincode: String(form.pincode || '').trim(),
+    addOns: Array.isArray(form.addOns) ? form.addOns : [],
+    addOnSeats: cleanAddOnSeats(form.addOnSeats) || {},
+    locationCount: locationCount && locationCount > 0 ? locationCount : null,
+    trialDays,
+    couponCode: String(form.couponCode || '').trim(),
+    manualDiscountBps,
+    leadRef: String(form.leadRef || '').trim(),
+  };
+};
+
+const buildEditPatch = (initial, current) => {
+  const before = canonicalEditForm(initial);
+  const after = canonicalEditForm(current);
+  const patch = {};
+  Object.keys(after).forEach((key) => {
+    if (JSON.stringify(before[key]) === JSON.stringify(after[key])) return;
+    const value = after[key];
+    if (value === null || value === undefined) return;
+    if (key === 'addOnSeats') {
+      if (Object.keys(value).length || Object.keys(before[key] || {}).length) {
+        patch[key] = value;
+      }
+      return;
+    }
+    patch[key] = value;
+  });
+  return patch;
+};
+
+const validateEditForm = (form) => {
+  if (!String(form.companyName || '').trim()) return 'Company name is required.';
+  if (!String(form.contactName || '').trim()) return 'Contact name is required.';
+  if (!String(form.contactEmail || '').trim()) return 'Contact e-mail is required.';
+  if (!String(form.contactPhone || '').trim()) return 'Contact phone is required.';
+  if (!String(form.requestedSubdomain || '').trim()) return 'Workspace address is required.';
+  if (!/^[a-z0-9-]{1,30}$/.test(String(form.requestedSubdomain || '').trim())) {
+    return 'Workspace address must use lowercase letters, numbers and hyphens, up to 30 characters.';
+  }
+  if (!String(form.salesAgentName || '').trim()) return 'Sales agent is required.';
+  const employees = toInteger(form.employeeCount);
+  if (!employees || employees < 5) return 'Enter at least 5 employees for the Professional or Business plan.';
+  const trialDays = form.trialDays === '' ? null : toInteger(form.trialDays);
+  if (trialDays !== null && (trialDays < 0 || trialDays > 365)) {
+    return 'Trial days must be between 0 and 365.';
+  }
+  const discountError = validateManualDiscount(form.manualDiscountBps);
+  if (discountError) return discountError;
+  const seatsError = validateAddOnSeats(form.addOnSeats);
+  if (seatsError) return seatsError;
+  if (
+    (form.serviceType === 'atm' || form.serviceType === 'both')
+    && (!Array.isArray(form.captureMethods) || !form.captureMethods.length)
+  ) {
+    return 'Select at least one attendance capture method for an HR + ATM onboarding.';
+  }
+  return '';
 };
 
 function QuoteBreakdown({ quote }) {
@@ -328,14 +550,103 @@ function QuoteBreakdown({ quote }) {
   );
 }
 
+function AddOnEditor({
+  addOns,
+  addOnSeats,
+  onChangeAddOns,
+  onChangeAddOnSeats,
+  disabled,
+}) {
+  const selected = Array.isArray(addOns) ? addOns : [];
+  const seats = addOnSeats && typeof addOnSeats === 'object' ? addOnSeats : {};
+
+  const addAddOn = (code) => {
+    if (!code || selected.includes(code)) return;
+    onChangeAddOns([...selected, code]);
+  };
+
+  const removeAddOn = (code) => {
+    onChangeAddOns(selected.filter((item) => item !== code));
+    const next = { ...seats };
+    delete next[code];
+    onChangeAddOnSeats(next);
+  };
+
+  const setSeatCount = (code, value) => {
+    onChangeAddOnSeats({ ...seats, [code]: value });
+  };
+
+  return (
+    <>
+      <select
+        value=""
+        onChange={(event) => addAddOn(event.target.value)}
+        disabled={disabled}
+      >
+        <option value="">Select an add-on…</option>
+        {ADD_ON_OPTIONS
+          .filter((option) => !selected.includes(option.value))
+          .map((option) => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
+      </select>
+      {selected.length ? (
+        <div className="cp-addon-chips">
+          {selected.map((code) => {
+            const option = ADD_ON_OPTIONS.find((item) => item.value === code);
+            return (
+              <span className="cp-addon-chip" key={code}>
+                {option?.label || code}
+                <input
+                  type="number"
+                  className="cp-seat-input"
+                  min="1"
+                  step="1"
+                  placeholder="Seats"
+                  value={seats[code] ?? ''}
+                  onChange={(event) => setSeatCount(code, event.target.value)}
+                  disabled={disabled}
+                  aria-label={`Seats for ${option?.label || code}`}
+                  title="Optional seats for add-ons billed per employee"
+                />
+                <button
+                  type="button"
+                  onClick={() => removeAddOn(code)}
+                  disabled={disabled}
+                  aria-label={`Remove ${option?.label || code}`}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            );
+          })}
+        </div>
+      ) : null}
+      <small>
+        Add-on IDs come from the WA HRMS product catalog. Seat counts are optional for add-ons
+        billed per employee; without a count every employee is covered.
+      </small>
+    </>
+  );
+}
+
 export default function ChannelPartnerOnboardingPage() {
   const { user } = useAuth();
   const partnerOptions = usePartnerOptions();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialId = searchParams.get('id') || '';
+  const initialTab = searchParams.get('tab') || '';
   const bootedRef = useRef(false);
 
-  const [mode, setMode] = useState(initialId ? 'track' : 'create');
+  const isAdmin = (user?.role || '').toUpperCase() === 'ADMIN';
+  const permission = user?.permissions?.channel_partners;
+  const canEdit = isAdmin || permission?.can_edit === true;
+
+  const [mode, setMode] = useState(
+    initialId ? 'track' : initialTab === 'create' ? 'create' : 'list',
+  );
+
+  // Create / quote state
   const [form, setForm] = useState(() => emptyForm(user));
   const [subdomainTouched, setSubdomainTouched] = useState(false);
   const [quote, setQuote] = useState(null);
@@ -344,6 +655,27 @@ export default function ChannelPartnerOnboardingPage() {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
+
+  // List state
+  const [listCases, setListCases] = useState([]);
+  const [listCounts, setListCounts] = useState({});
+  const [listAgents, setListAgents] = useState([]);
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState('');
+  const [listFilters, setListFilters] = useState({
+    stage: '',
+    agent: '',
+    search: '',
+    hold: false,
+  });
+  const [appliedListFilters, setAppliedListFilters] = useState({
+    stage: '',
+    agent: '',
+    search: '',
+    hold: false,
+  });
+
+  // Detail / track state
   const [trackId, setTrackId] = useState(initialId);
   const [tracked, setTracked] = useState(null);
   const [trackLoading, setTrackLoading] = useState(Boolean(initialId));
@@ -356,9 +688,73 @@ export default function ChannelPartnerOnboardingPage() {
   const [linkError, setLinkError] = useState('');
   const [linkMessage, setLinkMessage] = useState('');
 
-  const permission = user?.permissions?.channel_partners;
-  const canEdit = (user?.role || '').toUpperCase() === 'ADMIN'
-    || permission?.can_edit === true;
+  // Action state
+  const [actionBusy, setActionBusy] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [actionNotice, setActionNotice] = useState('');
+  const [actionResult, setActionResult] = useState(null);
+  const [actionResultTitle, setActionResultTitle] = useState('');
+  const [previewDays, setPreviewDays] = useState('');
+  const [sendDays, setSendDays] = useState('');
+  const [sendNote, setSendNote] = useState('');
+  const [sendApprovers, setSendApprovers] = useState('');
+  const [resendDays, setResendDays] = useState('');
+  const [linkExpiryDays, setLinkExpiryDays] = useState('');
+  const [extendDays, setExtendDays] = useState('');
+  const [extendReason, setExtendReason] = useState('');
+  const [holdReason, setHoldReason] = useState('');
+  const [cancelReason, setCancelReason] = useState('');
+  const [noteText, setNoteText] = useState('');
+  const [noteChannel, setNoteChannel] = useState('note');
+
+  // Edit modal state
+  const [editOpen, setEditOpen] = useState(false);
+  const [editInitial, setEditInitial] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState('');
+
+  const loadList = useCallback(async (filters) => {
+    setListLoading(true);
+    setListError('');
+    try {
+      const response = await API.get(`${ONBOARDING_API}/onboardings`, {
+        params: buildQuery({
+          stage: filters?.stage || undefined,
+          agent: filters?.agent || undefined,
+          search: String(filters?.search || '').trim() || undefined,
+          hold: filters?.hold ? 'true' : undefined,
+        }),
+        skipCache: true,
+      });
+      const data = response.data;
+      if (Array.isArray(data)) {
+        setListCases(data);
+        setListCounts({});
+        setListAgents([]);
+      } else {
+        setListCases(Array.isArray(data?.cases) ? data.cases : []);
+        setListCounts(data?.counts && typeof data.counts === 'object' ? data.counts : {});
+        setListAgents(
+          Array.isArray(data?.agents)
+            ? data.agents.filter((agent) => typeof agent === 'string' && agent.trim())
+            : [],
+        );
+      }
+    } catch (err) {
+      setListError(cleanError(err, 'The onboardings could not be loaded.'));
+      setListCases([]);
+      setListCounts({});
+      setListAgents([]);
+    } finally {
+      setListLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'list') return;
+    loadList(appliedListFilters);
+  }, [mode, appliedListFilters, loadList]);
 
   const loadOnboarding = useCallback(async (id, { updateUrl = true, isRefresh = false } = {}) => {
     const clean = String(id || '').trim();
@@ -371,6 +767,11 @@ export default function ChannelPartnerOnboardingPage() {
     else {
       setTrackLoading(true);
       setTracked(null);
+      setActionNotice('');
+      setActionError('');
+      setActionResult(null);
+      setActionResultTitle('');
+      setEditOpen(false);
     }
     setTrackError('');
     setSuccessMessage('');
@@ -378,10 +779,10 @@ export default function ChannelPartnerOnboardingPage() {
     setLinkMessage('');
     try {
       const response = await API.get(
-        `/channel-partners/onboarding/${encodeURIComponent(clean)}`,
+        `${ONBOARDING_API}/onboardings/${encodeURIComponent(clean)}`,
         { skipCache: true },
       );
-      const data = response.data || null;
+      const data = unwrapOnboarding(response.data) || null;
       setTracked(data);
       setTrackId(clean);
       setMode('track');
@@ -406,11 +807,30 @@ export default function ChannelPartnerOnboardingPage() {
     setMode(nextMode);
     setCreateError('');
     setSuccessMessage('');
-    if (nextMode === 'create') {
+    if (nextMode === 'list' || nextMode === 'create') {
       setSearchParams({}, { replace: true });
     } else if (tracked?.id) {
       setSearchParams({ id: tracked.id }, { replace: true });
+    } else {
+      setSearchParams({}, { replace: true });
     }
+  };
+
+  const applyListFilters = (event) => {
+    event.preventDefault();
+    setAppliedListFilters({ ...listFilters });
+  };
+
+  const clearListFilters = () => {
+    const empty = { stage: '', agent: '', search: '', hold: false };
+    setListFilters(empty);
+    setAppliedListFilters(empty);
+  };
+
+  const selectStageFilter = (stage) => {
+    const next = { ...listFilters, stage };
+    setListFilters(next);
+    setAppliedListFilters(next);
   };
 
   const updateField = (name, value) => {
@@ -453,15 +873,6 @@ export default function ChannelPartnerOnboardingPage() {
     });
   };
 
-  const addAddOn = (code) => {
-    if (!code || form.addOns.includes(code)) return;
-    updateField('addOns', [...form.addOns, code]);
-  };
-
-  const removeAddOn = (code) => {
-    updateField('addOns', form.addOns.filter((item) => item !== code));
-  };
-
   const resetForm = () => {
     setForm(emptyForm(user));
     setSubdomainTouched(false);
@@ -477,10 +888,20 @@ export default function ChannelPartnerOnboardingPage() {
       setQuoteError('Enter at least 5 employees for the Professional or Business plan.');
       return;
     }
+    const discountError = validateManualDiscount(form.manualDiscountBps);
+    if (discountError) {
+      setQuoteError(discountError);
+      return;
+    }
+    const seatsError = validateAddOnSeats(form.addOnSeats);
+    if (seatsError) {
+      setQuoteError(seatsError);
+      return;
+    }
     setQuoteLoading(true);
     try {
       const response = await API.post(
-        '/channel-partners/onboarding/quote',
+        `${ONBOARDING_API}/quote`,
         buildQuotePayload(form),
       );
       setQuote(response.data || null);
@@ -513,14 +934,24 @@ export default function ChannelPartnerOnboardingPage() {
       setCreateError('Trial days must be between 0 and 365.');
       return;
     }
+    const discountError = validateManualDiscount(form.manualDiscountBps);
+    if (discountError) {
+      setCreateError(discountError);
+      return;
+    }
+    const seatsError = validateAddOnSeats(form.addOnSeats);
+    if (seatsError) {
+      setCreateError(seatsError);
+      return;
+    }
 
     setCreating(true);
     try {
       const response = await API.post(
-        '/channel-partners/onboarding',
+        `${ONBOARDING_API}/onboardings`,
         buildCreatePayload(form),
       );
-      const data = response.data || {};
+      const data = unwrapOnboarding(response.data) || {};
       setTracked(data);
       setTrackId(data.id || '');
       setRecent(rememberRecent(data));
@@ -539,7 +970,7 @@ export default function ChannelPartnerOnboardingPage() {
       let message = cleanError(err, 'The onboarding could not be created.');
       if (status === 409) {
         message += ' An open onboarding already exists for this contact e-mail. '
-          + 'Find it on the WA HRMS Onboarding page instead of creating it again.';
+          + 'Find it in the Onboardings list instead of creating it again.';
       }
       setCreateError(message);
     } finally {
@@ -593,6 +1024,311 @@ export default function ChannelPartnerOnboardingPage() {
     }
   };
 
+  const runAction = async (key, path, body, options = {}) => {
+    if (!tracked?.id) return false;
+    const {
+      success = 'Action completed.',
+      confirmText = '',
+      refresh = true,
+      resultTitle = '',
+    } = options;
+    if (confirmText) {
+      const ok = typeof window === 'undefined' || typeof window.confirm !== 'function'
+        ? true
+        : window.confirm(confirmText);
+      if (!ok) return false;
+    }
+    setActionBusy(key);
+    setActionError('');
+    setActionNotice('');
+    try {
+      const response = await API.post(
+        `${ONBOARDING_API}/onboardings/${encodeURIComponent(tracked.id)}/${path}`,
+        body ?? {},
+      );
+      setActionResult(response.data ?? null);
+      setActionResultTitle(resultTitle || key);
+      const status = response.data && typeof response.data === 'object'
+        ? response.data.status
+        : '';
+      setActionNotice(
+        status === 'pending_approval'
+          ? `${success} Pending approval in WA HRMS.`
+          : success,
+      );
+      if (refresh) {
+        await loadOnboarding(tracked.id, { updateUrl: false, isRefresh: true });
+      }
+      return true;
+    } catch (err) {
+      setActionError(cleanError(err, 'The onboarding action failed.'));
+      return false;
+    } finally {
+      setActionBusy('');
+    }
+  };
+
+  const parseOptionalDays = (value, label, { allowZero = false } = {}) => {
+    if (value === '' || value === null || value === undefined) return { value: null };
+    const days = toInteger(value);
+    const min = allowZero ? 0 : 1;
+    if (days === null || days < min || days > 90) {
+      return { error: `${label} must be a whole number between ${min} and 90.` };
+    }
+    return { value: days };
+  };
+
+  const handlePreviewLink = async () => {
+    setActionError('');
+    const parsed = parseOptionalDays(previewDays, 'Preview days');
+    if (parsed.error) {
+      setActionError(parsed.error);
+      return;
+    }
+    await runAction(
+      'preview-link',
+      'payment-link/preview',
+      parsed.value !== null ? { days: parsed.value } : {},
+      {
+        success: 'Payment link preview loaded.',
+        resultTitle: 'Payment link preview',
+        refresh: false,
+      },
+    );
+  };
+
+  const handleSendLink = async () => {
+    setActionError('');
+    const parsed = parseOptionalDays(sendDays, 'Link validity days');
+    if (parsed.error) {
+      setActionError(parsed.error);
+      return;
+    }
+    const body = {};
+    if (parsed.value !== null) body.days = parsed.value;
+    if (sendNote.trim()) body.note = sendNote.trim();
+    const approvers = sendApprovers
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    if (approvers.length) body.extraApproverIds = approvers;
+    const ok = await runAction('send-link', 'send-link', body, {
+      success: 'Payment link requested.',
+      resultTitle: 'Send link result',
+    });
+    if (ok) {
+      setSendDays('');
+      setSendNote('');
+      setSendApprovers('');
+    }
+  };
+
+  const handleResendLink = async () => {
+    setActionError('');
+    const parsed = parseOptionalDays(resendDays, 'Resend validity days');
+    if (parsed.error) {
+      setActionError(parsed.error);
+      return;
+    }
+    const ok = await runAction(
+      'resend-link',
+      'resend-link',
+      parsed.value !== null ? { days: parsed.value } : {},
+      {
+        success: 'Payment link resend requested. The previous link stops working once the new one is active.',
+        resultTitle: 'Resend link result',
+      },
+    );
+    if (ok) setResendDays('');
+  };
+
+  const handleRevokeLink = async () => {
+    await runAction('revoke-link', 'revoke-link', {}, {
+      success: 'Payment link revoked.',
+      resultTitle: 'Revoke link result',
+      confirmText: 'Revoke the payment link for this onboarding? The customer will no longer be able to pay with it.',
+    });
+  };
+
+  const handleLinkExpiry = async () => {
+    setActionError('');
+    const parsed = parseOptionalDays(linkExpiryDays, 'Link expiry days', { allowZero: true });
+    if (linkExpiryDays === '' || parsed.error) {
+      setActionError(parsed.error || 'Enter link expiry days (0 expires the link immediately).');
+      return;
+    }
+    const ok = await runAction('link-expiry', 'link-expiry', { days: parsed.value }, {
+      success: `Payment link expiry updated to ${parsed.value} day(s).`,
+      resultTitle: 'Link expiry result',
+    });
+    if (ok) setLinkExpiryDays('');
+  };
+
+  const handleStartTrial = async () => {
+    await runAction('start-trial', 'start-trial', {}, {
+      success: 'Free trial start requested.',
+      resultTitle: 'Start trial result',
+      confirmText: 'Start the free trial? This creates the WA HRMS workspace immediately.',
+    });
+  };
+
+  const handleExtendTrial = async () => {
+    setActionError('');
+    const days = toInteger(extendDays);
+    if (!days || days < 1 || days > 365) {
+      setActionError('Extend trial days must be a whole number between 1 and 365.');
+      return;
+    }
+    if (!extendReason.trim()) {
+      setActionError('A reason is required to extend the trial.');
+      return;
+    }
+    const ok = await runAction('extend-trial', 'extend-trial', {
+      days,
+      reason: extendReason.trim(),
+    }, {
+      success: `Trial extension of ${days} day(s) requested.`,
+      resultTitle: 'Extend trial result',
+    });
+    if (ok) {
+      setExtendDays('');
+      setExtendReason('');
+    }
+  };
+
+  const handleToggleHold = async () => {
+    const nextOnHold = !tracked?.onHold;
+    const body = { onHold: nextOnHold };
+    if (holdReason.trim()) body.reason = holdReason.trim();
+    const ok = await runAction('hold', 'hold', body, {
+      success: nextOnHold ? 'Onboarding put on hold.' : 'Onboarding taken off hold.',
+      resultTitle: 'Hold result',
+      confirmText: nextOnHold ? 'Put this onboarding on hold?' : '',
+    });
+    if (ok) setHoldReason('');
+  };
+
+  const handleCancel = async () => {
+    const body = {};
+    if (cancelReason.trim()) body.reason = cancelReason.trim();
+    const ok = await runAction('cancel', 'cancel', body, {
+      success: 'Onboarding cancelled.',
+      resultTitle: 'Cancel result',
+      confirmText: 'Cancel this onboarding? This cannot be undone from the CRM.',
+    });
+    if (ok) setCancelReason('');
+  };
+
+  const handleAddNote = async () => {
+    setActionError('');
+    if (!noteText.trim()) {
+      setActionError('Enter the note text first.');
+      return;
+    }
+    const ok = await runAction('note', 'notes', {
+      note: noteText.trim(),
+      channel: noteChannel,
+    }, {
+      success: 'Timeline note added.',
+      resultTitle: 'Add note result',
+    });
+    if (ok) setNoteText('');
+  };
+
+  const handleSendForm = async () => {
+    await runAction('send-form', 'send-form', {}, {
+      success: 'Onboarding form e-mail requested.',
+      resultTitle: 'Send form result',
+      confirmText: 'E-mail the onboarding form to the client?',
+    });
+  };
+
+  const handleProvision = async () => {
+    await runAction('provision', 'provision', {}, {
+      success: 'Workspace provisioning requested.',
+      resultTitle: 'Provision result',
+      confirmText: 'Provision the workspace and send the welcome e-mail? Use this after payment.',
+    });
+  };
+
+  const handleComplete = async () => {
+    await runAction('complete', 'complete', {}, {
+      success: 'Onboarding completion requested.',
+      resultTitle: 'Complete result',
+      confirmText: 'Complete this onboarding and set up the workspace from the returned form?',
+    });
+  };
+
+  const openEditModal = () => {
+    if (!tracked) return;
+    const initial = editFormFromOnboarding(tracked);
+    setEditInitial(initial);
+    setEditForm(initial);
+    setEditError('');
+    setEditOpen(true);
+  };
+
+  const updateEditField = (name, value) => {
+    setEditForm((prev) => ({ ...prev, [name]: value }));
+    if (editError) setEditError('');
+  };
+
+  const handleEditStateChange = (code) => {
+    const state = INDIAN_STATES.find((item) => item.code === code);
+    setEditForm((prev) => ({ ...prev, stateCode: code, state: state?.name || prev.state }));
+    if (editError) setEditError('');
+  };
+
+  const toggleEditCaptureMethod = (method) => {
+    setEditForm((prev) => {
+      const current = Array.isArray(prev.captureMethods) ? prev.captureMethods : [];
+      return {
+        ...prev,
+        captureMethods: current.includes(method)
+          ? current.filter((item) => item !== method)
+          : [...current, method],
+      };
+    });
+    if (editError) setEditError('');
+  };
+
+  const handleEditSubmit = async (event) => {
+    event.preventDefault();
+    if (!tracked?.id) return;
+    const validationError = validateEditForm(editForm);
+    if (validationError) {
+      setEditError(validationError);
+      return;
+    }
+    const patch = buildEditPatch(editInitial, editForm);
+    if (!Object.keys(patch).length) {
+      setEditError('No changes to save.');
+      return;
+    }
+    setEditSaving(true);
+    setEditError('');
+    try {
+      const response = await API.patch(
+        `${ONBOARDING_API}/onboardings/${encodeURIComponent(tracked.id)}`,
+        patch,
+      );
+      const data = unwrapOnboarding(response.data);
+      if (data && typeof data === 'object' && data.id) {
+        setTracked(data);
+        setRecent(rememberRecent(data));
+      }
+      setEditOpen(false);
+      setActionNotice('Onboarding updated.');
+      setActionResult(response.data ?? null);
+      setActionResultTitle('Update onboarding result');
+      await loadOnboarding(tracked.id, { updateUrl: false, isRefresh: true });
+    } catch (err) {
+      setEditError(cleanError(err, 'The onboarding could not be updated.'));
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
   const requiresCapture = form.serviceType === 'atm' || form.serviceType === 'both';
   const stage = String(tracked?.stage || '').toLowerCase();
   const stageTone = STAGE_TONES[stage] || 'slate';
@@ -618,15 +1354,44 @@ export default function ChannelPartnerOnboardingPage() {
     ? organization.name || organization.organizationName || organization.id
     : organization || tracked?.organizationId;
 
+  const totalCount = listCounts.all !== undefined
+    ? Number(listCounts.all)
+    : listCases.length;
+  const openCount = listCounts.open !== undefined
+    ? Number(listCounts.open)
+    : listCases.filter((item) => !['completed', 'cancelled', 'refunded'].includes(String(item.stage || '').toLowerCase())).length;
+  const holdCount = listCounts.onHold !== undefined
+    ? Number(listCounts.onHold)
+    : listCounts.on_hold !== undefined
+      ? Number(listCounts.on_hold)
+      : listCases.filter((item) => item.onHold).length;
+  const stageCountKeys = STAGES.filter((key) => listCounts[key] !== undefined);
+  const activeStage = appliedListFilters.stage || '';
+  const busy = Boolean(actionBusy);
+
   return (
     <div className="cp-page">
       <PageHeader
         eyebrow="Onboarding"
         title="Client Onboarding"
-        description="Price a client, create their WA HRMS onboarding and follow the payment link or trial stage. The WA HRMS API key stays on the CRM server."
+        description="Price a client, create their WA HRMS onboarding, list and work the pipeline, and follow the payment link or trial stage. The WA HRMS API key stays on the CRM server."
+        actions={isAdmin ? (
+          <Link to="/onboarding/settings" className="cp-btn cp-btn-secondary">
+            <SettingsIcon size={15} /> Onboarding settings
+          </Link>
+        ) : null}
       />
 
       <div className="cp-tabs" role="tablist" aria-label="Client onboarding">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'list'}
+          className={`cp-tab ${mode === 'list' ? 'active' : ''}`}
+          onClick={() => switchMode('list')}
+        >
+          <List size={14} /> Onboardings
+        </button>
         <button
           type="button"
           role="tab"
@@ -647,19 +1412,223 @@ export default function ChannelPartnerOnboardingPage() {
         </button>
       </div>
 
+      {mode === 'list' ? (
+        <>
+          <div className="cp-kpi-grid">
+            <KpiCard
+              icon={ClipboardList}
+              label="All onboardings"
+              value={Number.isFinite(totalCount) ? totalCount.toLocaleString('en-IN') : '—'}
+              hint="Most recently updated in WA HRMS"
+              tone="blue"
+            />
+            <KpiCard
+              icon={Clock}
+              label="Open"
+              value={Number.isFinite(openCount) ? openCount.toLocaleString('en-IN') : '—'}
+              hint="Not completed, cancelled or refunded"
+              tone="amber"
+            />
+            <KpiCard
+              icon={PauseCircle}
+              label="On hold"
+              value={Number.isFinite(holdCount) ? holdCount.toLocaleString('en-IN') : '—'}
+              hint="Paused by the onboarding team"
+              tone="rose"
+            />
+            <KpiCard
+              icon={Building2}
+              label="Agents"
+              value={listAgents.length.toLocaleString('en-IN')}
+              hint="Sales agents assigned"
+              tone="violet"
+            />
+          </div>
+
+          <Panel
+            title="Onboardings"
+            description="Search and filter the 1,000 most recently updated WA HRMS onboardings. Click a row to open the full record and actions."
+            actions={(
+              <button
+                type="button"
+                className="cp-btn cp-btn-secondary cp-btn-small"
+                onClick={() => loadList(appliedListFilters)}
+                disabled={listLoading}
+              >
+                <RefreshCw size={13} className={listLoading ? 'cp-spin' : undefined} />
+                {listLoading ? 'Refreshing…' : 'Refresh'}
+              </button>
+            )}
+          >
+            <form className="cp-filters" onSubmit={applyListFilters}>
+              <label className="cp-field cp-grow">
+                <span>Search</span>
+                <input
+                  type="search"
+                  value={listFilters.search}
+                  placeholder="Company, contact or e-mail"
+                  onChange={(event) => setListFilters((prev) => ({ ...prev, search: event.target.value }))}
+                />
+              </label>
+              <label className="cp-field">
+                <span>Stage</span>
+                <select
+                  value={listFilters.stage}
+                  onChange={(event) => setListFilters((prev) => ({ ...prev, stage: event.target.value }))}
+                >
+                  <option value="">All stages</option>
+                  {STAGES.map((item) => (
+                    <option key={item} value={item}>{titleCase(item)}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="cp-field">
+                <span>Sales agent</span>
+                <select
+                  value={listFilters.agent}
+                  onChange={(event) => setListFilters((prev) => ({ ...prev, agent: event.target.value }))}
+                >
+                  <option value="">All agents</option>
+                  {listAgents.map((agent) => (
+                    <option key={agent} value={agent}>{agent}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="cp-check cp-filter-check">
+                <input
+                  type="checkbox"
+                  checked={listFilters.hold}
+                  onChange={(event) => setListFilters((prev) => ({ ...prev, hold: event.target.checked }))}
+                />
+                On hold only
+              </label>
+              <div className="cp-filter-actions">
+                <button type="submit" className="cp-btn cp-btn-primary" disabled={listLoading}>
+                  <Search size={14} /> Apply filters
+                </button>
+                <button type="button" className="cp-btn cp-btn-secondary" onClick={clearListFilters} disabled={listLoading}>
+                  Clear
+                </button>
+              </div>
+            </form>
+
+            {stageCountKeys.length ? (
+              <div className="cp-count-chips">
+                <button
+                  type="button"
+                  className={`cp-count-chip ${!activeStage ? 'active' : ''}`}
+                  onClick={() => selectStageFilter('')}
+                >
+                  All stages <strong>{totalCount.toLocaleString('en-IN')}</strong>
+                </button>
+                {stageCountKeys.map((key) => (
+                  <button
+                    type="button"
+                    key={key}
+                    className={`cp-count-chip ${activeStage === key ? 'active' : ''}`}
+                    onClick={() => selectStageFilter(key)}
+                  >
+                    {titleCase(key)} <strong>{Number(listCounts[key] || 0).toLocaleString('en-IN')}</strong>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {listError ? (
+              <div className="cp-alert cp-alert-error">
+                <AlertCircle size={18} />
+                <div>
+                  <strong>Onboardings not loaded</strong>
+                  <p>{listError}</p>
+                  {isAdmin ? (
+                    <p>
+                      Check the <Link to="/onboarding/settings" className="cp-link">Onboarding settings</Link> and
+                      confirm a valid woa_… API key is saved.
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {listLoading ? <LoadingState label="Loading onboardings…" /> : null}
+
+            {!listLoading && !listError && !listCases.length ? (
+              <EmptyState
+                title="No onboardings found"
+                message="Try clearing the filters or create a new onboarding."
+              />
+            ) : null}
+
+            {!listLoading && listCases.length ? (
+              <TableShell>
+                <table className="cp-table">
+                  <thead>
+                    <tr>
+                      <th>Client</th>
+                      <th>Stage</th>
+                      <th>Payment</th>
+                      <th>Agent</th>
+                      <th>Plan</th>
+                      <th className="cp-right">Total</th>
+                      <th>Updated</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {listCases.map((item) => {
+                      const itemStage = String(item.stage || '').toLowerCase();
+                      const itemPayment = String(item.paymentStatus || 'none').toLowerCase();
+                      return (
+                        <tr
+                          key={item.id}
+                          className="cp-row-clickable"
+                          onClick={() => loadOnboarding(item.id)}
+                        >
+                          <td>
+                            <strong>{item.companyName || 'Onboarding'}</strong>
+                            <small>{item.contactName || '—'} · {item.contactEmail || '—'}</small>
+                            <small className="cp-mono">{item.id}</small>
+                          </td>
+                          <td>
+                            <StatusBadge status={item.stage} tone={STAGE_TONES[itemStage] || 'slate'} />
+                            {item.onHold ? <div><StatusBadge status="On hold" tone="red" /></div> : null}
+                          </td>
+                          <td>
+                            <StatusBadge status={item.paymentStatus || 'none'} tone={PAYMENT_TONES[itemPayment] || 'slate'} />
+                          </td>
+                          <td>{valueOrDash(item.salesAgentName)}</td>
+                          <td>
+                            <strong>{titleCase(item.planId)}</strong>
+                            <small>
+                              {Number(item.employeeCount || 0).toLocaleString('en-IN')} employees
+                              {item.billingCycle ? ` · ${titleCase(item.billingCycle)}` : ''}
+                            </small>
+                          </td>
+                          <td className="cp-right">{formatMoney(item.totalPaise)}</td>
+                          <td>{formatDateTime(item.updatedAt)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </TableShell>
+            ) : null}
+          </Panel>
+        </>
+      ) : null}
+
       {mode === 'create' ? (
         !canEdit ? (
           <Panel title="View-only access" description="Creating an onboarding or linking a partner needs edit permission.">
             <div className="cp-alert cp-alert-info">
               <AlertCircle size={18} />
               <div>
-                <strong>You can still track an existing onboarding</strong>
+                <strong>You can still browse and track existing onboardings</strong>
                 <p>Ask an Admin for edit permission to create clients or assign them to a partner.</p>
               </div>
             </div>
             <div>
-              <button type="button" className="cp-btn cp-btn-primary" onClick={() => switchMode('track')}>
-                <Search size={15} /> Track an onboarding
+              <button type="button" className="cp-btn cp-btn-primary" onClick={() => switchMode('list')}>
+                <List size={15} /> View onboardings
               </button>
             </div>
           </Panel>
@@ -725,39 +1694,13 @@ export default function ChannelPartnerOnboardingPage() {
                   </label>
                   <div className="cp-field cp-span-2">
                     <span>Add-ons</span>
-                    <select
-                      value=""
-                      onChange={(event) => addAddOn(event.target.value)}
+                    <AddOnEditor
+                      addOns={form.addOns}
+                      addOnSeats={form.addOnSeats}
+                      onChangeAddOns={(next) => updateField('addOns', next)}
+                      onChangeAddOnSeats={(next) => updateField('addOnSeats', next)}
                       disabled={creating}
-                    >
-                      <option value="">Select an add-on…</option>
-                      {ADD_ON_OPTIONS
-                        .filter((option) => !form.addOns.includes(option.value))
-                        .map((option) => (
-                          <option key={option.value} value={option.value}>{option.label}</option>
-                        ))}
-                    </select>
-                    {form.addOns.length ? (
-                      <div className="cp-addon-chips">
-                        {form.addOns.map((code) => {
-                          const option = ADD_ON_OPTIONS.find((item) => item.value === code);
-                          return (
-                            <span className="cp-addon-chip" key={code}>
-                              {option?.label || code}
-                              <button
-                                type="button"
-                                onClick={() => removeAddOn(code)}
-                                disabled={creating}
-                                aria-label={`Remove ${option?.label || code}`}
-                              >
-                                <X size={12} />
-                              </button>
-                            </span>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-                    <small>Add-on IDs come from the WA HRMS product catalog.</small>
+                    />
                   </div>
                   <label className="cp-field">
                     <span>Locations</span>
@@ -782,6 +1725,20 @@ export default function ChannelPartnerOnboardingPage() {
                       disabled={creating}
                     />
                     <small>A coupon reserved for this client.</small>
+                  </label>
+                  <label className="cp-field">
+                    <span>Manual discount (bps)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max="5000"
+                      step="1"
+                      value={form.manualDiscountBps}
+                      placeholder="0"
+                      onChange={(event) => updateField('manualDiscountBps', event.target.value)}
+                      disabled={creating}
+                    />
+                    <small>Extra sales discount in basis points: 1000 = 10%, maximum 5000 (50%). Needs approval before the link goes out.</small>
                   </label>
                 </div>
               </Panel>
@@ -1085,13 +2042,15 @@ export default function ChannelPartnerOnboardingPage() {
                 </div>
                 <p className="cp-form-note">
                   After creation, the WA HRMS team sends the payment link or starts the free trial.
-                  Follow the stage on the Track onboarding tab.
+                  Follow the stage on the Track onboarding tab or in the Onboardings list.
                 </p>
               </Panel>
             </aside>
           </form>
         )
-      ) : (
+      ) : null}
+
+      {mode === 'track' ? (
         <>
           <Panel
             title="Find an onboarding"
@@ -1103,7 +2062,7 @@ export default function ChannelPartnerOnboardingPage() {
                 <input
                   type="text"
                   value={trackId}
-                  placeholder="9b0e… (UUID from the create response)"
+                  placeholder="9b0e… (UUID from the create response or the list)"
                   onChange={(event) => setTrackId(event.target.value)}
                 />
               </label>
@@ -1164,7 +2123,7 @@ export default function ChannelPartnerOnboardingPage() {
             <Panel>
               <EmptyState
                 title="No onboarding loaded"
-                message="Enter an onboarding ID above, pick a recent one, or create a new onboarding."
+                message="Enter an onboarding ID above, pick a recent one, choose one from the Onboardings list, or create a new onboarding."
               />
             </Panel>
           ) : null}
@@ -1176,6 +2135,11 @@ export default function ChannelPartnerOnboardingPage() {
                 description={`Onboarding ${tracked.id}`}
                 actions={(
                   <div className="cp-inline">
+                    {canEdit ? (
+                      <button type="button" className="cp-btn cp-btn-secondary cp-btn-small" onClick={openEditModal}>
+                        <Pencil size={13} /> Edit
+                      </button>
+                    ) : null}
                     <button type="button" className="cp-btn cp-btn-secondary cp-btn-small" onClick={handleCopyId}>
                       <Copy size={13} /> {copiedId ? 'Copied' : 'Copy ID'}
                     </button>
@@ -1198,6 +2162,7 @@ export default function ChannelPartnerOnboardingPage() {
                   <span className="cp-muted">Payment</span>
                   <StatusBadge status={tracked.paymentStatus || 'none'} tone={paymentTone} />
                   {tracked.onHold ? <StatusBadge status="On hold" tone="red" /> : null}
+                  {tracked.source ? <span className="cp-raw-tag">{titleCase(tracked.source)}</span> : null}
                 </div>
                 {STAGE_HINTS[stage] ? <p className="cp-form-note">{STAGE_HINTS[stage]}</p> : null}
 
@@ -1235,6 +2200,39 @@ export default function ChannelPartnerOnboardingPage() {
                 </div>
               </Panel>
 
+              {actionNotice ? (
+                <div className="cp-alert cp-alert-success">
+                  <CheckCircle2 size={18} />
+                  <div><strong>Action completed</strong><p>{actionNotice}</p></div>
+                </div>
+              ) : null}
+              {actionError ? (
+                <div className="cp-alert cp-alert-error">
+                  <AlertCircle size={18} />
+                  <div><strong>Action failed</strong><p>{actionError}</p></div>
+                </div>
+              ) : null}
+              {actionResult !== null && actionResult !== undefined ? (
+                <Panel
+                  title={actionResultTitle || 'Latest action result'}
+                  description="Response returned by the WA HRMS Onboarding API."
+                  actions={(
+                    <button
+                      type="button"
+                      className="cp-btn cp-btn-secondary cp-btn-small"
+                      onClick={() => {
+                        setActionResult(null);
+                        setActionResultTitle('');
+                      }}
+                    >
+                      <X size={13} /> Dismiss
+                    </button>
+                  )}
+                >
+                  <JsonBlock value={actionResult} label="Action response" />
+                </Panel>
+              ) : null}
+
               <div className="cp-grid-2">
                 <Panel title="Client &amp; workspace" description="The customer record and the workspace created by WA HRMS.">
                   <DefinitionList items={[
@@ -1252,12 +2250,26 @@ export default function ChannelPartnerOnboardingPage() {
                     { label: 'Service type', value: titleCase(tracked.serviceType) },
                     { label: 'Billing cycle', value: titleCase(tracked.billingCycle) },
                     { label: 'Sales agent', value: valueOrDash(tracked.salesAgentName) },
+                    { label: 'Source', value: titleCase(tracked.source) },
                     {
                       label: 'Capture methods',
                       value: Array.isArray(tracked.captureMethods) && tracked.captureMethods.length
                         ? tracked.captureMethods.map((method) => titleCase(method)).join(', ')
                         : '—',
                     },
+                    {
+                      label: 'Add-ons',
+                      value: Array.isArray(tracked.addOns) && tracked.addOns.length
+                        ? tracked.addOns.map((code) => {
+                          const option = ADD_ON_OPTIONS.find((item) => item.value === code);
+                          const seats = tracked.addOnSeats && typeof tracked.addOnSeats === 'object'
+                            ? tracked.addOnSeats[code]
+                            : null;
+                          return `${option?.label || code}${seats ? ` (${seats} seats)` : ''}`;
+                        }).join(', ')
+                        : '—',
+                    },
+                    { label: 'Lead reference', value: valueOrDash(tracked.leadRef) },
                     { label: 'Organization', value: valueOrDash(organizationName) },
                     { label: 'Created', value: formatDateTime(tracked.createdAt) },
                     { label: 'Updated', value: formatDateTime(tracked.updatedAt) },
@@ -1280,11 +2292,22 @@ export default function ChannelPartnerOnboardingPage() {
                     { label: 'Invoice status', value: invoice.status ? titleCase(invoice.status) : '—' },
                     { label: 'Subtotal', value: formatMoney(tracked.subtotalPaise) },
                     { label: 'Discount', value: formatMoney(tracked.discountPaise) },
+                    {
+                      label: 'Manual discount',
+                      value: tracked.manualDiscountBps !== null && tracked.manualDiscountBps !== undefined
+                        ? formatBps(tracked.manualDiscountBps)
+                        : '—',
+                    },
                     { label: 'Taxable', value: formatMoney(invoice.subtotalPaise ?? tracked.subtotalPaise) },
                     { label: 'GST', value: formatMoney(invoice.taxPaise) },
                     { label: 'Invoice total', value: formatMoney(invoice.totalPaise ?? tracked.totalPaise) },
                     { label: 'Coupon', value: valueOrDash(tracked.couponCode) },
+                    { label: 'Trial started', value: formatDateTime(tracked.trialStartedAt) },
                     { label: 'Trial ends', value: formatDateTime(tracked.trialEndsAt) },
+                    { label: 'Form sent', value: formatDateTime(tracked.formSentAt) },
+                    { label: 'Form received', value: formatDateTime(tracked.formUploadedAt) },
+                    { label: 'Completed at', value: formatDateTime(tracked.completedAt) },
+                    { label: 'Cancelled at', value: formatDateTime(tracked.cancelledAt) },
                   ]} />
                   {approvalEntries.length ? (
                     <JsonBlock
@@ -1296,6 +2319,388 @@ export default function ChannelPartnerOnboardingPage() {
                   )}
                 </Panel>
               </div>
+
+              <div className="cp-grid-2">
+                <Panel
+                  title="Payment link actions"
+                  description="Preview who must approve a link and the price with GST, then send, resend, re-date or revoke the payment link."
+                >
+                  <div className="cp-action-block">
+                    <h3>Preview payment link</h3>
+                    <div className="cp-action-row">
+                      <label className="cp-field">
+                        <span>Validity days (optional)</span>
+                        <input
+                          type="number"
+                          min="1"
+                          max="90"
+                          step="1"
+                          value={previewDays}
+                          placeholder="Tenant default"
+                          onChange={(event) => setPreviewDays(event.target.value)}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="cp-btn cp-btn-secondary"
+                        onClick={handlePreviewLink}
+                        disabled={busy}
+                      >
+                        <FileText size={14} />
+                        {actionBusy === 'preview-link' ? 'Loading…' : 'Preview link'}
+                      </button>
+                    </div>
+                    <p className="cp-form-note">Preview is a read-only request and changes nothing.</p>
+                  </div>
+
+                  {canEdit ? (
+                    <>
+                      <div className="cp-action-block">
+                        <h3>Send payment link</h3>
+                        <div className="cp-form-grid">
+                          <label className="cp-field">
+                            <span>Validity days (optional)</span>
+                            <input
+                              type="number"
+                              min="1"
+                              max="90"
+                              step="1"
+                              value={sendDays}
+                              placeholder="Tenant default"
+                              onChange={(event) => setSendDays(event.target.value)}
+                              disabled={busy}
+                            />
+                          </label>
+                          <label className="cp-field">
+                            <span>Extra approver IDs (optional)</span>
+                            <input
+                              type="text"
+                              value={sendApprovers}
+                              placeholder="Comma-separated UUIDs"
+                              onChange={(event) => setSendApprovers(event.target.value)}
+                              disabled={busy}
+                            />
+                          </label>
+                          <label className="cp-field cp-span-2">
+                            <span>Note to approvers (optional)</span>
+                            <input
+                              type="text"
+                              value={sendNote}
+                              placeholder="Context for the approval"
+                              onChange={(event) => setSendNote(event.target.value)}
+                              disabled={busy}
+                            />
+                          </label>
+                        </div>
+                        <div className="cp-inline">
+                          <button
+                            type="button"
+                            className="cp-btn cp-btn-primary"
+                            onClick={handleSendLink}
+                            disabled={busy}
+                          >
+                            <Send size={14} />
+                            {actionBusy === 'send-link' ? 'Sending…' : 'Send link'}
+                          </button>
+                          <span className="cp-form-note">A discount or special price may return pending approval.</span>
+                        </div>
+                      </div>
+
+                      <div className="cp-action-block">
+                        <h3>Resend / re-date / revoke</h3>
+                        <div className="cp-action-row">
+                          <label className="cp-field">
+                            <span>Resend validity days</span>
+                            <input
+                              type="number"
+                              min="1"
+                              max="90"
+                              step="1"
+                              value={resendDays}
+                              placeholder="Default"
+                              onChange={(event) => setResendDays(event.target.value)}
+                              disabled={busy}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="cp-btn cp-btn-secondary"
+                            onClick={handleResendLink}
+                            disabled={busy}
+                          >
+                            <RotateCcw size={14} />
+                            {actionBusy === 'resend-link' ? 'Resending…' : 'Resend link'}
+                          </button>
+                        </div>
+                        <div className="cp-action-row">
+                          <label className="cp-field">
+                            <span>Link expiry days (0 = now)</span>
+                            <input
+                              type="number"
+                              min="0"
+                              max="90"
+                              step="1"
+                              value={linkExpiryDays}
+                              placeholder="3"
+                              onChange={(event) => setLinkExpiryDays(event.target.value)}
+                              disabled={busy}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="cp-btn cp-btn-secondary"
+                            onClick={handleLinkExpiry}
+                            disabled={busy}
+                          >
+                            <CalendarClock size={14} />
+                            {actionBusy === 'link-expiry' ? 'Updating…' : 'Update expiry'}
+                          </button>
+                        </div>
+                        <div>
+                          <button
+                            type="button"
+                            className="cp-btn cp-btn-danger cp-btn-small"
+                            onClick={handleRevokeLink}
+                            disabled={busy}
+                          >
+                            <Ban size={13} />
+                            {actionBusy === 'revoke-link' ? 'Revoking…' : 'Revoke payment link'}
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="cp-muted">You need edit permission to send, resend, re-date or revoke payment links.</p>
+                  )}
+                </Panel>
+
+                <div className="cp-stack">
+                  <Panel
+                    title="Free trial actions"
+                    description="Start the trial to create the workspace now, or extend a running trial with a reason."
+                  >
+                    {canEdit ? (
+                      <>
+                        <div className="cp-action-block">
+                          <div className="cp-inline">
+                            <button
+                              type="button"
+                              className="cp-btn cp-btn-primary"
+                              onClick={handleStartTrial}
+                              disabled={busy}
+                            >
+                              <Play size={14} />
+                              {actionBusy === 'start-trial' ? 'Starting…' : 'Start free trial'}
+                            </button>
+                            <span className="cp-form-note">Creates the workspace immediately.</span>
+                          </div>
+                        </div>
+                        <div className="cp-action-block">
+                          <h3>Extend trial</h3>
+                          <div className="cp-action-row">
+                            <label className="cp-field">
+                              <span>Days</span>
+                              <input
+                                type="number"
+                                min="1"
+                                max="365"
+                                step="1"
+                                value={extendDays}
+                                placeholder="7"
+                                onChange={(event) => setExtendDays(event.target.value)}
+                                disabled={busy}
+                              />
+                            </label>
+                            <label className="cp-field cp-grow">
+                              <span>Reason (required)</span>
+                              <input
+                                type="text"
+                                value={extendReason}
+                                placeholder="Customer requested time to collect documents"
+                                onChange={(event) => setExtendReason(event.target.value)}
+                                disabled={busy}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              className="cp-btn cp-btn-secondary"
+                              onClick={handleExtendTrial}
+                              disabled={busy}
+                            >
+                              <Clock size={14} />
+                              {actionBusy === 'extend-trial' ? 'Extending…' : 'Extend trial'}
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="cp-muted">You need edit permission to start or extend a trial.</p>
+                    )}
+                  </Panel>
+
+                  <Panel
+                    title="Hold &amp; cancellation"
+                    description="Pause the onboarding with a reason, release the hold, or cancel the onboarding."
+                  >
+                    {canEdit ? (
+                      <>
+                        <div className="cp-action-block">
+                          <div className="cp-current-state">
+                            <span className="cp-muted">Current hold state</span>
+                            <StatusBadge status={tracked.onHold ? 'On hold' : 'Not on hold'} tone={tracked.onHold ? 'red' : 'green'} />
+                          </div>
+                          <div className="cp-action-row">
+                            <label className="cp-field cp-grow">
+                              <span>Hold reason (optional)</span>
+                              <input
+                                type="text"
+                                value={holdReason}
+                                placeholder="Waiting for documents"
+                                onChange={(event) => setHoldReason(event.target.value)}
+                                disabled={busy}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              className={`cp-btn ${tracked.onHold ? 'cp-btn-secondary' : 'cp-btn-secondary'}`}
+                              onClick={handleToggleHold}
+                              disabled={busy}
+                            >
+                              <PauseCircle size={14} />
+                              {actionBusy === 'hold'
+                                ? 'Updating…'
+                                : tracked.onHold ? 'Take off hold' : 'Put on hold'}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="cp-action-block">
+                          <h3>Cancel onboarding</h3>
+                          <div className="cp-action-row">
+                            <label className="cp-field cp-grow">
+                              <span>Cancellation reason (optional)</span>
+                              <input
+                                type="text"
+                                value={cancelReason}
+                                placeholder="Duplicate request"
+                                onChange={(event) => setCancelReason(event.target.value)}
+                                disabled={busy}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              className="cp-btn cp-btn-danger"
+                              onClick={handleCancel}
+                              disabled={busy}
+                            >
+                              <Ban size={14} />
+                              {actionBusy === 'cancel' ? 'Cancelling…' : 'Cancel onboarding'}
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="cp-muted">You need edit permission to hold or cancel this onboarding.</p>
+                    )}
+                  </Panel>
+                </div>
+              </div>
+
+              <Panel
+                title="Timeline note"
+                description="Add a channel-tagged note to the WA HRMS onboarding timeline. The note is visible to the WA HRMS onboarding team."
+              >
+                {canEdit ? (
+                  <div className="cp-form-grid">
+                    <label className="cp-field">
+                      <span>Channel</span>
+                      <select
+                        value={noteChannel}
+                        onChange={(event) => setNoteChannel(event.target.value)}
+                        disabled={busy}
+                      >
+                        {NOTE_CHANNELS.map((channel) => (
+                          <option key={channel.value} value={channel.value}>{channel.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="cp-field cp-span-2">
+                      <span>Note</span>
+                      <textarea
+                        rows={2}
+                        value={noteText}
+                        maxLength={5000}
+                        placeholder="Called the customer; documents will be shared tomorrow."
+                        onChange={(event) => setNoteText(event.target.value)}
+                        disabled={busy}
+                      />
+                    </label>
+                    <div className="cp-span-2 cp-inline">
+                      <button
+                        type="button"
+                        className="cp-btn cp-btn-primary"
+                        onClick={handleAddNote}
+                        disabled={busy || !noteText.trim()}
+                      >
+                        <MessageSquare size={14} />
+                        {actionBusy === 'note' ? 'Adding…' : 'Add note'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="cp-muted">You need edit permission to add timeline notes.</p>
+                )}
+              </Panel>
+
+              <Panel
+                title="Handover &amp; provisioning"
+                description="Email the onboarding form, provision the workspace after payment, or complete the setup from the returned form."
+              >
+                {canEdit ? (
+                  <div className="cp-handover-grid">
+                    <div className="cp-action-block">
+                      <h3>Send onboarding form</h3>
+                      <p className="cp-form-note">E-mails the onboarding form to the client.</p>
+                      <button
+                        type="button"
+                        className="cp-btn cp-btn-secondary"
+                        onClick={handleSendForm}
+                        disabled={busy}
+                      >
+                        <Send size={14} />
+                        {actionBusy === 'send-form' ? 'Sending…' : 'Send form'}
+                      </button>
+                    </div>
+                    <div className="cp-action-block">
+                      <h3>Provision workspace</h3>
+                      <p className="cp-form-note">Creates the workspace and sends the welcome e-mail. Retry after payment.</p>
+                      <button
+                        type="button"
+                        className="cp-btn cp-btn-secondary"
+                        onClick={handleProvision}
+                        disabled={busy}
+                      >
+                        <Building2 size={14} />
+                        {actionBusy === 'provision' ? 'Provisioning…' : 'Provision'}
+                      </button>
+                    </div>
+                    <div className="cp-action-block">
+                      <h3>Complete onboarding</h3>
+                      <p className="cp-form-note">Finishes setup from the returned onboarding form.</p>
+                      <button
+                        type="button"
+                        className="cp-btn cp-btn-primary"
+                        onClick={handleComplete}
+                        disabled={busy}
+                      >
+                        <CheckCircle2 size={14} />
+                        {actionBusy === 'complete' ? 'Completing…' : 'Complete onboarding'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="cp-muted">You need edit permission for handover actions.</p>
+                )}
+              </Panel>
 
               <div className="cp-grid-2">
                 <Panel title="Timeline" description="The onboarding activity recorded by WA HRMS, newest events included as returned by the API.">
@@ -1381,7 +2786,328 @@ export default function ChannelPartnerOnboardingPage() {
             </>
           ) : null}
         </>
-      )}
+      ) : null}
+
+      <Modal
+        open={editOpen}
+        title="Edit onboarding"
+        subtitle={tracked?.id ? `PATCH /${tracked.id}` : 'Update the WA HRMS onboarding details or price.'}
+        onClose={() => {
+          if (!editSaving) setEditOpen(false);
+        }}
+        wide
+        footer={(
+          <>
+            <button
+              type="button"
+              className="cp-btn cp-btn-secondary"
+              onClick={() => setEditOpen(false)}
+              disabled={editSaving}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="onboarding-edit-form"
+              className="cp-btn cp-btn-primary"
+              disabled={editSaving || !editForm}
+            >
+              {editSaving ? 'Saving…' : 'Save changes'}
+            </button>
+          </>
+        )}
+      >
+        {editForm ? (
+          <form id="onboarding-edit-form" className="cp-stack" onSubmit={handleEditSubmit}>
+            {editError ? (
+              <div className="cp-alert cp-alert-error">
+                <AlertCircle size={16} />
+                <div><strong>Could not save onboarding</strong><p>{editError}</p></div>
+              </div>
+            ) : null}
+            <div className="cp-form-grid">
+              <label className="cp-field cp-span-2">
+                <span>Company name</span>
+                <input
+                  type="text"
+                  value={editForm.companyName}
+                  maxLength={200}
+                  onChange={(event) => updateEditField('companyName', event.target.value)}
+                  disabled={editSaving}
+                  required
+                />
+              </label>
+              <label className="cp-field">
+                <span>Contact name</span>
+                <input
+                  type="text"
+                  value={editForm.contactName}
+                  maxLength={200}
+                  onChange={(event) => updateEditField('contactName', event.target.value)}
+                  disabled={editSaving}
+                  required
+                />
+              </label>
+              <label className="cp-field">
+                <span>Contact e-mail</span>
+                <input
+                  type="email"
+                  value={editForm.contactEmail}
+                  onChange={(event) => updateEditField('contactEmail', event.target.value)}
+                  disabled={editSaving}
+                  required
+                />
+              </label>
+              <label className="cp-field">
+                <span>Contact phone</span>
+                <input
+                  type="tel"
+                  value={editForm.contactPhone}
+                  maxLength={20}
+                  onChange={(event) => updateEditField('contactPhone', event.target.value)}
+                  disabled={editSaving}
+                  required
+                />
+              </label>
+              <label className="cp-field">
+                <span>GSTIN (optional)</span>
+                <input
+                  type="text"
+                  value={editForm.gstin}
+                  maxLength={15}
+                  onChange={(event) => updateEditField('gstin', event.target.value.toUpperCase())}
+                  disabled={editSaving}
+                />
+              </label>
+              <label className="cp-field">
+                <span>Plan</span>
+                <select
+                  value={editForm.planId}
+                  onChange={(event) => updateEditField('planId', event.target.value)}
+                  disabled={editSaving}
+                  required
+                >
+                  {PLAN_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="cp-field">
+                <span>Service type</span>
+                <select
+                  value={editForm.serviceType}
+                  onChange={(event) => updateEditField('serviceType', event.target.value)}
+                  disabled={editSaving}
+                  required
+                >
+                  {SERVICE_TYPE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="cp-field">
+                <span>Billing cycle</span>
+                <select
+                  value={editForm.billingCycle}
+                  onChange={(event) => updateEditField('billingCycle', event.target.value)}
+                  disabled={editSaving}
+                  required
+                >
+                  {BILLING_CYCLE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="cp-field">
+                <span>Employees</span>
+                <input
+                  type="number"
+                  min="5"
+                  step="1"
+                  value={editForm.employeeCount}
+                  onChange={(event) => updateEditField('employeeCount', event.target.value)}
+                  disabled={editSaving}
+                  required
+                />
+              </label>
+              <label className="cp-field">
+                <span>Locations</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={editForm.locationCount}
+                  placeholder="0"
+                  onChange={(event) => updateEditField('locationCount', event.target.value)}
+                  disabled={editSaving}
+                />
+              </label>
+              <label className="cp-field">
+                <span>Trial days</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="365"
+                  step="1"
+                  value={editForm.trialDays}
+                  onChange={(event) => updateEditField('trialDays', event.target.value)}
+                  disabled={editSaving}
+                />
+              </label>
+              <label className="cp-field">
+                <span>Coupon code</span>
+                <input
+                  type="text"
+                  value={editForm.couponCode}
+                  onChange={(event) => updateEditField('couponCode', event.target.value)}
+                  disabled={editSaving}
+                />
+              </label>
+              <label className="cp-field">
+                <span>Manual discount (bps)</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="5000"
+                  step="1"
+                  value={editForm.manualDiscountBps}
+                  placeholder="0"
+                  onChange={(event) => updateEditField('manualDiscountBps', event.target.value)}
+                  disabled={editSaving}
+                />
+                <small>0–5000 basis points (0–50%).</small>
+              </label>
+              <label className="cp-field">
+                <span>Lead reference</span>
+                <input
+                  type="text"
+                  value={editForm.leadRef}
+                  onChange={(event) => updateEditField('leadRef', event.target.value)}
+                  disabled={editSaving}
+                />
+              </label>
+              <label className="cp-field cp-span-2">
+                <span>Workspace address</span>
+                <input
+                  type="text"
+                  value={editForm.requestedSubdomain}
+                  maxLength={30}
+                  onChange={(event) => updateEditField('requestedSubdomain', event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+                  disabled={editSaving}
+                  required
+                />
+                <small>Lowercase letters, numbers and hyphens, up to 30 characters.</small>
+              </label>
+              <label className="cp-field">
+                <span>Sales agent</span>
+                <input
+                  type="text"
+                  value={editForm.salesAgentName}
+                  maxLength={200}
+                  onChange={(event) => updateEditField('salesAgentName', event.target.value)}
+                  disabled={editSaving}
+                  required
+                />
+              </label>
+              <label className="cp-field cp-span-2">
+                <span>Address line 1</span>
+                <input
+                  type="text"
+                  value={editForm.addressLine1}
+                  maxLength={255}
+                  onChange={(event) => updateEditField('addressLine1', event.target.value)}
+                  disabled={editSaving}
+                />
+              </label>
+              <label className="cp-field cp-span-2">
+                <span>Address line 2</span>
+                <input
+                  type="text"
+                  value={editForm.addressLine2}
+                  maxLength={255}
+                  onChange={(event) => updateEditField('addressLine2', event.target.value)}
+                  disabled={editSaving}
+                />
+              </label>
+              <label className="cp-field">
+                <span>City</span>
+                <input
+                  type="text"
+                  value={editForm.city}
+                  maxLength={100}
+                  onChange={(event) => updateEditField('city', event.target.value)}
+                  disabled={editSaving}
+                />
+              </label>
+              <label className="cp-field">
+                <span>Pincode</span>
+                <input
+                  type="text"
+                  value={editForm.pincode}
+                  maxLength={10}
+                  onChange={(event) => updateEditField('pincode', event.target.value)}
+                  disabled={editSaving}
+                />
+              </label>
+              <label className="cp-field cp-span-2">
+                <span>State</span>
+                <select
+                  value={editForm.stateCode}
+                  onChange={(event) => handleEditStateChange(event.target.value)}
+                  disabled={editSaving}
+                >
+                  {INDIAN_STATES.map((state) => (
+                    <option key={state.code} value={state.code}>
+                      {state.name} ({state.code})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="cp-field cp-span-2">
+                <span>Add-ons</span>
+                <AddOnEditor
+                  addOns={editForm.addOns}
+                  addOnSeats={editForm.addOnSeats}
+                  onChangeAddOns={(next) => updateEditField('addOns', next)}
+                  onChangeAddOnSeats={(next) => updateEditField('addOnSeats', next)}
+                  disabled={editSaving}
+                />
+              </div>
+              {editForm.serviceType === 'atm' || editForm.serviceType === 'both' ? (
+                <div className="cp-field cp-span-2">
+                  <span>Attendance capture methods</span>
+                  <div className="cp-check-grid">
+                    {CAPTURE_METHOD_OPTIONS.map((option) => (
+                      <label className="cp-check" key={option.value}>
+                        <input
+                          type="checkbox"
+                          checked={Array.isArray(editForm.captureMethods) && editForm.captureMethods.includes(option.value)}
+                          onChange={() => toggleEditCaptureMethod(option.value)}
+                          disabled={editSaving}
+                        />
+                        {option.label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              <label className="cp-field cp-span-2">
+                <span>Internal notes</span>
+                <textarea
+                  rows={3}
+                  value={editForm.notes}
+                  maxLength={5000}
+                  onChange={(event) => updateEditField('notes', event.target.value)}
+                  disabled={editSaving}
+                />
+              </label>
+            </div>
+            <p className="cp-form-note">
+              Only changed fields are sent in the PATCH request. Changing the price withdraws a payment link that was already sent.
+            </p>
+          </form>
+        ) : null}
+      </Modal>
     </div>
   );
 }

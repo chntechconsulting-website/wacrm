@@ -76,6 +76,7 @@ from routers import (
     finance,
     support,
     channel_partners,
+    wahrms_onboarding,
     business_development,
     bd_document_sign,
     sales_lead,
@@ -334,6 +335,7 @@ from integrations.quotetask.router import router as quotetask_router
 from integrations.waquote.router import router as waquote_router
 from integrations.proforma.router import router as proforma_integration_router
 from integrations.wahrms_channel_partner.webhook import webhook_router as wahrms_webhook_router
+from integrations.wahrms_onboarding.webhook import webhook_router as wahrms_onboarding_webhook_router
 
 # Register Routers
 app.include_router(auth.router, prefix=settings.API_V1_STR)
@@ -380,10 +382,13 @@ app.include_router(quotetask_router, prefix=settings.API_V1_STR)
 app.include_router(waquote_router, prefix=settings.API_V1_STR)
 app.include_router(proforma_integration_router, prefix=settings.API_V1_STR)
 app.include_router(channel_partners.router, prefix=settings.API_V1_STR)
+app.include_router(wahrms_onboarding.router, prefix=settings.API_V1_STR)
 # WA HRMS calls this exact path. Also expose the /api alias so both the root
 # nginx proxy and the API proxy work without changing the configured URL.
 app.include_router(wahrms_webhook_router)
 app.include_router(wahrms_webhook_router, prefix=settings.API_V1_STR)
+app.include_router(wahrms_onboarding_webhook_router)
+app.include_router(wahrms_onboarding_webhook_router, prefix=settings.API_V1_STR)
 app.include_router(workflow.router, prefix=settings.API_V1_STR)
 app.include_router(finance.router, prefix=settings.API_V1_STR)
 app.include_router(finance.router, prefix="/api")
@@ -1785,6 +1790,19 @@ async def startup_db_client():
         print("WA HRMS Channel Partner sync scheduler launched.")
     except Exception as ex:
         print(f"Failed to start WA HRMS Channel Partner scheduler: {ex}")
+
+    # Launch WA HRMS Onboarding API recovery polling using GET /events nextAfter.
+    try:
+        import asyncio
+        from services.wahrms_onboarding_sync import start_wahrms_onboarding_scheduler
+        asyncio.create_task(
+            start_wahrms_onboarding_scheduler(
+                interval_seconds=settings.WAHRMS_ONBOARDING_POLL_INTERVAL_SECONDS
+            )
+        )
+        print("WA HRMS Onboarding event scheduler launched.")
+    except Exception as ex:
+        print(f"Failed to start WA HRMS Onboarding scheduler: {ex}")
 
     # Seed initial Admin, Manager, and Employee users if not existing
     db = SessionLocal()

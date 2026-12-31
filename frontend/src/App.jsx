@@ -98,6 +98,7 @@ const ChannelPartnerCommissionsPage = lazyPage(() => import('./pages/ChannelPart
 const ChannelPartnerPayoutsPage = lazyPage(() => import('./pages/ChannelPartners/PayoutsPage'));
 const ChannelPartnerEventsPage = lazyPage(() => import('./pages/ChannelPartners/EventsPage'));
 const ChannelPartnerSettingsPage = lazyPage(() => import('./pages/ChannelPartners/IntegrationSettingsPage'));
+const WahrmsOnboardingSettingsPage = lazyPage(() => import('./pages/ChannelPartners/WahrmsOnboardingSettingsPage'));
 
 // WORKFLOW Pages (Sales -> Finance -> Support)
 const FinanceQueuePage = lazyPage(() => import('./pages/Workflow/FinanceQueuePage'));
@@ -264,6 +265,9 @@ function App() {
               {/* CLIENT ONBOARDING Section Routes (independent module) */}
               <Route element={<ProtectedRoute requiredModule="channel_partners" />}>
                 <Route path="/onboarding" element={<ClientOnboardingPage />} />
+                <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
+                  <Route path="/onboarding/settings" element={<WahrmsOnboardingSettingsPage />} />
+                </Route>
                 <Route path="/channel-partners/onboarding" element={<Navigate to="/onboarding" replace />} />
               </Route>
 

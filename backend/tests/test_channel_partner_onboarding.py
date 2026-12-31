@@ -27,6 +27,7 @@ from integrations.wahrms_channel_partner.client import (
     ChannelPartnerClient,
 )
 from integrations.wahrms_channel_partner.config import EffectiveConfig
+from integrations.wahrms_onboarding.client import OnboardingAPIError
 from routers.channel_partners import (
     LinkPartnerClientRequest,
     OnboardingCreateRequest,
@@ -53,6 +54,9 @@ def make_config() -> EffectiveConfig:
 
 class FakeChannelPartnerConfig:
     configured = True
+    is_channel_partner_key = False
+    base_url = BASE_URL
+    api_key = API_KEY
 
 
 class OnboardingClientTests(unittest.TestCase):
@@ -190,9 +194,9 @@ class OnboardingRouterTests(unittest.TestCase):
 
         body = OnboardingQuoteRequest(planId="professional", billingCycle="yearly", employeeCount=120)
         with patch(
-            "routers.channel_partners.load_effective_config",
+            "routers.channel_partners.load_onboarding_effective_config",
             return_value=FakeChannelPartnerConfig(),
-        ), patch("routers.channel_partners.ChannelPartnerClient", FakeClient):
+        ), patch("routers.channel_partners.OnboardingClient", FakeClient):
             result = quote_channel_partner_onboarding(body=body, db=None, _=None)
 
         self.assertEqual(captured["payload"], {"planId": "professional", "billingCycle": "yearly", "employeeCount": 120})
@@ -239,10 +243,10 @@ class OnboardingRouterTests(unittest.TestCase):
             trialDays=0,
         )
         with patch(
-            "routers.channel_partners.load_effective_config",
+            "routers.channel_partners.load_onboarding_effective_config",
             return_value=FakeChannelPartnerConfig(),
         ), patch(
-            "routers.channel_partners.ChannelPartnerClient", FakeClient
+            "routers.channel_partners.OnboardingClient", FakeClient
         ), patch(
             "routers.channel_partners.log_audit",
             side_effect=lambda **kwargs: audit_calls.append(kwargs),
@@ -275,12 +279,12 @@ class OnboardingRouterTests(unittest.TestCase):
                 return False
 
             def get_onboarding(self, onboarding_id):
-                raise ChannelPartnerAPIError("No onboarding with that ID.", status_code=404)
+                raise OnboardingAPIError("No onboarding with that ID.", status_code=404)
 
         with patch(
-            "routers.channel_partners.load_effective_config",
+            "routers.channel_partners.load_onboarding_effective_config",
             return_value=FakeChannelPartnerConfig(),
-        ), patch("routers.channel_partners.ChannelPartnerClient", FakeClient):
+        ), patch("routers.channel_partners.OnboardingClient", FakeClient):
             with self.assertRaises(HTTPException) as ctx:
                 get_channel_partner_onboarding(
                     onboarding_id="00000000-0000-0000-0000-000000000000",
@@ -348,7 +352,7 @@ class OnboardingRouterTests(unittest.TestCase):
             api_key = ""
 
         with patch(
-            "routers.channel_partners.load_effective_config",
+            "routers.channel_partners.load_onboarding_effective_config",
             return_value=Unconfigured(),
         ):
             with self.assertRaises(HTTPException) as ctx:

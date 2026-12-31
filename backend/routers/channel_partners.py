@@ -46,6 +46,14 @@ from integrations.wahrms_channel_partner.normalizers import (
     first_present,
     ist_iso,
 )
+from integrations.wahrms_onboarding.client import (
+    OnboardingAPIError,
+    OnboardingClient,
+    OnboardingNotConfigured,
+)
+from integrations.wahrms_onboarding.config import (
+    load_effective_config as load_onboarding_effective_config,
+)
 from models.channel_partner import (
     ChannelPartner,
     ChannelPartnerApplication,
@@ -1356,6 +1364,7 @@ class OnboardingQuoteRequest(BaseModel):
     employeeCount: int
     serviceType: Optional[str] = None
     addOns: Optional[List[str]] = None
+    addOnSeats: Optional[Dict[str, int]] = None
     locationCount: Optional[int] = None
     couponCode: Optional[str] = None
     contactEmail: Optional[str] = None
@@ -1395,6 +1404,7 @@ class OnboardingCreateRequest(BaseModel):
     state: Optional[str] = None
     pincode: Optional[str] = None
     addOns: Optional[List[str]] = None
+    addOnSeats: Optional[Dict[str, int]] = None
     locationCount: Optional[int] = None
     trialDays: Optional[int] = None
     couponCode: Optional[str] = None
@@ -1402,7 +1412,9 @@ class OnboardingCreateRequest(BaseModel):
     leadRef: Optional[str] = None
 
 
-def _onboarding_http_error(exc: ChannelPartnerAPIError) -> HTTPException:
+def _onboarding_http_error(
+    exc: "OnboardingAPIError | ChannelPartnerAPIError",
+) -> HTTPException:
     """Translate an upstream onboarding error into a CRM response.
 
     Client-visible outcomes (400/404/409/422) keep their status and message.
@@ -1424,16 +1436,16 @@ def _onboarding_http_error(exc: ChannelPartnerAPIError) -> HTTPException:
         return HTTPException(
             status_code=502,
             detail=(
-                "WA HRMS rejected the Channel Partner API key. Update it in "
-                "the integration settings."
+                "WA HRMS rejected the Onboarding API key. Update the woa_... "
+                "API key in the integration settings."
             ),
         )
     if status == 403:
         return HTTPException(
             status_code=502,
             detail=(
-                "The WA HRMS API key lacks the onboarding scope, or its "
-                "creator lacks the channel_partners/onboarding permission."
+                "The WA HRMS Onboarding API key lacks the required scope, or "
+                "its creator lacks onboarding permission."
             ),
         )
     return HTTPException(
@@ -1443,6 +1455,16 @@ def _onboarding_http_error(exc: ChannelPartnerAPIError) -> HTTPException:
 
 
 def _onboarding_config(db: Session):
+    config = load_onboarding_effective_config(db)
+    if not config.configured:
+        raise HTTPException(
+            status_code=503,
+            detail="WA HRMS Onboarding API is not configured.",
+        )
+    return config
+
+
+def _channel_partner_config(db: Session):
     config = load_effective_config(db)
     if not config.configured:
         raise HTTPException(
@@ -1461,11 +1483,11 @@ def quote_channel_partner_onboarding(
     """Price a client before creating the onboarding. Changes nothing."""
     config = _onboarding_config(db)
     try:
-        with ChannelPartnerClient(config) as client:
+        with OnboardingClient(config) as client:
             payload = client.quote_onboarding(body.model_dump(exclude_none=True))
-    except ChannelPartnerNotConfigured:
+    except OnboardingNotConfigured:
         raise HTTPException(status_code=503, detail="Integration not configured.")
-    except ChannelPartnerAPIError as exc:
+    except OnboardingAPIError as exc:
         raise _onboarding_http_error(exc)
     return as_json(payload)
 
@@ -1480,11 +1502,11 @@ def create_channel_partner_onboarding(
     """Create a client's onboarding. The team continues on WA HRMS."""
     config = _onboarding_config(db)
     try:
-        with ChannelPartnerClient(config) as client:
+        with OnboardingClient(config) as client:
             payload = client.create_onboarding(body.model_dump(exclude_none=True))
-    except ChannelPartnerNotConfigured:
+    except OnboardingNotConfigured:
         raise HTTPException(status_code=503, detail="Integration not configured.")
-    except ChannelPartnerAPIError as exc:
+    except OnboardingAPIError as exc:
         raise _onboarding_http_error(exc)
 
     onboarding_id = first_present(payload, ["id"], default=None) if isinstance(
@@ -1512,11 +1534,11 @@ def get_channel_partner_onboarding(
     """One onboarding: stage, price, payment link state, trial, workspace."""
     config = _onboarding_config(db)
     try:
-        with ChannelPartnerClient(config) as client:
+        with OnboardingClient(config) as client:
             payload = client.get_onboarding(onboarding_id)
-    except ChannelPartnerNotConfigured:
+    except OnboardingNotConfigured:
         raise HTTPException(status_code=503, detail="Integration not configured.")
-    except ChannelPartnerAPIError as exc:
+    except OnboardingAPIError as exc:
         raise _onboarding_http_error(exc)
     return as_json(payload)
 
@@ -1548,7 +1570,7 @@ def link_channel_partner_client(
     exist; the client is assigned to the partner from the date the lead was
     registered (or now, when there is no lead).
     """
-    config = _onboarding_config(db)
+    config = _channel_partner_config(db)
     try:
         with ChannelPartnerClient(config) as client:
             payload = client.add_partner_client(partner_id, body.subscriptionOrderId)

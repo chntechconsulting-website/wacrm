@@ -989,6 +989,16 @@ const Sidebar = ({
                 isCollapsed={isCollapsed}
                 onClick={handleItemClick}
               />
+              {isAdmin && (
+                <SidebarItem
+                  to="/onboarding/settings"
+                  exactMatch={true}
+                  icon={SettingsIcon}
+                  label="Onboarding Settings"
+                  isCollapsed={isCollapsed}
+                  onClick={handleItemClick}
+                />
+              )}
             </SidebarSection>
           )}
 

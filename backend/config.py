@@ -297,6 +297,26 @@ class Settings(BaseSettings):
         os.getenv("WAHRMS_CHANNEL_PARTNER_POLL_INTERVAL_SECONDS", "300")
     )
 
+    # WA HRMS Onboarding API (standalone integration, server-to-server only).
+    # Uses an Onboarding API key (woa_...) created in Super Admin -> Onboarding
+    # -> API & webhooks. Channel partner keys (wak_...) are not accepted.
+    WAHRMS_ONBOARDING_BASE_URL: str = os.getenv(
+        "WAHRMS_ONBOARDING_BASE_URL",
+        "https://api.wahrms.com/api/v1/integrations/onboarding",
+    )
+    WAHRMS_ONBOARDING_API_KEY: str = os.getenv("WAHRMS_ONBOARDING_API_KEY", "")
+    WAHRMS_ONBOARDING_WEBHOOK_SECRET: str = os.getenv(
+        "WAHRMS_ONBOARDING_WEBHOOK_SECRET", ""
+    )
+    # Optional public URL used only for display in Integration Settings.
+    WAHRMS_ONBOARDING_WEBHOOK_URL: str = os.getenv(
+        "WAHRMS_ONBOARDING_WEBHOOK_URL", ""
+    )
+    # Event-log recovery polling interval (default 300; set 0 to disable).
+    WAHRMS_ONBOARDING_POLL_INTERVAL_SECONDS: int = int(
+        os.getenv("WAHRMS_ONBOARDING_POLL_INTERVAL_SECONDS", "300")
+    )
+
     UPLOAD_DIR: str = "uploads"
     # Public origin used to turn stored media paths such as
     # /uploads/recordings/... into absolute URLs for the web and mobile apps.
