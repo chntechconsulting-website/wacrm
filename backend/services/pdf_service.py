@@ -623,7 +623,7 @@ def _build_pdf_stream(data: dict, is_proforma: bool = False, doc_type: str = "qu
         [Paragraph("Tax Mode", style_meta_label), Paragraph("Intra-state (CGST + SGST)" if data["tax_mode"] == "intra" else "Inter-state (IGST)", style_meta_val)],
         [Paragraph("Reverse Charge", style_meta_label), Paragraph("No", style_meta_val)] if is_invoice else [Paragraph("Prepared By", style_meta_label), Paragraph(data["prepared_by"], style_meta_val)]
     ]
-    meta_table = Table(meta_table_data, colWidths=[28 * mm, 38 * mm])
+    meta_table = Table(meta_table_data, colWidths=[54 * mm, 38 * mm])
     meta_table.setStyle(TableStyle([
         ('ALIGN', (0, 0), (-1, -1), 'RIGHT'),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
