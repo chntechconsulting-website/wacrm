@@ -1060,5 +1060,106 @@ class WhatsAppAdLeadTests(unittest.TestCase):
         self.assertEqual(options.json()["statuses"], ["NEW LEAD"])
 
 
+    def test_listing_assignment_and_attribution_status_filters(self):
+        _, employee_id = self.create_user_and_employee(
+            "SALES_EXECUTIVE", "card.filter.exec", "Card Filter Executive"
+        )
+        db = self.Session()
+        try:
+            lead_specs = [
+                ("Card Resolved Assigned", "9100000001", employee_id, "RESOLVED", "campaign-card-a"),
+                ("Card Pending Unassigned", "9100000002", None, "PENDING", None),
+                ("Card Pending Assigned", "9100000003", employee_id, "PENDING", None),
+                ("Card Failed Unassigned", "9100000004", None, "FAILED", None),
+            ]
+            for index, (name, phone, assigned_to, resolution, campaign_id) in enumerate(
+                lead_specs, start=1
+            ):
+                lead = Lead(
+                    name=name,
+                    phone=phone,
+                    source="WHATSAPP_ADS",
+                    status="ASSIGNED" if assigned_to else "NEW LEAD",
+                    assigned_to=assigned_to,
+                    total_enquiries=1,
+                )
+                db.add(lead)
+                db.flush()
+                db.add(
+                    WhatsAppAdAttribution(
+                        lead_id=lead.id,
+                        phone=phone,
+                        contact_name=name,
+                        message_text=f"Card filter message {index}",
+                        source_id=f"ad-card-{index}",
+                        source_type="ad",
+                        ctwa_clid=f"card-click-{index}",
+                        campaign_id=campaign_id,
+                        campaign_name="Card Campaign" if campaign_id else None,
+                        ad_name=f"Ad Card {index}",
+                        resolution_status=resolution,
+                    )
+                )
+            db.commit()
+        finally:
+            db.close()
+
+        type(self).current_user = self.admin
+
+        unassigned = self.client.get(
+            "/api/whatsapp-ad-leads", params={"assignment_status": "unassigned"}
+        )
+        self.assertEqual(unassigned.status_code, 200, unassigned.text)
+        unassigned_body = unassigned.json()
+        self.assertEqual(unassigned_body["total"], 2)
+        self.assertEqual(
+            {item["customer_name"] for item in unassigned_body["items"]},
+            {"Card Pending Unassigned", "Card Failed Unassigned"},
+        )
+
+        assigned = self.client.get(
+            "/api/whatsapp-ad-leads", params={"assignment_status": "assigned"}
+        )
+        self.assertEqual(assigned.json()["total"], 2)
+        self.assertEqual(
+            {item["customer_name"] for item in assigned.json()["items"]},
+            {"Card Resolved Assigned", "Card Pending Assigned"},
+        )
+
+        resolved = self.client.get(
+            "/api/whatsapp-ad-leads", params={"attribution_status": "resolved"}
+        )
+        self.assertEqual(resolved.json()["total"], 1)
+        self.assertEqual(
+            resolved.json()["items"][0]["customer_name"], "Card Resolved Assigned"
+        )
+
+        pending = self.client.get(
+            "/api/whatsapp-ad-leads", params={"attribution_status": "pending"}
+        )
+        self.assertEqual(pending.json()["total"], 3)
+
+        combined = self.client.get(
+            "/api/whatsapp-ad-leads",
+            params={"assignment_status": "assigned", "attribution_status": "pending"},
+        )
+        self.assertEqual(combined.json()["total"], 1)
+        self.assertEqual(
+            combined.json()["items"][0]["customer_name"], "Card Pending Assigned"
+        )
+
+        exported = self.client.get(
+            "/api/whatsapp-ad-leads/export", params={"assignment_status": "unassigned"}
+        )
+        self.assertEqual(exported.status_code, 200, exported.text)
+        workbook = openpyxl.load_workbook(io.BytesIO(exported.content))
+        sheet = workbook.active
+        self.assertEqual(sheet.max_row, 3)
+        self.assertEqual(
+            {sheet.cell(row=2, column=2).value, sheet.cell(row=3, column=2).value},
+            {"Card Pending Unassigned", "Card Failed Unassigned"},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

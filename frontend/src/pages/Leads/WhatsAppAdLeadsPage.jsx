@@ -100,6 +100,8 @@ const WhatsAppAdLeadsPage = () => {
   const [campaign, setCampaign] = useState('ALL');
   const [employeeId, setEmployeeId] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [assignmentFilter, setAssignmentFilter] = useState('');
+  const [attributionFilter, setAttributionFilter] = useState('');
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(0);
@@ -136,8 +138,10 @@ const WhatsAppAdLeadsPage = () => {
     if (campaign && campaign !== 'ALL') params.campaign = campaign;
     if (employeeId) params.employee_id = employeeId;
     if (statusFilter && statusFilter !== 'ALL') params.status = statusFilter;
+    if (assignmentFilter) params.assignment_status = assignmentFilter;
+    if (attributionFilter) params.attribution_status = attributionFilter;
     return params;
-  }, [search, dateFrom, dateTo, campaign, employeeId, statusFilter]);
+  }, [search, dateFrom, dateTo, campaign, employeeId, statusFilter, assignmentFilter, attributionFilter]);
 
   const loadData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -194,12 +198,39 @@ const WhatsAppAdLeadsPage = () => {
     setCampaign('ALL');
     setEmployeeId('');
     setStatusFilter('ALL');
+    setAssignmentFilter('');
+    setAttributionFilter('');
     setPage(1);
   };
 
   const hasActiveFilters = Boolean(
-    search || dateFrom || dateTo || campaign !== 'ALL' || employeeId || statusFilter !== 'ALL'
+    search ||
+    dateFrom ||
+    dateTo ||
+    campaign !== 'ALL' ||
+    employeeId ||
+    statusFilter !== 'ALL' ||
+    assignmentFilter ||
+    attributionFilter
   );
+
+  const toggleAssignmentFilter = (value) => {
+    setAssignmentFilter((prev) => (prev === value ? '' : value));
+    setPage(1);
+  };
+
+  const toggleResolvedFilter = () => {
+    setAttributionFilter((prev) => (prev === 'resolved' ? '' : 'resolved'));
+    setPage(1);
+  };
+
+  const clearCardFilters = () => {
+    setAssignmentFilter('');
+    setAttributionFilter('');
+    setPage(1);
+  };
+
+  const totalCardActive = !assignmentFilter && !attributionFilter;
 
   const openDetails = async (record) => {
     setSelected(record);
@@ -410,34 +441,70 @@ const WhatsAppAdLeadsPage = () => {
       )}
 
       <div className="wa-ad-kpis">
-        <div className="wa-ad-kpi">
+        <button
+          type="button"
+          className={`wa-ad-kpi ${totalCardActive ? 'is-active' : ''}`}
+          onClick={clearCardFilters}
+          aria-pressed={totalCardActive}
+          title="Show all ad enquiries"
+        >
           <span className="wa-ad-kpi-icon is-purple"><MessageCircle size={20} /></span>
           <div>
             <span className="wa-ad-kpi-label">Total ad enquiries</span>
             <strong className="wa-ad-kpi-value">{summary.total ?? 0}</strong>
+            <span className="wa-ad-kpi-hint">
+              {totalCardActive ? 'Showing all' : 'Click to reset card filters'}
+            </span>
           </div>
-        </div>
-        <div className="wa-ad-kpi">
+        </button>
+        <button
+          type="button"
+          className={`wa-ad-kpi ${assignmentFilter === 'unassigned' ? 'is-active' : ''}`}
+          onClick={() => toggleAssignmentFilter('unassigned')}
+          aria-pressed={assignmentFilter === 'unassigned'}
+          title="Filter unassigned ad enquiries"
+        >
           <span className="wa-ad-kpi-icon is-amber"><Clock size={20} /></span>
           <div>
             <span className="wa-ad-kpi-label">Unassigned</span>
             <strong className="wa-ad-kpi-value">{summary.unassigned ?? 0}</strong>
+            <span className="wa-ad-kpi-hint">
+              {assignmentFilter === 'unassigned' ? 'Filter applied' : 'Click to filter'}
+            </span>
           </div>
-        </div>
-        <div className="wa-ad-kpi">
+        </button>
+        <button
+          type="button"
+          className={`wa-ad-kpi ${attributionFilter === 'resolved' ? 'is-active' : ''}`}
+          onClick={toggleResolvedFilter}
+          aria-pressed={attributionFilter === 'resolved'}
+          title="Filter enquiries with resolved campaign attribution"
+        >
           <span className="wa-ad-kpi-icon is-blue"><Target size={20} /></span>
           <div>
             <span className="wa-ad-kpi-label">Campaigns resolved</span>
             <strong className="wa-ad-kpi-value">{summary.campaigns ?? 0}</strong>
+            <span className="wa-ad-kpi-hint">
+              {attributionFilter === 'resolved' ? 'Filter applied' : 'Click to filter'}
+            </span>
           </div>
-        </div>
-        <div className="wa-ad-kpi">
+        </button>
+        <button
+          type="button"
+          className={`wa-ad-kpi ${assignmentFilter === 'assigned' ? 'is-active' : ''}`}
+          onClick={() => toggleAssignmentFilter('assigned')}
+          aria-pressed={assignmentFilter === 'assigned'}
+          title="Filter ad enquiries assigned to the team"
+        >
           <span className="wa-ad-kpi-icon is-teal"><UserCheck size={20} /></span>
           <div>
             <span className="wa-ad-kpi-label">Assigned to team</span>
             <strong className="wa-ad-kpi-value">{summary.assigned ?? 0}</strong>
+            <span className="wa-ad-kpi-hint">
+              {assignmentFilter === 'assigned' ? 'Filter applied' : 'Click to filter'}
+            </span>
           </div>
-        </div>
+        </button>
       </div>
 
       <div className="content-card wa-ad-table-card">
@@ -555,11 +622,19 @@ const WhatsAppAdLeadsPage = () => {
                   <td colSpan={8}>
                     <div className="wa-ad-empty">
                       <MessageCircle size={30} />
-                      <strong>No WhatsApp Ad leads yet</strong>
+                      <strong>
+                        {hasActiveFilters ? 'No ad leads match these filters' : 'No WhatsApp Ad leads yet'}
+                      </strong>
                       <span>
-                        Leads appear here automatically when a customer messages your WhatsApp
-                        Business number from a Meta Click-to-WhatsApp ad.
+                        {hasActiveFilters
+                          ? 'Try clearing one or more filters or selecting a different date range.'
+                          : 'Leads appear here automatically when a customer messages your WhatsApp Business number from a Meta Click-to-WhatsApp ad.'}
                       </span>
+                      {hasActiveFilters && (
+                        <button type="button" className="wa-ad-reset" onClick={resetFilters}>
+                          <RotateCcw size={14} /> Clear filters
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>

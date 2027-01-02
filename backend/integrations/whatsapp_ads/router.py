@@ -113,6 +113,8 @@ def _apply_filters(
     campaign: Optional[str] = None,
     employee_id: Optional[int] = None,
     status_filter: Optional[str] = None,
+    assignment_status: Optional[str] = None,
+    attribution_status: Optional[str] = None,
 ):
     if search:
         term = search.strip()
@@ -189,6 +191,27 @@ def _apply_filters(
             )
         else:
             query = query.filter(Lead.status.ilike(status_filter.strip()))
+
+    if assignment_status:
+        assignment_value = assignment_status.strip().upper()
+        if assignment_value in {"UNASSIGNED", "NONE", "NULL"}:
+            query = query.filter(Lead.assigned_to.is_(None))
+        elif assignment_value in {"ASSIGNED", "ASSIGNED_TO_TEAM"}:
+            query = query.filter(Lead.assigned_to.isnot(None))
+
+    if attribution_status:
+        attribution_value = attribution_status.strip().upper()
+        if attribution_value in {"RESOLVED", "RESOLVED_ONLY"}:
+            query = query.filter(
+                WhatsAppAdAttribution.resolution_status == "RESOLVED"
+            )
+        elif attribution_value in {"PENDING", "UNRESOLVED"}:
+            query = query.filter(
+                or_(
+                    WhatsAppAdAttribution.resolution_status.is_(None),
+                    WhatsAppAdAttribution.resolution_status.in_(["PENDING", "FAILED"]),
+                )
+            )
 
     return query
 
@@ -299,6 +322,8 @@ def list_whatsapp_ad_leads(
     campaign: Optional[str] = None,
     employee_id: Optional[int] = None,
     status_filter: Optional[str] = Query(None, alias="status"),
+    assignment_status: Optional[str] = None,
+    attribution_status: Optional[str] = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -313,6 +338,8 @@ def list_whatsapp_ad_leads(
         campaign=campaign,
         employee_id=employee_id,
         status_filter=status_filter,
+        assignment_status=assignment_status,
+        attribution_status=attribution_status,
     )
 
     total = query.count()
@@ -440,6 +467,8 @@ def export_whatsapp_ad_leads(
     campaign: Optional[str] = None,
     employee_id: Optional[int] = None,
     status_filter: Optional[str] = Query(None, alias="status"),
+    assignment_status: Optional[str] = None,
+    attribution_status: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission(MODULE, "export")),
 ):
@@ -452,6 +481,8 @@ def export_whatsapp_ad_leads(
         campaign=campaign,
         employee_id=employee_id,
         status_filter=status_filter,
+        assignment_status=assignment_status,
+        attribution_status=attribution_status,
     )
     rows = (
         _ordered(query)

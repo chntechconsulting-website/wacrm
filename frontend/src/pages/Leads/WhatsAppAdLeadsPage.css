@@ -93,11 +93,46 @@
   display: flex;
   align-items: center;
   gap: 14px;
+  width: 100%;
   padding: 17px 18px;
   border-radius: 12px;
   border: 1px solid var(--border-color);
   background: var(--bg-card);
   box-shadow: var(--shadow-sm);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease, background 0.15s ease;
+}
+
+.wa-ad-kpi:hover {
+  border-color: rgba(37, 99, 235, 0.45);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.1);
+  transform: translateY(-1px);
+}
+
+.wa-ad-kpi:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.wa-ad-kpi.is-active {
+  border-color: #2563eb;
+  background: linear-gradient(180deg, rgba(37, 99, 235, 0.06), transparent);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+
+.wa-ad-kpi-hint {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.wa-ad-kpi.is-active .wa-ad-kpi-hint {
+  color: #1d4ed8;
 }
 
 .wa-ad-kpi-icon {
@@ -436,6 +471,10 @@
 .wa-ad-empty span {
   max-width: 520px;
   line-height: 1.45;
+}
+
+.wa-ad-empty .wa-ad-reset {
+  margin-top: 6px;
 }
 
 .wa-ad-pagination {
