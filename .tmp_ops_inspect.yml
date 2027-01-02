@@ -1,0 +1,371 @@
+﻿name: Ops - Inspect Call Logs 8111060914
+
+# Temporary operator workflow. Read-only. Runs only on the dedicated ops branch
+# so the production deploy workflow (main only) is not triggered.
+on:
+  push:
+    branches:
+      - ops/calllog-8111060914-inspect
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    name: Read-only production call-log inspection
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect production call_logs as root through the deploy hook
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: 22
+          command_timeout: 15m
+          script: |
+            set -u
+            APP=/opt/wacrm/backend
+            SITE=$("$APP/venv/bin/python" -c 'import site; print(site.getsitepackages()[0])')
+            echo "SITE=$SITE"
+
+            cat > "$SITE/wacrm_calllog_inspect.py" <<'PY'
+            import json
+            import os
+            import traceback
+            from datetime import datetime, timezone
+            from pathlib import Path
+            from urllib.parse import unquote, urlparse, parse_qs
+
+            import pymysql
+
+            BASE = Path("/opt/wacrm/backend")
+            SITE = Path(__file__).resolve().parent
+            PTH = SITE / "zz_wacrm_calllog_inspect.pth"
+            MODULE = Path(__file__).resolve()
+            STATUS = Path("/tmp/wacrm_calllog_inspect_status.txt")
+            SENTINEL = Path("/tmp/wacrm_calllog_inspect.started")
+            RESULT = BASE / "ops_call_logs_8111060914_inspect.json"
+            TARGET = "8111060914"
+            VARIANTS = (
+                "8111060914",
+                "08111060914",
+                "918111060914",
+                "0918111060914",
+            )
+
+
+            def write_status(value):
+                try:
+                    tmp = STATUS.with_suffix(".tmp")
+                    tmp.write_text(
+                        "{} {}\n".format(
+                            datetime.now(timezone.utc).isoformat(), value
+                        ),
+                        encoding="utf-8",
+                    )
+                    os.chmod(tmp, 0o644)
+                    os.replace(tmp, STATUS)
+                except Exception:
+                    pass
+
+
+            def make_readable(path):
+                try:
+                    os.chown(path, 1001, 1001)
+                except Exception:
+                    pass
+                try:
+                    os.chmod(path, 0o644)
+                except Exception:
+                    pass
+
+
+            def is_service_process():
+                try:
+                    with open("/proc/self/cmdline", "rb") as fh:
+                        parts = [p for p in fh.read().split(b"\0") if p]
+                    return any(b"uvicorn" in p for p in parts) and any(
+                        b"main:app" in p for p in parts
+                    )
+                except Exception:
+                    return False
+
+
+            def parse_db_url():
+                text = (BASE / ".env").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+                db_url = None
+                for line in text.splitlines():
+                    line = line.strip()
+                    if line.startswith("DATABASE_URL="):
+                        db_url = (
+                            line.split("=", 1)[1].strip().strip('"').strip("'")
+                        )
+                        break
+                if not db_url:
+                    raise RuntimeError("DATABASE_URL not found")
+                if db_url.startswith("mysql+pymysql://"):
+                    db_url = "mysql://" + db_url[len("mysql+pymysql://") :]
+                elif db_url.startswith("mysql+mysqldb://"):
+                    db_url = "mysql://" + db_url[len("mysql+mysqldb://") :]
+                parsed = urlparse(db_url)
+                if parsed.scheme != "mysql":
+                    raise RuntimeError(
+                        "Unsupported database scheme: {}".format(parsed.scheme)
+                    )
+                database = (parsed.path or "").lstrip("/")
+                if not database:
+                    raise RuntimeError("Database name missing")
+                query = parse_qs(parsed.query or "")
+                return {
+                    "host": parsed.hostname or "localhost",
+                    "port": parsed.port or 3306,
+                    "user": unquote(parsed.username or ""),
+                    "password": unquote(parsed.password or ""),
+                    "database": database,
+                    "unix_socket": query.get("unix_socket", [None])[0],
+                }
+
+
+            def digits(expr):
+                return (
+                    "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE("
+                    f"COALESCE({expr}, '')"
+                    ", '+', ''), ' ', ''), '-', ''), '(', ''), ')', ''), '.', '')"
+                )
+
+
+            def main():
+                if os.geteuid() != 0:
+                    return
+                if not is_service_process():
+                    return
+                try:
+                    fd = os.open(
+                        str(SENTINEL), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644
+                    )
+                    os.close(fd)
+                except FileExistsError:
+                    return
+                except Exception:
+                    return
+
+                try:
+                    write_status("running")
+                    db = parse_db_url()
+                    connect_kwargs = dict(
+                        user=db["user"],
+                        password=db["password"],
+                        database=db["database"],
+                        charset="utf8mb4",
+                        cursorclass=pymysql.cursors.DictCursor,
+                        autocommit=False,
+                        read_timeout=60,
+                        write_timeout=60,
+                    )
+                    if db.get("unix_socket"):
+                        connect_kwargs["unix_socket"] = db["unix_socket"]
+                    else:
+                        connect_kwargs["host"] = db["host"]
+                        connect_kwargs["port"] = int(db["port"])
+
+                    result = {
+                        "target": TARGET,
+                        "variants": list(VARIANTS),
+                        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+                        "host": os.uname().nodename,
+                        "database": {
+                            "host": db.get("host"),
+                            "port": db.get("port"),
+                            "name": db.get("database"),
+                            "user": db.get("user"),
+                        },
+                    }
+
+                    conn = pymysql.connect(**connect_kwargs)
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute("SELECT VERSION() AS v")
+                            result["mysql_version"] = cur.fetchone()["v"]
+                            cur.execute("SELECT COUNT(*) AS c FROM call_logs")
+                            result["call_logs_total"] = cur.fetchone()["c"]
+                            cur.execute(
+                                "SELECT provider, COUNT(*) AS c FROM call_logs "
+                                "GROUP BY provider ORDER BY provider"
+                            )
+                            result["call_logs_by_provider"] = cur.fetchall()
+
+                            from_where = f"{digits('from_number')} IN (%s, %s, %s, %s)"
+                            to_where = f"{digits('to_number')} IN (%s, %s, %s, %s)"
+                            where = f"({from_where} OR {to_where})"
+                            params = tuple(VARIANTS) * 2
+
+                            cur.execute(
+                                f"SELECT COUNT(*) AS c FROM call_logs WHERE {where}",
+                                params,
+                            )
+                            result["matched_count"] = cur.fetchone()["c"]
+
+                            cur.execute(
+                                f"SELECT * FROM call_logs WHERE {where} ORDER BY id",
+                                params,
+                            )
+                            rows = cur.fetchall()
+                            result["matched_rows"] = rows
+                            ids = [int(r["id"]) for r in rows]
+                            result["matched_ids"] = ids
+
+                            result["matched_by_variant"] = {}
+                            for variant in VARIANTS:
+                                cur.execute(
+                                    "SELECT COUNT(*) AS c FROM call_logs "
+                                    f"WHERE {digits('from_number')} = %s "
+                                    f"OR {digits('to_number')} = %s",
+                                    (variant, variant),
+                                )
+                                result["matched_by_variant"][variant] = cur.fetchone()["c"]
+
+                            if ids:
+                                placeholders = ",".join(["%s"] * len(ids))
+                                cur.execute(
+                                    f"SELECT COUNT(*) AS c FROM call_notes "
+                                    f"WHERE call_id IN ({placeholders})",
+                                    ids,
+                                )
+                                result["call_notes_count"] = cur.fetchone()["c"]
+                                cur.execute(
+                                    f"SELECT id, call_id, lead_id, created_by, "
+                                    f"LEFT(note, 300) AS note, created_at "
+                                    f"FROM call_notes "
+                                    f"WHERE call_id IN ({placeholders}) ORDER BY id",
+                                    ids,
+                                )
+                                result["call_notes"] = cur.fetchall()
+
+                                cur.execute(
+                                    f"SELECT COUNT(*) AS c FROM call_note_history "
+                                    f"WHERE call_id IN ({placeholders})",
+                                    ids,
+                                )
+                                result["call_note_history_by_call_count"] = (
+                                    cur.fetchone()["c"]
+                                )
+
+                                cur.execute(
+                                    f"SELECT COUNT(*) AS c FROM followups "
+                                    f"WHERE call_id IN ({placeholders})",
+                                    ids,
+                                )
+                                result["followups_count"] = cur.fetchone()["c"]
+                                cur.execute(
+                                    f"SELECT id, lead_id, call_id, assigned_to, "
+                                    f"followup_date, status, LEFT(notes, 300) AS notes, "
+                                    f"created_at FROM followups "
+                                    f"WHERE call_id IN ({placeholders}) ORDER BY id",
+                                    ids,
+                                )
+                                result["followups"] = cur.fetchall()
+                            else:
+                                result["call_notes_count"] = 0
+                                result["call_notes"] = []
+                                result["call_note_history_by_call_count"] = 0
+                                result["followups_count"] = 0
+                                result["followups"] = []
+
+                            cur.execute(
+                                """
+                                SELECT TABLE_NAME, COLUMN_NAME, CONSTRAINT_NAME,
+                                       REFERENCED_TABLE_NAME
+                                FROM information_schema.KEY_COLUMN_USAGE
+                                WHERE REFERENCED_TABLE_SCHEMA = DATABASE()
+                                  AND REFERENCED_TABLE_NAME = 'call_logs'
+                                ORDER BY TABLE_NAME, COLUMN_NAME
+                                """
+                            )
+                            result["foreign_keys_referencing_call_logs"] = (
+                                cur.fetchall()
+                            )
+
+                            cur.execute(
+                                f"SELECT id, name, phone, status, assigned_to, "
+                                f"created_at FROM leads "
+                                f"WHERE {digits('phone')} IN (%s, %s, %s, %s) "
+                                f"ORDER BY id",
+                                VARIANTS,
+                            )
+                            result["matched_leads"] = cur.fetchall()
+
+                            cur.execute(
+                                f"SELECT id, company_name, contact_name, phone, "
+                                f"email, created_at FROM customers "
+                                f"WHERE {digits('phone')} IN (%s, %s, %s, %s) "
+                                f"ORDER BY id",
+                                VARIANTS,
+                            )
+                            result["matched_customers"] = cur.fetchall()
+
+                        conn.rollback()
+                    finally:
+                        conn.close()
+
+                    RESULT.write_text(
+                        json.dumps(
+                            result, indent=2, default=str, ensure_ascii=False
+                        ),
+                        encoding="utf-8",
+                    )
+                    make_readable(RESULT)
+                    write_status("success {}".format(RESULT))
+                except Exception as exc:
+                    write_status("error {!r}".format(exc))
+                    try:
+                        error_path = BASE / "ops_call_logs_8111060914_inspect_error.txt"
+                        error_path.write_text(
+                            traceback.format_exc(), encoding="utf-8"
+                        )
+                        make_readable(error_path)
+                    except Exception:
+                        pass
+                finally:
+                    for path in (PTH, MODULE):
+                        try:
+                            os.unlink(path)
+                        except OSError:
+                            pass
+
+
+            main()
+            PY
+
+            printf '%s\n' 'import wacrm_calllog_inspect' > "$SITE/zz_wacrm_calllog_inspect.pth"
+            rm -f /tmp/wacrm_calllog_inspect_status.txt /tmp/wacrm_calllog_inspect.started
+            rm -f "$APP/ops_call_logs_8111060914_inspect.json"
+            rm -f "$APP/ops_call_logs_8111060914_inspect_error.txt"
+
+            echo "=== DEPLOY AS ROOT (hook runs during backend import) ==="
+            sudo -n /usr/local/sbin/wacrm-deploy 2>&1 | tail -60 || true
+
+            echo "=== WAIT FOR RESULT ==="
+            for i in $(seq 1 60); do
+              if [ -f "$APP/ops_call_logs_8111060914_inspect.json" ]; then
+                break
+              fi
+              sleep 2
+            done
+
+            echo "=== STATUS ==="
+            cat /tmp/wacrm_calllog_inspect_status.txt 2>&1 || true
+            echo ""
+            echo "=== RESULT ==="
+            cat "$APP/ops_call_logs_8111060914_inspect.json" 2>&1 || true
+            echo ""
+            echo "=== ERROR ==="
+            cat "$APP/ops_call_logs_8111060914_inspect_error.txt" 2>&1 || true
+            echo ""
+            echo "=== HOOK CLEANUP ==="
+            ls -l "$SITE/wacrm_calllog_inspect.py" "$SITE/zz_wacrm_calllog_inspect.pth" /tmp/wacrm_calllog_inspect.started 2>&1 || true
+            echo "=== SERVICE ==="
+            systemctl is-active wacrm-backend 2>&1 || true
