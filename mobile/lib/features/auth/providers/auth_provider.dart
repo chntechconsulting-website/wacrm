@@ -17,6 +17,7 @@ class AuthProvider extends ChangeNotifier {
   AuthStatus _status = AuthStatus.uninitialized;
   String? _errorMessage;
   String? _twoFactorChallengeToken;
+  bool _loggingOut = false;
 
   UserModel? get currentUser => _currentUser;
   AuthStatus get status => _status;
@@ -29,9 +30,15 @@ class AuthProvider extends ChangeNotifier {
 
   AuthProvider({AuthRepository? repository})
       : _repository = repository ?? AuthRepository() {
-    // Register global unauthorized (401) listener
+    // Register global unauthorized (401) listener. Only an active, fully
+    // authenticated session should be signed out: startup (`/auth/me`), login
+    // and logout requests handle their own 401 responses, and reacting to a
+    // 401 while already unauthenticated/logging out caused an endless
+    // splash -> login flicker loop.
     ApiClient().onUnauthorized = () {
-      logout();
+      if (_status == AuthStatus.authenticated && !_loggingOut) {
+        logout();
+      }
     };
   }
 
@@ -179,20 +186,28 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    if (_loggingOut) return;
+    _loggingOut = true;
     _status = AuthStatus.loading;
     notifyListeners();
 
-    // Revoke this phone for remote calling while the session token is still
-    // valid, then clear the local session and Office SIM cache.
     try {
-      await MobileRemoteCallService.instance.handleLogout();
-    } catch (_) {}
-    await _repository.logout();
-    await OfficeSimService.clearLocalCache();
-    _currentUser = null;
-    _twoFactorChallengeToken = null;
-    _status = AuthStatus.unauthenticated;
-    notifyListeners();
+      // Revoke this phone for remote calling while the session token is still
+      // valid, then clear the local session and Office SIM cache.
+      try {
+        await MobileRemoteCallService.instance.handleLogout();
+      } catch (_) {}
+      await _repository.logout();
+      try {
+        await OfficeSimService.clearLocalCache();
+      } catch (_) {}
+    } finally {
+      _currentUser = null;
+      _twoFactorChallengeToken = null;
+      _status = AuthStatus.unauthenticated;
+      _loggingOut = false;
+      notifyListeners();
+    }
   }
 
   void updateServerUrl(String newUrl) {

@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/core/network/api_client.dart';
 import 'package:mobile/core/network/api_exceptions.dart';
 import 'package:mobile/features/auth/data/auth_repository.dart';
 import 'package:mobile/features/auth/models/auth_token_model.dart';
@@ -12,13 +15,16 @@ class _FakeAuthRepository extends AuthRepository {
     this.loginError,
     this.verifyResult,
     this.verifyError,
+    this.logoutGate,
   });
 
   final AuthTokenModel? loginResult;
   final Object? loginError;
   AuthTokenModel? verifyResult;
   Object? verifyError;
+  final Completer<void>? logoutGate;
   int verifyCalls = 0;
+  int logoutCalls = 0;
 
   @override
   Future<AuthTokenModel> login(String username, String password) async {
@@ -37,7 +43,12 @@ class _FakeAuthRepository extends AuthRepository {
   }
 
   @override
-  Future<void> logout() async {}
+  Future<void> logout() async {
+    logoutCalls++;
+    if (logoutGate != null) {
+      await logoutGate!.future;
+    }
+  }
 }
 
 UserModel _user() => UserModel(
@@ -156,5 +167,51 @@ void main() {
     expect(provider.twoFactorRequired, isTrue);
     expect(provider.errorMessage, contains('not valid'));
     expect(provider.status, AuthStatus.unauthenticated);
+  });
+
+  test('global 401 while signed out does not trigger logout or loading', () async {
+    final repo = _FakeAuthRepository();
+    final provider = AuthProvider(repository: repo);
+    await provider.initAuth();
+
+    final statuses = <AuthStatus>[];
+    provider.addListener(() => statuses.add(provider.status));
+
+    ApiClient().onUnauthorized!.call();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(repo.logoutCalls, 0);
+    expect(provider.status, AuthStatus.unauthenticated);
+    expect(statuses, isNot(contains(AuthStatus.loading)));
+  });
+
+  test('global 401 while authenticated logs out once and clears the session', () async {
+    final logoutGate = Completer<void>();
+    final repo = _FakeAuthRepository(
+      loginResult: AuthTokenModel(
+        accessToken: 'jwt-token',
+        tokenType: 'bearer',
+        user: _user(),
+      ),
+      logoutGate: logoutGate,
+    );
+    final provider = AuthProvider(repository: repo);
+    await provider.login('admin', 'password');
+    expect(provider.status, AuthStatus.authenticated);
+
+    // Parallel requests can each return 401; only one logout should run.
+    ApiClient().onUnauthorized!.call();
+    ApiClient().onUnauthorized!.call();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(repo.logoutCalls, 1);
+    expect(provider.status, AuthStatus.loading);
+
+    logoutGate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(repo.logoutCalls, 1);
+    expect(provider.status, AuthStatus.unauthenticated);
+    expect(provider.currentUser, isNull);
   });
 }

@@ -15,9 +15,14 @@ class ApiClient {
   factory ApiClient() => _instance;
   ApiClient._internal();
 
-  final http.Client _httpClient = http.Client();
+  http.Client _httpClient = http.Client();
   final Duration _timeout = const Duration(seconds: 25);
   OnUnauthorizedCallback? onUnauthorized;
+
+  /// Replaces the underlying HTTP client for tests. Pass null to restore.
+  void debugSetHttpClient(http.Client? client) {
+    _httpClient = client ?? http.Client();
+  }
 
   Future<Map<String, String>> _getHeaders({bool isMultipart = false}) async {
     final headers = <String, String>{'Accept': 'application/json'};
@@ -45,6 +50,10 @@ class ApiClient {
         requestUrl.contains('/auth/login') ||
         requestUrl.contains('/auth/token') ||
         requestUrl.contains('/auth/2fa/verify') ||
+        // The logout call itself may legitimately return 401 when the session
+        // is already expired or revoked. Letting it trigger the global
+        // unauthorized callback starts a recursive logout loop.
+        requestUrl.contains('/auth/logout') ||
         requestUrl.contains('/doocti/') ||
         requestUrl.contains('/ivr/') ||
         requestUrl.contains('/integrations/') ||

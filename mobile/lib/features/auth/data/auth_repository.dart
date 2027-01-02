@@ -59,9 +59,12 @@ class AuthRepository {
 
   Future<void> logout() async {
     try {
-      await _client.post(ApiEndpoints.logout);
+      final token = await TokenStorage.getToken();
+      if (token != null && token.isNotEmpty) {
+        await _client.post(ApiEndpoints.logout);
+      }
     } catch (_) {
-      // Ignore network errors on logout to ensure local session is cleared
+      // Ignore network/auth errors on logout to ensure local session is cleared
     } finally {
       await TokenStorage.clearSession();
     }
