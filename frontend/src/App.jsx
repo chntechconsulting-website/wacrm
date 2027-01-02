@@ -38,6 +38,7 @@ const WhatsAppAdLeadsPage = lazyPage(() => import('./pages/Leads/WhatsAppAdLeads
 const WebsiteLeadsPage = lazyPage(() => import('./pages/Leads/WebsiteLeadsPage'));
 const ManualLeadsPage = lazyPage(() => import('./pages/Leads/ManualLeadsPage'));
 const MyLeadsPage = lazyPage(() => import('./pages/Leads/MyLeadsPage'));
+const DailyAssignedLeadsPage = lazyPage(() => import('./pages/Leads/DailyAssignedLeadsPage'));
 
 // WEBSITE ENQUIRIES Pages
 const BrochureDownloadPeoplePage = lazyPage(() => import('./pages/WebsiteEnquiries/BrochureDownloadPeoplePage'));
@@ -188,6 +189,9 @@ function App() {
               <Route path="/leads/website" element={<WebsiteLeadsPage />} />
               <Route path="/leads/manual" element={<ManualLeadsPage />} />
               <Route path="/leads/my" element={<MyLeadsPage />} />
+              <Route element={<ProtectedRoute requiredModule="leads" />}>
+                <Route path="/leads/daily-assignments" element={<DailyAssignedLeadsPage />} />
+              </Route>
               <Route path="/customers" element={<ErrorBoundary><CustomersPage /></ErrorBoundary>} />
 
               {/* WEBSITE ENQUIRIES Section Routes */}

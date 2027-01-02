@@ -21,6 +21,7 @@ import {
   Star, 
   PhoneCall, 
   CalendarDays, 
+  CalendarClock,
   ClipboardList, 
   MessageCircle, 
   MessageSquare,
@@ -738,6 +739,14 @@ const Sidebar = ({
                 exactMatch={true}
                 icon={MessageCircle}
                 label="WhatsApp Ad Leads"
+                isCollapsed={isCollapsed}
+                onClick={handleItemClick}
+              />
+              <SidebarItem
+                to="/leads/daily-assignments"
+                exactMatch={true}
+                icon={CalendarClock}
+                label="Daily Assigned Leads"
                 isCollapsed={isCollapsed}
                 onClick={handleItemClick}
               />

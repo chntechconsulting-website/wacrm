@@ -10,12 +10,12 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from fastapi import APIRouter, Depends, Query, UploadFile, File, HTTPException, status
 from fastapi.responses import StreamingResponse, Response
-from sqlalchemy.orm import Session, selectinload
-from sqlalchemy import and_, or_, desc, asc, func, select, case, text
+from sqlalchemy.orm import Session, selectinload, aliased
+from sqlalchemy import and_, or_, desc, asc, func, select, case, text, false
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import DataError, IntegrityError
 from typing import List, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date, time, timezone
 
 logger = logging.getLogger("leads_router")
 
@@ -3489,6 +3489,601 @@ def get_lead_assignees(
         }
         for emp in get_assignable_sales_employees(current_user, db)
     ]
+
+
+# =========================================================================
+# DAILY LEAD ASSIGNMENTS (day-by-day assignment view)
+# =========================================================================
+
+IST_OFFSET = timedelta(hours=5, minutes=30)
+IST_TIMEZONE = timezone(IST_OFFSET, name="IST")
+DAILY_ASSIGNMENT_MAX_DAYS = 92
+DAILY_ASSIGNMENT_MAX_ROWS = 3000
+
+# These LeadAssignment flows store ``assigned_at`` as IST-naive.
+_IST_STORED_ASSIGNMENT_METHODS = {
+    "EXCEL_IMPORT",
+    "OUTBOUND_CALL",
+    "CALL_DISPOSITION",
+    "MANUAL_SUPPORT",
+    "TRIAL_SUPPORT_EXECUTIVE",
+}
+# Support-only assignment events are hidden from the daily Sales assignment
+# view unless Support assignments are explicitly requested.
+_SUPPORT_ASSIGNMENT_METHODS = {
+    "MANUAL_SUPPORT",
+    "TRIAL_SUPPORT",
+    "TRIAL_SUPPORT_EXECUTIVE",
+}
+# The trial Support Manager link is written with ``datetime.utcnow``.
+_UTC_STORED_ASSIGNMENT_METHODS = {"TRIAL_SUPPORT"}
+
+
+def _clean_optional_text(value):
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return cleaned or None
+    return None
+
+
+def _clean_optional_int(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value.strip())
+    return None
+
+
+def _parse_daily_assignment_date(value, field_label):
+    try:
+        return datetime.strptime(str(value).strip(), "%Y-%m-%d").date()
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid {field_label}. Expected YYYY-MM-DD.",
+        )
+
+
+def _normalize_assignment_ist(assigned_at, method, lead_created_at=None):
+    """Return the assignment timestamp as an IST-naive datetime.
+
+    The CRM has two historical storage conventions for ``assigned_at``:
+    creation-time, import and telephony rows are IST-naive, while manual and
+    automatic assignment events use ``datetime.utcnow``. Normalising here keeps
+    day grouping correct around midnight IST.
+    """
+    if assigned_at is None:
+        return None
+    method_upper = (method or "").strip().upper()
+    if method_upper in ("ASSIGNED", ""):
+        # Snapshot fallback sourced from Lead.assigned_at (legacy IST-naive).
+        return assigned_at
+    if method_upper in _IST_STORED_ASSIGNMENT_METHODS:
+        return assigned_at
+    if method_upper in _UTC_STORED_ASSIGNMENT_METHODS:
+        return assigned_at + IST_OFFSET
+    # MANUAL / AUTOMATIC / other event methods. An assignment recorded in the
+    # same transaction as lead creation follows the IST-naive Lead.created_at
+    # clock; later assignment events (assign endpoints, auto-assignment) use UTC.
+    if lead_created_at is not None:
+        try:
+            if abs((assigned_at - lead_created_at).total_seconds()) <= 120:
+                return assigned_at
+        except Exception:
+            pass
+    return assigned_at + IST_OFFSET
+
+
+def _daily_assignment_method_expression():
+    return func.upper(func.coalesce(LeadAssignment.assignment_method, "MANUAL"))
+
+
+def _apply_daily_assignment_search_filter(query, search_text):
+    clean = (search_text or "").strip()
+    if not clean:
+        return query
+    search_fmt = f"%{clean}%"
+    conditions = [
+        Lead.name.ilike(search_fmt),
+        Lead.first_name.ilike(search_fmt),
+        Lead.last_name.ilike(search_fmt),
+        Lead.phone.ilike(search_fmt),
+        Lead.whatsapp_number.ilike(search_fmt),
+        Lead.email.ilike(search_fmt),
+        Lead.company.ilike(search_fmt),
+    ]
+    digits_only = "".join(ch for ch in clean if ch.isdigit())
+    if len(digits_only) >= 4:
+        phone_fmt = f"%{digits_only[-10:]}%"
+        conditions.append(sql_strip_phone(Lead.phone).ilike(phone_fmt))
+        conditions.append(sql_strip_phone(Lead.whatsapp_number).ilike(phone_fmt))
+    return query.filter(or_(*conditions))
+
+
+def _apply_daily_assignment_source_filter(query, source_value):
+    source_clean = (source_value or "").strip()
+    if not source_clean or source_clean.upper() == "ALL":
+        return query
+    src_upper = source_clean.upper()
+    if src_upper in ["META", "META ADS", "META_ADS"]:
+        return query.filter(or_(Lead.source == "META", Lead.source == "Meta Ads", Lead.source == "Meta"))
+    if src_upper in ["WEBSITE", "WEB"]:
+        return query.filter(or_(Lead.source == "WEBSITE", Lead.source == "Website"))
+    if src_upper in ["MANUAL"]:
+        return query.filter(or_(Lead.source == "MANUAL", Lead.source == "Manual"))
+    if src_upper in ["EXCEL", "IMPORT"]:
+        return query.filter(or_(Lead.source == "EXCEL", Lead.source == "Excel"))
+    if src_upper in ["CHANNEL_PARTNER", "CHANNEL PARTNER", "CHANNELPARTNER", "CHANNEL-PARTNER"]:
+        return query.filter(or_(
+            Lead.source == "CHANNEL_PARTNER",
+            Lead.source == "Channel Partner",
+            Lead.source == "ChannelPartner",
+        ))
+    return query.filter(Lead.source.ilike(source_clean))
+
+
+def _apply_daily_assignment_scope(
+    query, current_user, db, bd_only, assignee_column, assigned_to_filter
+):
+    """Apply the same lead visibility rules as the All Leads list.
+
+    ``assignee_column`` is either ``LeadAssignment.assigned_to`` (assignment
+    events) or ``Lead.assigned_to`` (legacy snapshot fallback).
+    """
+    norm_role = normalize_role(current_user.role)
+    if norm_role in [ROLE_SUPPORT_MANAGER, ROLE_SUPPORT_EXECUTIVE]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Support team cannot access Sales lead assignments.",
+        )
+    if not user_has_permission(current_user, "leads", "view", db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: You do not have permission to view leads.",
+        )
+
+    query = apply_lead_department_scope(query, current_user, db, bd_only=bool(bd_only))
+    allowed_ids = None
+
+    sales_role = resolve_sales_hierarchy_role(current_user, db=db)
+    if sales_role is not None:
+        allowed_ids = set(get_sales_hierarchy_team_employee_ids(current_user, db) or [])
+        if not allowed_ids:
+            return query.filter(false())
+    else:
+        scope = get_user_view_scope(current_user, "leads", db)
+        if scope == "none":
+            return query.filter(false())
+        if scope == "own":
+            current_emp = get_employee_for_user(current_user, db)
+            if not current_emp:
+                return query.filter(false())
+            allowed_ids = {current_emp.id}
+        elif scope == "team":
+            allowed_ids = set(get_team_employee_ids_from_user(current_user, db) or [])
+            if not allowed_ids:
+                return query.filter(false())
+
+    if allowed_ids is not None:
+        query = query.filter(assignee_column.in_(allowed_ids))
+    if assigned_to_filter is not None:
+        if allowed_ids is not None and assigned_to_filter not in allowed_ids:
+            return query.filter(false())
+        query = query.filter(assignee_column == assigned_to_filter)
+    return query
+
+
+@router.get("/assignments/daily")
+def get_daily_lead_assignments(
+    date_filter: Optional[str] = Query(None, description="Exact IST date (YYYY-MM-DD)"),
+    start_date: Optional[str] = Query(None, description="Range start date (YYYY-MM-DD, IST)"),
+    end_date: Optional[str] = Query(None, description="Range end date (YYYY-MM-DD, IST)"),
+    assigned_to: Optional[int] = Query(None, description="Filter by assigned employee ID"),
+    assigned_by: Optional[int] = Query(None, description="Filter by assigner employee ID"),
+    source: Optional[str] = Query(None, description="Filter by lead source"),
+    search: Optional[str] = Query(None, description="Search lead name, phone, email or company"),
+    method: Optional[str] = Query(None, description="Filter by assignment method"),
+    include_support: Optional[bool] = Query(False, description="Include Support assignment events"),
+    bd_only: Optional[bool] = Query(False, description="Restrict to Business Development leads"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Day-by-day lead assignment view.
+
+    Returns lead assignment events (manual, bulk, auto, import, telephony and
+    legacy leads without a history row) grouped by IST calendar day, together
+    with daily totals and per-employee summaries. All results respect the same
+    role/department scoping as the All Leads list.
+    """
+    date_filter = _clean_optional_text(date_filter)
+    start_date = _clean_optional_text(start_date)
+    end_date = _clean_optional_text(end_date)
+    source = _clean_optional_text(source)
+    search = _clean_optional_text(search)
+    method = _clean_optional_text(method)
+    assigned_to = _clean_optional_int(assigned_to)
+    assigned_by = _clean_optional_int(assigned_by)
+    include_support = _query_bool(include_support)
+    bd_only = _query_bool(bd_only)
+
+    today_ist = get_ist_now().date()
+    if date_filter:
+        exact_date = _parse_daily_assignment_date(date_filter, "date")
+        range_start = exact_date
+        range_end = exact_date
+    else:
+        parsed_start = (
+            _parse_daily_assignment_date(start_date, "start_date")
+            if start_date else None
+        )
+        parsed_end = (
+            _parse_daily_assignment_date(end_date, "end_date")
+            if end_date else None
+        )
+        if parsed_end is not None:
+            range_end = parsed_end
+        elif parsed_start is not None and parsed_start > today_ist:
+            range_end = parsed_start
+        else:
+            range_end = today_ist
+        range_start = (
+            parsed_start
+            if parsed_start is not None
+            else range_end - timedelta(days=6)
+        )
+
+    if range_start > range_end:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="start_date cannot be after end_date.",
+        )
+    range_days = (range_end - range_start).days + 1
+    if range_days > DAILY_ASSIGNMENT_MAX_DAYS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Date range cannot exceed {DAILY_ASSIGNMENT_MAX_DAYS} days. "
+                "Please narrow the date range."
+            ),
+        )
+
+    range_start_dt = datetime.combine(range_start, time.min)
+    range_end_dt = datetime.combine(range_end, time.max)
+    # Event timestamps may be stored up to IST_OFFSET behind IST.
+    stored_window_start = range_start_dt - IST_OFFSET
+
+    method_filter = method.upper() if method else None
+    if method_filter in ("ALL", "ANY"):
+        method_filter = None
+    events_allowed = method_filter != "ASSIGNED"
+    fallback_allowed = method_filter is None or method_filter == "ASSIGNED"
+
+    assignee_alias = aliased(Employee)
+    assigner_alias = aliased(Employee)
+
+    event_rows = []
+    if events_allowed:
+        event_query = (
+            db.query(
+                LeadAssignment.id.label("assignment_id"),
+                LeadAssignment.lead_id.label("lead_id"),
+                LeadAssignment.assigned_to.label("assigned_to"),
+                LeadAssignment.assigned_by.label("assigned_by"),
+                LeadAssignment.assigned_at.label("assigned_at"),
+                LeadAssignment.assignment_method.label("assignment_method"),
+                LeadAssignment.notes.label("notes"),
+                Lead.name.label("lead_name"),
+                Lead.first_name.label("first_name"),
+                Lead.last_name.label("last_name"),
+                Lead.phone.label("phone"),
+                Lead.email.label("email"),
+                Lead.company.label("company"),
+                Lead.source.label("lead_source"),
+                Lead.status.label("lead_status"),
+                Lead.created_at.label("lead_created_at"),
+                assignee_alias.name.label("assigned_to_name"),
+                assigner_alias.name.label("assigned_by_name"),
+            )
+            .join(Lead, Lead.id == LeadAssignment.lead_id)
+            .outerjoin(assignee_alias, assignee_alias.id == LeadAssignment.assigned_to)
+            .outerjoin(assigner_alias, assigner_alias.id == LeadAssignment.assigned_by)
+        )
+        event_query = _apply_daily_assignment_scope(
+            event_query, current_user, db, bd_only,
+            LeadAssignment.assigned_to, assigned_to,
+        )
+        if assigned_by is not None:
+            event_query = event_query.filter(LeadAssignment.assigned_by == assigned_by)
+        if search:
+            event_query = _apply_daily_assignment_search_filter(event_query, search)
+        if source:
+            event_query = _apply_daily_assignment_source_filter(event_query, source)
+        if method_filter:
+            event_query = event_query.filter(
+                _daily_assignment_method_expression() == method_filter
+            )
+        elif not include_support:
+            event_query = event_query.filter(
+                ~_daily_assignment_method_expression().in_(
+                    sorted(_SUPPORT_ASSIGNMENT_METHODS)
+                )
+            )
+        event_query = event_query.filter(
+            LeadAssignment.assigned_at.isnot(None),
+            LeadAssignment.assigned_at >= stored_window_start,
+            LeadAssignment.assigned_at <= range_end_dt,
+        )
+        event_rows = (
+            event_query
+            .order_by(desc(LeadAssignment.assigned_at), desc(LeadAssignment.id))
+            .limit(DAILY_ASSIGNMENT_MAX_ROWS + 1)
+            .all()
+        )
+
+    # Legacy/untracked snapshot fallback: leads whose current owner has no
+    # LeadAssignment history row at all. This keeps older assigned leads
+    # visible in the day-wise view without duplicating recorded events.
+    fallback_rows = []
+    if fallback_allowed:
+        history_exists = (
+            db.query(LeadAssignment.id)
+            .filter(
+                LeadAssignment.lead_id == Lead.id,
+                LeadAssignment.assigned_to == Lead.assigned_to,
+            )
+            .exists()
+        )
+        fallback_query = (
+            db.query(
+                Lead.id.label("lead_id"),
+                Lead.assigned_to.label("assigned_to"),
+                Lead.assigned_by.label("assigned_by"),
+                Lead.assigned_at.label("assigned_at"),
+                Lead.name.label("lead_name"),
+                Lead.first_name.label("first_name"),
+                Lead.last_name.label("last_name"),
+                Lead.phone.label("phone"),
+                Lead.email.label("email"),
+                Lead.company.label("company"),
+                Lead.source.label("lead_source"),
+                Lead.status.label("lead_status"),
+                assignee_alias.name.label("assigned_to_name"),
+                assigner_alias.name.label("assigned_by_name"),
+            )
+            .outerjoin(assignee_alias, assignee_alias.id == Lead.assigned_to)
+            .outerjoin(assigner_alias, assigner_alias.id == Lead.assigned_by)
+            .filter(
+                Lead.assigned_at.isnot(None),
+                Lead.assigned_to.isnot(None),
+                Lead.assigned_at >= range_start_dt,
+                Lead.assigned_at <= range_end_dt,
+                ~history_exists,
+            )
+        )
+        fallback_query = _apply_daily_assignment_scope(
+            fallback_query, current_user, db, bd_only,
+            Lead.assigned_to, assigned_to,
+        )
+        if assigned_by is not None:
+            fallback_query = fallback_query.filter(Lead.assigned_by == assigned_by)
+        if search:
+            fallback_query = _apply_daily_assignment_search_filter(fallback_query, search)
+        if source:
+            fallback_query = _apply_daily_assignment_source_filter(fallback_query, source)
+        fallback_rows = (
+            fallback_query
+            .order_by(desc(Lead.assigned_at), desc(Lead.id))
+            .limit(DAILY_ASSIGNMENT_MAX_ROWS + 1)
+            .all()
+        )
+
+    items = []
+
+    def _display_lead_name(row, lead_id):
+        composed = " ".join(
+            part for part in (getattr(row, "first_name", None), getattr(row, "last_name", None)) if part
+        ).strip()
+        return (row.lead_name or composed or "").strip() or f"Lead #{lead_id}"
+
+    def _assigned_by_name(row):
+        if row.assigned_by is None:
+            return "System (Automatic)"
+        return row.assigned_by_name or f"Employee #{row.assigned_by}"
+
+    for row in event_rows:
+        method_value = (row.assignment_method or "MANUAL").strip().upper()
+        ist_dt = _normalize_assignment_ist(
+            row.assigned_at, method_value, row.lead_created_at
+        )
+        if ist_dt is None:
+            continue
+        if ist_dt.date() < range_start or ist_dt.date() > range_end:
+            continue
+        items.append({
+            "id": f"a-{row.assignment_id}",
+            "assignment_id": row.assignment_id,
+            "lead_id": row.lead_id,
+            "lead_number": None,
+            "lead_name": _display_lead_name(row, row.lead_id),
+            "phone": row.phone,
+            "email": row.email,
+            "company": row.company,
+            "source": row.lead_source,
+            "lead_status": row.lead_status,
+            "assigned_to": row.assigned_to,
+            "assigned_to_name": row.assigned_to_name or f"Employee #{row.assigned_to}",
+            "assigned_by": row.assigned_by,
+            "assigned_by_name": _assigned_by_name(row),
+            "assigned_at": None,
+            "assignment_method": method_value,
+            "notes": row.notes,
+            "_ist_dt": ist_dt,
+        })
+
+    for row in fallback_rows:
+        ist_dt = row.assigned_at
+        if ist_dt is None:
+            continue
+        if ist_dt.date() < range_start or ist_dt.date() > range_end:
+            continue
+        items.append({
+            "id": f"l-{row.lead_id}",
+            "assignment_id": None,
+            "lead_id": row.lead_id,
+            "lead_number": None,
+            "lead_name": _display_lead_name(row, row.lead_id),
+            "phone": row.phone,
+            "email": row.email,
+            "company": row.company,
+            "source": row.lead_source,
+            "lead_status": row.lead_status,
+            "assigned_to": row.assigned_to,
+            "assigned_to_name": row.assigned_to_name or f"Employee #{row.assigned_to}",
+            "assigned_by": row.assigned_by,
+            "assigned_by_name": _assigned_by_name(row),
+            "assigned_at": None,
+            "assignment_method": "ASSIGNED",
+            "notes": None,
+            "_ist_dt": ist_dt,
+        })
+
+    items.sort(
+        key=lambda item: (
+            item["_ist_dt"],
+            item["assignment_id"] or 0,
+            item["lead_id"],
+        ),
+        reverse=True,
+    )
+    truncated = len(items) > DAILY_ASSIGNMENT_MAX_ROWS
+    if truncated:
+        items = items[:DAILY_ASSIGNMENT_MAX_ROWS]
+
+    lead_numbers = get_lead_numbers(db, {item["lead_id"] for item in items})
+
+    days_map = {}
+    employee_map = {}
+    method_counts = {}
+    unique_lead_ids = set()
+    today_count = 0
+
+    for item in items:
+        ist_dt = item.pop("_ist_dt")
+        item["lead_number"] = lead_numbers.get(item["lead_id"])
+        item["assigned_at"] = ist_dt.replace(tzinfo=IST_TIMEZONE).isoformat()
+        day_key = ist_dt.date().isoformat()
+        item_date = ist_dt.date()
+
+        day = days_map.get(day_key)
+        if day is None:
+            day = {
+                "date": day_key,
+                "weekday": item_date.strftime("%A"),
+                "is_today": item_date == today_ist,
+                "total": 0,
+                "unique_leads": 0,
+                "_lead_ids": set(),
+                "_employee_counts": {},
+                "assignments": [],
+            }
+            days_map[day_key] = day
+        day["assignments"].append(item)
+        day["total"] += 1
+        day["_lead_ids"].add(item["lead_id"])
+        day_emp = day["_employee_counts"].setdefault(
+            item["assigned_to"],
+            {
+                "employee_id": item["assigned_to"],
+                "name": item["assigned_to_name"],
+                "count": 0,
+            },
+        )
+        day_emp["count"] += 1
+
+        emp = employee_map.setdefault(
+            item["assigned_to"],
+            {
+                "employee_id": item["assigned_to"],
+                "name": item["assigned_to_name"],
+                "total": 0,
+                "unique_leads": set(),
+                "active_days": set(),
+                "today_count": 0,
+            },
+        )
+        emp["total"] += 1
+        emp["unique_leads"].add(item["lead_id"])
+        emp["active_days"].add(day_key)
+        if item_date == today_ist:
+            emp["today_count"] += 1
+            today_count += 1
+
+        method_counts[item["assignment_method"]] = (
+            method_counts.get(item["assignment_method"], 0) + 1
+        )
+        unique_lead_ids.add(item["lead_id"])
+
+    days = []
+    for day_key in sorted(days_map.keys(), reverse=True):
+        day = days_map.pop(day_key)
+        day["unique_leads"] = len(day.pop("_lead_ids"))
+        day_emp_counts = day.pop("_employee_counts")
+        day["employee_counts"] = sorted(
+            day_emp_counts.values(),
+            key=lambda entry: (-entry["count"], entry["name"] or ""),
+        )
+        days.append(day)
+
+    employee_summary = []
+    for entry in employee_map.values():
+        employee_summary.append({
+            "employee_id": entry["employee_id"],
+            "name": entry["name"],
+            "total": entry["total"],
+            "unique_leads": len(entry["unique_leads"]),
+            "active_days": len(entry["active_days"]),
+            "today_count": entry["today_count"],
+        })
+    employee_summary.sort(key=lambda entry: (-entry["total"], entry["name"] or ""))
+
+    method_summary = [
+        {"method": method_key, "count": count}
+        for method_key, count in sorted(
+            method_counts.items(), key=lambda pair: (-pair[1], pair[0])
+        )
+    ]
+
+    counts_by_date = {day["date"]: day["total"] for day in days}
+    daily_totals = []
+    cursor = range_start
+    while cursor <= range_end:
+        cursor_key = cursor.isoformat()
+        daily_totals.append({
+            "date": cursor_key,
+            "count": counts_by_date.get(cursor_key, 0),
+            "is_today": cursor == today_ist,
+        })
+        cursor += timedelta(days=1)
+
+    return {
+        "start_date": range_start.isoformat(),
+        "end_date": range_end.isoformat(),
+        "today": today_ist.isoformat(),
+        "days_in_range": range_days,
+        "total_assignments": len(items),
+        "total_leads": len(unique_lead_ids),
+        "total_employees": len(employee_summary),
+        "today_count": today_count,
+        "truncated": truncated,
+        "limit": DAILY_ASSIGNMENT_MAX_ROWS,
+        "include_support": include_support,
+        "days": days,
+        "daily_totals": daily_totals,
+        "employee_summary": employee_summary,
+        "method_summary": method_summary,
+    }
 
 
 @router.get("/trial/support-options")
