@@ -1098,6 +1098,7 @@ class WhatsAppAdLeadTests(unittest.TestCase):
                         campaign_name="Card Campaign" if campaign_id else None,
                         ad_name=f"Ad Card {index}",
                         resolution_status=resolution,
+                        created_at=datetime(2026, 12, index, 10, 0, 0),
                     )
                 )
             db.commit()
@@ -1147,6 +1148,72 @@ class WhatsAppAdLeadTests(unittest.TestCase):
         self.assertEqual(
             combined.json()["items"][0]["customer_name"], "Card Pending Assigned"
         )
+
+        summary = self.client.get("/api/whatsapp-ad-leads/summary")
+        self.assertEqual(summary.status_code, 200, summary.text)
+        self.assertEqual(
+            summary.json(),
+            {
+                "total": 4,
+                "unassigned": 2,
+                "assigned": 2,
+                "campaigns": 1,
+                "resolved_attribution": 1,
+                "pending_attribution": 3,
+            },
+        )
+
+        by_employee = self.client.get(
+            "/api/whatsapp-ad-leads/summary", params={"employee_id": employee_id}
+        )
+        self.assertEqual(
+            by_employee.json(),
+            {
+                "total": 2,
+                "unassigned": 0,
+                "assigned": 2,
+                "campaigns": 1,
+                "resolved_attribution": 1,
+                "pending_attribution": 1,
+            },
+        )
+
+        by_search = self.client.get(
+            "/api/whatsapp-ad-leads/summary", params={"search": "Card Pending"}
+        )
+        self.assertEqual(by_search.json()["total"], 2)
+        self.assertEqual(by_search.json()["unassigned"], 1)
+        self.assertEqual(by_search.json()["assigned"], 1)
+        self.assertEqual(by_search.json()["pending_attribution"], 2)
+
+        by_campaign = self.client.get(
+            "/api/whatsapp-ad-leads/summary", params={"campaign": "campaign-card-a"}
+        )
+        self.assertEqual(by_campaign.json()["total"], 1)
+        self.assertEqual(by_campaign.json()["resolved_attribution"], 1)
+
+        by_status = self.client.get(
+            "/api/whatsapp-ad-leads/summary", params={"status": "ASSIGNED"}
+        )
+        self.assertEqual(by_status.json()["total"], 2)
+        self.assertEqual(by_status.json()["assigned"], 2)
+
+        by_date = self.client.get(
+            "/api/whatsapp-ad-leads/summary",
+            params={"date_from": "2026-12-01", "date_to": "2026-12-02"},
+        )
+        self.assertEqual(by_date.json()["total"], 2)
+        self.assertEqual(by_date.json()["unassigned"], 1)
+        self.assertEqual(by_date.json()["resolved_attribution"], 1)
+
+        # Card filters are intentionally ignored by the summary so the card
+        # row keeps showing each bucket count for the active dropdown filters.
+        with_card_param = self.client.get(
+            "/api/whatsapp-ad-leads/summary",
+            params={"employee_id": employee_id, "assignment_status": "unassigned"},
+        )
+        self.assertEqual(with_card_param.json()["total"], 2)
+        self.assertEqual(with_card_param.json()["assigned"], 2)
 
         exported = self.client.get(
             "/api/whatsapp-ad-leads/export", params={"assignment_status": "unassigned"}

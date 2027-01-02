@@ -130,7 +130,7 @@ const WhatsAppAdLeadsPage = () => {
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  const queryParams = useMemo(() => {
+  const filterParams = useMemo(() => {
     const params = {};
     if (search) params.search = search;
     if (dateFrom) params.date_from = dateFrom;
@@ -138,10 +138,15 @@ const WhatsAppAdLeadsPage = () => {
     if (campaign && campaign !== 'ALL') params.campaign = campaign;
     if (employeeId) params.employee_id = employeeId;
     if (statusFilter && statusFilter !== 'ALL') params.status = statusFilter;
+    return params;
+  }, [search, dateFrom, dateTo, campaign, employeeId, statusFilter]);
+
+  const queryParams = useMemo(() => {
+    const params = { ...filterParams };
     if (assignmentFilter) params.assignment_status = assignmentFilter;
     if (attributionFilter) params.attribution_status = attributionFilter;
     return params;
-  }, [search, dateFrom, dateTo, campaign, employeeId, statusFilter, assignmentFilter, attributionFilter]);
+  }, [filterParams, assignmentFilter, attributionFilter]);
 
   const loadData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -152,7 +157,7 @@ const WhatsAppAdLeadsPage = () => {
         API.get('/whatsapp-ad-leads', {
           params: { ...queryParams, page, page_size: PAGE_SIZE },
         }),
-        API.get('/whatsapp-ad-leads/summary'),
+        API.get('/whatsapp-ad-leads/summary', { params: filterParams }),
       ]);
       const payload = listRes.data || {};
       setItems(Array.isArray(payload.items) ? payload.items : []);
@@ -169,7 +174,7 @@ const WhatsAppAdLeadsPage = () => {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [page, queryParams]);
+  }, [page, queryParams, filterParams]);
 
   useEffect(() => {
     loadData();
@@ -483,7 +488,7 @@ const WhatsAppAdLeadsPage = () => {
           <span className="wa-ad-kpi-icon is-blue"><Target size={20} /></span>
           <div>
             <span className="wa-ad-kpi-label">Campaigns resolved</span>
-            <strong className="wa-ad-kpi-value">{summary.campaigns ?? 0}</strong>
+            <strong className="wa-ad-kpi-value">{summary.resolved_attribution ?? 0}</strong>
             <span className="wa-ad-kpi-hint">
               {attributionFilter === 'resolved' ? 'Filter applied' : 'Click to filter'}
             </span>

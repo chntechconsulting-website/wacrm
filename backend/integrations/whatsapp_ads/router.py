@@ -365,10 +365,28 @@ def list_whatsapp_ad_leads(
 
 @router.get("/summary", response_model=WhatsAppAdSummaryOut)
 def get_whatsapp_ad_summary(
+    search: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    campaign: Optional[str] = None,
+    employee_id: Optional[int] = None,
+    status_filter: Optional[str] = Query(None, alias="status"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission(MODULE, "view")),
 ):
     query = _base_scoped_query(db, current_user)
+    # Cards summarize the current search/date/campaign/employee/status
+    # selection. Card-specific filters (assignment/attribution) are
+    # intentionally left out so each card still shows its bucket count.
+    query = _apply_filters(
+        query,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        campaign=campaign,
+        employee_id=employee_id,
+        status_filter=status_filter,
+    )
     total = query.count()
     unassigned = query.filter(Lead.assigned_to.is_(None)).count()
     campaigns = (
