@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Budgetary Purchase Quotation — 4G VoLTE SIP Gateway &amp; PBX</title>
+<style>
+  @page {
+    size: A4;
+    margin: 11mm 12mm 11mm 12mm;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: "Segoe UI", Arial, Helvetica, sans-serif;
+    color: #1f2937;
+    font-size: 9.25pt;
+    line-height: 1.36;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .page { width: 100%; }
+  .top-bar {
+    height: 6px;
+    background: linear-gradient(90deg, #0f766e 0%, #0d9488 55%, #14b8a6 100%);
+    border-radius: 2px;
+    margin-bottom: 10px;
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    border-bottom: 1.5px solid #d1d5db;
+    padding-bottom: 9px;
+    margin-bottom: 9px;
+  }
+  .brand h1 {
+    margin: 0 0 2px 0;
+    font-size: 19pt;
+    letter-spacing: 0.3px;
+    color: #0f3d3a;
+  }
+  .brand .sub {
+    font-size: 9.5pt;
+    color: #4b5563;
+  }
+  .brand .doc-type {
+    display: inline-block;
+    margin-top: 7px;
+    padding: 3px 9px;
+    background: #0f766e;
+    color: #ffffff;
+    font-size: 8.4pt;
+    font-weight: 700;
+    letter-spacing: 1.1px;
+    border-radius: 3px;
+    text-transform: uppercase;
+  }
+  .quote-meta {
+    min-width: 215px;
+    border: 1px solid #d1d5db;
+    border-radius: 5px;
+    overflow: hidden;
+    font-size: 8.8pt;
+  }
+  .quote-meta table { width: 100%; border-collapse: collapse; }
+  .quote-meta td { padding: 3px 7px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+  .quote-meta tr:last-child td { border-bottom: none; }
+  .quote-meta td:first-child { color: #6b7280; width: 43%; background: #f8fafc; }
+  .quote-meta td:last-child { font-weight: 600; color: #111827; }
+  .notice {
+    border-left: 4px solid #b45309;
+    background: #fffbeb;
+    color: #78350f;
+    padding: 6px 9px;
+    margin: 0 0 8px 0;
+    font-size: 8.6pt;
+    border-radius: 0 4px 4px 0;
+  }
+  .notice strong { color: #78350f; }
+  h2 {
+    font-size: 11pt;
+    color: #0f3d3a;
+    margin: 11px 0 5px 0;
+    padding-bottom: 2px;
+    border-bottom: 1px solid #cbd5e1;
+    page-break-after: avoid;
+  }
+  h3 {
+    font-size: 9.7pt;
+    color: #0f766e;
+    margin: 9px 0 3px 0;
+    page-break-after: avoid;
+  }
+  p { margin: 0 0 5px 0; }
+  ul { margin: 2px 0 5px 0; padding-left: 17px; }
+  li { margin-bottom: 1px; }
+  table.data {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 4px 0 7px 0;
+    font-size: 8.8pt;
+  }
+  table.data th {
+    background: #0f766e;
+    color: #ffffff;
+    text-align: left;
+    padding: 5px 6px;
+    font-weight: 600;
+    border: 1px solid #0f766e;
+  }
+  table.data td {
+    padding: 4px 6px;
+    border: 1px solid #d1d5db;
+    vertical-align: top;
+  }
+  table.data tr:nth-child(even) td { background: #f8fafc; }
+  table.data tr { page-break-inside: avoid; }
+  table.data td.num, table.data th.num { text-align: right; white-space: nowrap; }
+  table.data td.center, table.data th.center { text-align: center; }
+  table.data tr.total td {
+    background: #ccfbf1 !important;
+    font-weight: 700;
+    color: #134e4a;
+    border-top: 1.5px solid #0f766e;
+  }
+  .summary-grid {
+    display: flex;
+    gap: 9px;
+    margin: 6px 0 7px 0;
+    page-break-inside: avoid;
+  }
+  .summary-card {
+    flex: 1;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    padding: 6px 9px;
+    background: #f8fafc;
+  }
+  .summary-card .label {
+    font-size: 7.8pt;
+    color: #4b5563;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 2px;
+  }
+  .summary-card .value {
+    font-size: 11.8pt;
+    font-weight: 700;
+    color: #0f3d3a;
+  }
+  .summary-card.highlight {
+    background: #f0fdfa;
+    border-color: #5eead4;
+  }
+  .summary-card .note { font-size: 7.8pt; color: #6b7280; margin-top: 2px; }
+  .callout {
+    background: #f0fdfa;
+    border: 1px solid #99f6e4;
+    border-radius: 5px;
+    padding: 8px 10px;
+    margin: 8px 0 10px 0;
+    font-size: 8.8pt;
+    page-break-inside: avoid;
+  }
+  .callout strong { color: #134e4a; }
+  .muted { color: #6b7280; font-size: 8.4pt; }
+  .small { font-size: 8.4pt; }
+  .page-break { page-break-before: always; }
+  .avoid-break { page-break-inside: avoid; }
+  .footer-note {
+    margin-top: 14px;
+    padding-top: 8px;
+    border-top: 1px solid #cbd5e1;
+    font-size: 8pt;
+    color: #6b7280;
+  }
+  .sign-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 30px;
+    margin-top: 26px;
+    page-break-inside: avoid;
+  }
+  .sign-box {
+    flex: 1;
+    border-top: 1px solid #6b7280;
+    padding-top: 5px;
+    font-size: 8.6pt;
+    color: #374151;
+  }
+  .tag {
+    display: inline-block;
+    background: #e6fffb;
+    color: #115e59;
+    border: 1px solid #99f6e4;
+    font-size: 7.8pt;
+    font-weight: 700;
+    border-radius: 3px;
+    padding: 1px 5px;
+    margin-left: 4px;
+    white-space: nowrap;
+  }
+  .sources li { font-size: 8.4pt; margin-bottom: 3px; word-break: break-word; }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="top-bar"></div>
+
+  <div class="header">
+    <div class="brand">
+      <h1>CHN Technologies</h1>
+      <div class="sub">Wa CRM &mdash; www.wapluscrm.in</div>
+      <div class="doc-type">Budgetary Purchase Quotation</div>
+    </div>
+    <div class="quote-meta">
+      <table>
+        <tr><td>Quotation Ref.</td><td>WACRM/VGW/2026-12/01</td></tr>
+        <tr><td>Date</td><td>28 December 2026</td></tr>
+        <tr><td>Currency</td><td>INR (&#8377;)</td></tr>
+        <tr><td>Prepared for</td><td>CHN Technologies &mdash; Wa CRM</td></tr>
+        <tr><td>Subject</td><td>4G VoLTE SIP Gateway &amp; PBX</td></tr>
+        <tr><td>Validity</td><td>15 days (indicative)</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <div class="notice">
+    <strong>Important:</strong> This is an indicative budgetary quotation for internal approval, not a vendor tax invoice.
+    Final prices, taxes, warranty and delivery must be confirmed through written quotations from authorised Indian
+    resellers/ISPs. Nothing has been ordered or paid for.
+  </div>
+
+  <p>
+    <strong>Purpose:</strong> Browser (WebRTC) calling from the office Airtel SIM through Wa CRM Voice Gateway,
+    using a dedicated 4G VoLTE GSM-to-SIP gateway connected to a SIP/WebRTC PBX.
+  </p>
+
+  <h2>Recommended Solution (Option A) &mdash; 2-Port 4G VoLTE Gateway + Software PBX on VPS</h2>
+  <p class="small">
+    Sized for <strong>1 office SIM</strong> (2 SIM ports allow a spare/failover SIM later). FreePBX/Asterisk PBX runs on a
+    public Linux VPS with a <code>wss://</code> TLS endpoint for the CRM browser softphone and the CRM gateway adapter.
+  </p>
+
+  <table class="data">
+    <thead>
+      <tr>
+        <th style="width:4%;">#</th>
+        <th style="width:38%;">Item</th>
+        <th class="center" style="width:6%;">Qty</th>
+        <th class="num" style="width:20%;">Indicative unit price (INR)</th>
+        <th class="center" style="width:10%;">GST</th>
+        <th class="num" style="width:22%;">Total incl. GST (INR)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>1</td>
+        <td><strong>Yeastar TG200 LTE-E</strong> (or India-band 4G VoLTE equivalent) &mdash; 2-port 4G LTE/VoLTE GSM-to-SIP gateway, antennas and power adapter included</td>
+        <td class="center">1</td>
+        <td class="num">65,000 &ndash; 85,000<br><span class="muted">est. landed</span></td>
+        <td class="center">Included in estimate &mdash; confirm</td>
+        <td class="num">65,000 &ndash; 85,000</td>
+      </tr>
+      <tr>
+        <td>2</td>
+        <td><strong>FreePBX / Asterisk PBX software</strong> &mdash; open-source licence</td>
+        <td class="center">1</td>
+        <td class="num">0</td>
+        <td class="center">0</td>
+        <td class="num">0</td>
+      </tr>
+      <tr>
+        <td>3</td>
+        <td><strong>PBX VPS</strong> &mdash; 2 vCPU, 4 GB RAM, Linux (Ubuntu), public IPv4, root access, GST invoice (e.g. HostStack Office PBX or equivalent)</td>
+        <td class="center">1</td>
+        <td class="num">749 / month</td>
+        <td class="center">18%<br>(135 / month)</td>
+        <td class="num">884 / month<br>(10,606 / year)</td>
+      </tr>
+      <tr>
+        <td>4</td>
+        <td><strong>DNS subdomain + TLS certificate</strong> &mdash; e.g. <code>pbx.wapluscrm.in</code> on existing domain + Let&rsquo;s Encrypt TLS</td>
+        <td class="center">1</td>
+        <td class="num">0<br><span class="muted">existing domain assumed</span></td>
+        <td class="center">0</td>
+        <td class="num">0</td>
+      </tr>
+      <tr>
+        <td>5</td>
+        <td><strong>CRM gateway/PBX adapter &amp; configuration</strong> &mdash; pair/heartbeat/webhook adapter, PBX extensions, dialplan, TLS/WSS, credential replacement</td>
+        <td class="center">Service</td>
+        <td class="num" colspan="2">Scope and charges to be confirmed separately</td>
+        <td class="num">&mdash;</td>
+      </tr>
+      <tr class="total">
+        <td colspan="5">Option A &mdash; estimated Year-1 total (gateway + first-year VPS)</td>
+        <td class="num">75,606 &ndash; 95,606</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="summary-grid">
+    <div class="summary-card highlight">
+      <div class="label">Option A &mdash; Year 1</div>
+      <div class="value">&#8377;75,606 &ndash; &#8377;95,606</div>
+      <div class="note">Gateway + first-year VPS</div>
+    </div>
+    <div class="summary-card">
+      <div class="label">Recurring from Year 2</div>
+      <div class="value">&#8377;10,606 / year</div>
+      <div class="note">&#8377;884 / month (VPS incl. GST)</div>
+    </div>
+    <div class="summary-card">
+      <div class="label">PBX Software Licence</div>
+      <div class="value">&#8377;0</div>
+      <div class="note">FreePBX / Asterisk (open source)</div>
+    </div>
+  </div>
+
+  <ul class="small">
+    <li>Gateway must be the <strong>India/Asia 4G LTE/VoLTE band variant</strong> supporting Airtel bands (typically LTE B3/B40/B41 or equivalent). <strong>Do not accept the <code>-A</code> (Americas) variant.</strong> Confirm VoLTE registration with the Airtel SIM before purchase.</li>
+    <li>The Yeastar price above is an estimate pending a written quote from a Yeastar India distributor. International reference price for TG200LTE-A is US$549&ndash;$595 (approx. &#8377;49,000&ndash;&#8377;54,000 before shipping/duty/GST).</li>
+    <li>VPS cost can be &#8377;0 if an existing Linux server with a public IP is used.</li>
+  </ul>
+
+  <!-- PAGE 2 -->
+  <div class="page-break"></div>
+  <div class="top-bar"></div>
+
+  <h2>Alternative Gateway Quotes (India Stock, Subject to Vendor Quotation)</h2>
+
+  <table class="data">
+    <thead>
+      <tr>
+        <th style="width:7%;">Option</th>
+        <th style="width:30%;">Model</th>
+        <th style="width:14%;">Capacity</th>
+        <th class="num" style="width:17%;">Indicative price excl. GST (INR)</th>
+        <th class="num" style="width:15%;">With 18% GST (INR)</th>
+        <th style="width:17%;">Notes</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>B1</td>
+        <td><strong>Dinstar UC2000-VE-4G</strong> &mdash; 4-port 4G VoLTE SIP gateway</td>
+        <td>4 SIM channels</td>
+        <td class="num">1,46,000<br><span class="muted">IndiaMART / TradeIndia listing</span></td>
+        <td class="num">1,72,280</td>
+        <td>Available from India sellers; over-sized for 1 SIM but enterprise-grade</td>
+      </tr>
+      <tr>
+        <td>B2</td>
+        <td><strong>GoIP8-4G</strong> &mdash; 8-port 4G VoLTE SIP gateway, India regional version</td>
+        <td>8 SIM channels</td>
+        <td class="num">85,000<br><span class="muted">IndiaMART seller listing</span></td>
+        <td class="num">1,00,300</td>
+        <td>Budget option; 8 ports overkill for one SIM. Order India/Europe regional variant, update firmware, disable IMEI-change/SIM-box features</td>
+      </tr>
+      <tr>
+        <td>B3</td>
+        <td><strong>Yeastar TG200 LTE-E</strong></td>
+        <td>2 SIM channels</td>
+        <td class="num">65,000 &ndash; 85,000 est. landed</td>
+        <td class="num">Included in estimate</td>
+        <td>Preferred; formal India quote required</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>Combined totals with VPS (Year 1)</h3>
+  <table class="data">
+    <thead>
+      <tr>
+        <th>Combination</th>
+        <th class="num">Gateway incl. GST (INR)</th>
+        <th class="num">VPS Year 1 incl. GST (INR)</th>
+        <th class="num">Total Year 1 (INR)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>Option B1 &mdash; Dinstar UC2000-VE-4G + VPS</td><td class="num">1,72,280</td><td class="num">10,606</td><td class="num"><strong>1,82,886</strong></td></tr>
+      <tr><td>Option B2 &mdash; GoIP8-4G + VPS</td><td class="num">1,00,300</td><td class="num">10,606</td><td class="num"><strong>1,10,906</strong></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Optional On-Premise IP PBX Appliance (Instead of VPS + FreePBX)</h2>
+  <table class="data">
+    <thead>
+      <tr>
+        <th style="width:5%;">#</th>
+        <th style="width:63%;">Item</th>
+        <th class="center" style="width:7%;">Qty</th>
+        <th class="num" style="width:25%;">Indicative price incl. GST (INR)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>1</td>
+        <td>Yeastar P550 IP PBX appliance &mdash; 50 users / 25 concurrent calls, SIP/TLS/SRTP</td>
+        <td class="center">1</td>
+        <td class="num">1,16,064<br><span class="muted">Amazon.in listing &mdash; confirm with authorised dealer</span></td>
+      </tr>
+      <tr>
+        <td>2</td>
+        <td>Yeastar TG200 LTE-E 4G VoLTE gateway (or equivalent)</td>
+        <td class="center">1</td>
+        <td class="num">65,000 &ndash; 85,000<br><span class="muted">estimate</span></td>
+      </tr>
+      <tr class="total">
+        <td colspan="3">Estimated total &mdash; one-time purchase</td>
+        <td class="num">1,81,064 &ndash; 2,01,064</td>
+      </tr>
+    </tbody>
+  </table>
+  <ul class="small">
+    <li>No monthly VPS cost with the appliance option.</li>
+    <li>Confirm the P550 supports <strong>third-party WebRTC/SIP-over-WebSocket (WSS)</strong> needed by the CRM softphone and the CRM pairing/heartbeat/webhook adapter. FreePBX/Asterisk on VPS (Option A) is recommended for this integration.</li>
+    <li>Optional annual maintenance/support and any extra modules are not included.</li>
+  </ul>
+
+  <!-- PAGE 3 -->
+  <div class="page-break"></div>
+  <div class="top-bar"></div>
+
+  <h2>Scope of Supply vs. Exclusions</h2>
+  <table class="data">
+    <thead>
+      <tr>
+        <th style="width:50%;">Included in hardware/software quotes</th>
+        <th style="width:50%;">Not included / at actuals</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>
+          <ul style="margin:0;">
+            <li>1 &times; 4G VoLTE GSM-to-SIP gateway with antennas and power adapter</li>
+            <li>PBX software licence (FreePBX/Asterisk) or PBX appliance as selected</li>
+            <li>VPS hosting (Option A only), monthly/yearly billing</li>
+            <li>GST invoice from the respective vendor</li>
+          </ul>
+        </td>
+        <td>
+          <ul style="margin:0;">
+            <li>Shipping, octroi/courier, installation labour and travel</li>
+            <li>SIM card/voice plan and call charges (existing Airtel SIM assumed)</li>
+            <li>CRM gateway adapter development/deployment (quoted separately if required)</li>
+            <li>Extended warranty/AMC beyond vendor standard</li>
+            <li>Any regulatory/telecom licensing or carrier approval costs</li>
+            <li>Optional desk phones (not required &mdash; calling is via browser softphone)</li>
+          </ul>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Required Technical Specifications</h2>
+  <div class="callout">
+    <ul style="margin:0;">
+      <li><strong>Network:</strong> 4G LTE FDD/TDD with <strong>VoLTE</strong> for Airtel India; confirm supported LTE bands (B3/B40/B41 etc.).</li>
+      <li><strong>VoIP:</strong> SIP over UDP/TCP/TLS, SRTP; G.711 A-law/&micro;-law, G.729; DTMF RFC2833/SIP INFO/in-band; echo cancellation; caller ID.</li>
+      <li><strong>Management:</strong> Web management UI and API/HTTP/AMI or log access (needed for the CRM adapter).</li>
+      <li><strong>Capacity:</strong> 1&ndash;2 SIM slots minimum for one office SIM (2 ports preferred for redundancy).</li>
+      <li><strong>Support:</strong> Current firmware, vendor warranty and India support contact.</li>
+    </ul>
+  </div>
+
+  <h2>Procurement Action List</h2>
+  <ol class="small" style="margin-top:3px; padding-left:18px;">
+    <li style="margin-bottom:3px;">Send RFQ to:
+      <ul>
+        <li>Yeastar India distributor via <code>yeastar.com/find-a-distributor</code></li>
+        <li>Dinstar India resellers: <code>dinstarindia.in</code>, <code>dinstarindia.com</code>, <code>gsmgateway.in</code></li>
+        <li>IndiaMART / TradeIndia sellers for GoIP8-4G and Dinstar UC2000-VE-4G</li>
+      </ul>
+    </li>
+    <li style="margin-bottom:3px;">Ask each vendor for a written quotation with model number, LTE band/VoLTE confirmation for Airtel, warranty, GST, shipping and lead time.</li>
+    <li style="margin-bottom:3px;">Confirm the <strong>India 4G VoLTE variant</strong> and compliance with Indian telecom rules for GSM gateway/SIM-box use before purchase.</li>
+    <li style="margin-bottom:3px;">Approve Option A / B1 / B2 / optional P550.</li>
+    <li style="margin-bottom:3px;">Share the chosen quote and, after delivery, server SSH + gateway management access so the PBX, adapter and pairing can be completed.</li>
+  </ol>
+
+  <h2>Sources Checked (28 December 2026)</h2>
+  <ul class="sources">
+    <li>Dinstar UC2000-VE-4G 4-port &mdash; IndiaMART listing &#8377;1,46,000 excl. tax; TradeIndia (Dynamic IT Devices) &#8377;1,46,000 + 18% GST = &#8377;1,72,280.</li>
+    <li>GoIP8-4G 8-port VoLTE gateway &mdash; IndiaMART listing &#8377;85,000.</li>
+    <li>Yeastar TG200 LTE-A &mdash; VoIP Supply MSRP US$549; The Telecom Spot US$595.20.</li>
+    <li>Yeastar P550 &mdash; Amazon.in &#8377;1,16,064; VoIP Supply US$999 (MSRP US$1,299).</li>
+    <li>HostStack VoIP VPS India &mdash; Office PBX &#8377;749/month (2 vCores, 4 GB RAM, root access, GST invoice).</li>
+    <li>Yeastar distributor locator &mdash; yeastar.com/find-a-distributor.</li>
+  </ul>
+
+  <div class="sign-row">
+    <div class="sign-box">Prepared by &mdash; Wa CRM implementation support</div>
+    <div class="sign-box">Approved by &mdash; Authorised Signatory</div>
+    <div class="sign-box">Date</div>
+  </div>
+
+  <div class="footer-note">
+    <strong>Status:</strong> Indicative quotation &mdash; pending vendor quotations and management approval.
+    This document is a budgetary estimate for internal evaluation and is not a tax invoice or a legally binding offer.
+  </div>
+
+</div>
+</body>
+</html>
